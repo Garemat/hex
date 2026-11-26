@@ -90,9 +90,8 @@ by plan and over time.
   two-finger swipes arrive as many small horizontal wheel events.
   `app/src/gestures.ts` accumulates them per gesture, and needs tuning on
   each platform.
-- **PATH when launched from a desktop entry:** spells may not find `claude`
-  etc. To fix, resolve the user's login-shell environment once at daemon
-  start.
+- **PATH when launched from a desktop entry:** mitigated by importing the
+  login-shell environment at daemon start (`crates/hexd/src/login_env.rs`).
 
 ## Roadmap
 

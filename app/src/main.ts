@@ -21,6 +21,7 @@ const sessions = new Map<string, SessionInfo>();
 const views = new Map<string, View>();
 let spells: SpellInfo[] = [];
 let active: string | null = null;
+let reattachPending = false;
 
 const $ = <T extends HTMLElement>(sel: string) => document.querySelector(sel) as T;
 const stage = $<HTMLElement>("#stage");
@@ -60,16 +61,23 @@ function viewFor(id: string): View {
   }
 
   term.attachCustomKeyEventHandler((e) => !handleShortcut(e));
-  term.onData((data) => void invoke("write_input", { session: id, data }));
-  term.onResize(({ cols, rows }) => void invoke("resize_session", { session: id, cols, rows }));
-
-  const onOutput = new Channel<ArrayBuffer | number[]>();
-  onOutput.onmessage = (chunk) => term.write(new Uint8Array(chunk));
-  void invoke("attach_session", { session: id, onOutput });
+  term.onData((data) => void invoke("write_input", { session: id, data }).catch(() => {}));
+  term.onResize(({ cols, rows }) => void invoke("resize_session", { session: id, cols, rows }).catch(() => {}));
 
   const view = { term, fit, el };
   views.set(id, view);
+  attach(id, view);
   return view;
+}
+
+/** (Re)attach a view to its session. The daemon replays scrollback first. */
+function attach(id: string, view: View) {
+  view.term.reset();
+  const onOutput = new Channel<ArrayBuffer | number[]>();
+  onOutput.onmessage = (chunk) => view.term.write(new Uint8Array(chunk));
+  invoke("attach_session", { session: id, onOutput })
+    .then(() => invoke("resize_session", { session: id, cols: view.term.cols, rows: view.term.rows }))
+    .catch((err) => (statusBar.textContent = String(err)));
 }
 
 function select(id: string | null) {
@@ -208,6 +216,12 @@ function onDaemon(ev: DaemonEvent) {
     case "sessions":
       sessions.clear();
       for (const s of ev.sessions) sessions.set(s.id, s);
+      // Drop terminals whose sessions are gone (e.g. hexd restarted).
+      for (const id of [...views.keys()]) if (!sessions.has(id)) removeSession(id);
+      if (reattachPending) {
+        reattachPending = false;
+        for (const [id, v] of views) attach(id, v);
+      }
       if (!active && ev.sessions.length) select(ev.sessions[0].id);
       break;
     case "session_updated":
@@ -219,8 +233,15 @@ function onDaemon(ev: DaemonEvent) {
     case "error":
       statusBar.textContent = ev.message;
       break;
+    case "connected":
+      // The session list follows; reattach once we know which sessions survived.
+      reattachPending = views.size > 0;
+      document.body.classList.remove("offline");
+      statusBar.textContent = "Connected to hexd";
+      break;
     case "disconnected":
-      statusBar.textContent = "Lost connection to hexd";
+      document.body.classList.add("offline");
+      statusBar.textContent = "Reconnecting to hexd…";
       break;
     case "welcome":
       statusBar.textContent = `hexd pid ${ev.daemon_pid}`;
@@ -253,4 +274,10 @@ installSwipe(stage, cycle);
 setInterval(render, 1000);
 
 await listen<DaemonEvent>(DAEMON_EVENT, (e) => onDaemon(e.payload));
-await invoke("refresh");
+// If we connected before the listener existed, ask for the state again.
+// Otherwise the `connected` event (and the lists after it) are still to come.
+if (await invoke<boolean>("is_connected")) {
+  await invoke("refresh").catch(() => {});
+} else {
+  onDaemon({ type: "disconnected" });
+}

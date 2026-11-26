@@ -199,6 +199,16 @@ body {
   color: var(--muted);
 }
 
+body.offline #stage,
+body.offline #sessions {
+  opacity: 0.45;
+  pointer-events: none;
+}
+
+body.offline #status {
+  color: var(--attention);
+}
+
 @keyframes pulse {
   50% {
     opacity: 0.35;

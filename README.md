@@ -54,10 +54,20 @@ cargo test --workspace   # from the repo root
 > ```sh
 > # on the host, from the repo root, after a build
 > setsid -f target/debug/hexd >> ~/.local/share/hex/hexd.log 2>&1 < /dev/null
+> # in the distrobox: never let the GUI start a (container) hexd itself
+> HEX_SPAWN_DAEMON=0 npm run tauri dev
 > ```
 
-The GUI starts `hexd` if it isn't already running. Closing the GUI leaves
-`hexd` and your sessions running. Reopen it to reattach. Daemon logs go to
+The GUI starts `hexd` if it isn't already running, and reconnects (restarting
+it if needed) when the daemon goes away, e.g. after you rebuild and restart
+it. Closing the GUI leaves `hexd` and your sessions running. Reopen it to
+reattach.
+
+At startup `hexd` imports your login shell's environment (`$SHELL -l -i`),
+so spells find tools set up by your profile (Homebrew, `~/.local/bin`, nvm,
+…) even when hexd was started from a desktop launcher. `PATH` comes from the
+shell, and other variables are only added if missing. Set `HEX_LOGIN_ENV=0`
+to turn this off. Daemon logs go to
 `~/.local/share/hex/hexd.log` (platform equivalent elsewhere) and
 `RUST_LOG=hexd=debug` raises verbosity.
 

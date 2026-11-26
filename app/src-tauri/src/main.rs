@@ -18,6 +18,11 @@ fn refresh(client: State<'_, DaemonClient>) -> CmdResult<()> {
 }
 
 #[tauri::command]
+fn is_connected(client: State<'_, DaemonClient>) -> bool {
+    client.is_connected()
+}
+
+#[tauri::command]
 async fn spawn_session(
     client: State<'_, DaemonClient>,
     spell: String,
@@ -73,14 +78,12 @@ fn kill_session(client: State<'_, DaemonClient>, session: SessionId) -> CmdResul
 fn main() {
     tauri::Builder::default()
         .setup(|app| {
-            let client = tauri::async_runtime::block_on(DaemonClient::connect_or_spawn(
-                app.handle().clone(),
-            ))?;
-            app.manage(client);
+            app.manage(DaemonClient::start(app.handle().clone()));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             refresh,
+            is_connected,
             spawn_session,
             attach_session,
             detach_session,
