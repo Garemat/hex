@@ -1,2 +1,128 @@
 # hex
-A terminal for running many AI agent sessions — agents are spells
+
+A cross-platform terminal for running many AI agent sessions at once. Agents
+are **spells**: you cast one into a project, and hex keeps track of every
+session so you can see at a glance which are working, which are done, which
+need you, and whose prompt cache is about to go cold.
+
+hex wraps the real interactive CLIs (Claude Code, aider, local-model agents,
+plain shells) in PTYs. It is not a headless harness, so you keep every feature
+of the tools you already use.
+
+> **Status:** early scaffold. A daemon with persistent sessions, hook-driven
+> state and a minimal GUI work on Linux. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+> for the design and roadmap.
+
+## Layout
+
+| Path | What |
+|---|---|
+| `crates/hex-protocol` | Wire protocol shared by everything (MessagePack over a local socket) |
+| `crates/hexd` | The daemon: owns PTYs, scrollback, sessions and agent state |
+| `crates/hex-hook` | Tiny bridge that forwards agent hook payloads to `hexd` |
+| `app/` | Tauri 2 + TypeScript + xterm.js desktop client |
+
+## Development
+
+You need Rust (stable) and Node 22+, plus
+[Tauri's system dependencies](https://v2.tauri.app/start/prerequisites/).
+
+On an immutable distro (Bazzite, Silverblue, …), use a distrobox:
+
+```sh
+distrobox create -n hex-dev -i registry.fedoraproject.org/fedora-toolbox:45
+distrobox enter hex-dev
+sudo dnf install webkit2gtk4.1-devel gtk3-devel libsoup3-devel \
+  javascriptcoregtk4.1-devel openssl-devel librsvg2-devel \
+  libappindicator-gtk3-devel libxdo-devel gcc gcc-c++ nodejs npm
+curl -sSf https://sh.rustup.rs | sh
+```
+
+Then:
+
+```sh
+cd app && npm install
+npm run tauri dev        # builds hexd + hex-hook, starts the GUI (which starts hexd)
+cargo test --workspace   # from the repo root
+```
+
+> **Distrobox tip:** run `hexd` on the *host* so sessions get your real
+> environment (Homebrew, host tools, podman) rather than the container's.
+> The binary only links libc, and the socket lives in `$XDG_RUNTIME_DIR`,
+> which distrobox shares, so the GUI in the container connects to it:
+>
+> ```sh
+> # on the host, from the repo root, after a build
+> setsid -f target/debug/hexd >> ~/.local/share/hex/hexd.log 2>&1 < /dev/null
+> ```
+
+The GUI starts `hexd` if it isn't already running. Closing the GUI leaves
+`hexd` and your sessions running. Reopen it to reattach. Daemon logs go to
+`~/.local/share/hex/hexd.log` (platform equivalent elsewhere) and
+`RUST_LOG=hexd=debug` raises verbosity.
+
+## Tracking Claude Code sessions
+
+Install the hook bridge and register it for the events hex uses:
+
+```sh
+cargo install --path crates/hex-hook
+```
+
+`~/.claude/settings.json`:
+
+```json
+{
+  "hooks": {
+    "SessionStart":      [{ "hooks": [{ "type": "command", "command": "hex-hook" }] }],
+    "UserPromptSubmit":  [{ "hooks": [{ "type": "command", "command": "hex-hook" }] }],
+    "PreToolUse":        [{ "hooks": [{ "type": "command", "command": "hex-hook" }] }],
+    "PostToolUse":       [{ "hooks": [{ "type": "command", "command": "hex-hook" }] }],
+    "PermissionRequest": [{ "hooks": [{ "type": "command", "command": "hex-hook" }] }],
+    "Notification":      [{ "hooks": [{ "type": "command", "command": "hex-hook" }] }],
+    "Stop":              [{ "hooks": [{ "type": "command", "command": "hex-hook" }] }]
+  }
+}
+```
+
+`hex-hook` does nothing outside a hex session, so it is safe to install
+globally. It never prints, never fails and gives up after 500ms.
+
+## Spells
+
+Built-in spells are `claude` and `shell`. Add or override spells in
+`~/.config/hex/spells.toml` (`%APPDATA%\hex\spells.toml` on Windows,
+`~/Library/Application Support/hex/spells.toml` on macOS):
+
+```toml
+[spells.claude-opus]
+description = "Claude Code on Opus"
+cmd = "claude"
+args = ["--model", "opus"]
+adapter = "claude-hooks"
+
+[spells.local]
+description = "Claude Code against a local model server"
+cmd = "claude"
+adapter = "claude-hooks"
+env = { ANTHROPIC_BASE_URL = "http://localhost:11434" }
+
+[spells.aider]
+cmd = "aider"
+```
+
+## Shortcuts
+
+| Action | Shortcut |
+|---|---|
+| Next / previous session | Two-finger horizontal swipe, `Ctrl+Tab` / `Ctrl+Shift+Tab`, `Ctrl+PgDn` / `Ctrl+PgUp` |
+| Cast a new spell | `Ctrl+Shift+T` |
+
+## License
+
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
+[MIT license](LICENSE-MIT) at your option.
+
+Unless you explicitly state otherwise, any contribution intentionally
+submitted for inclusion in hex by you, as defined in the Apache-2.0 license,
+shall be dual licensed as above, without any additional terms or conditions.

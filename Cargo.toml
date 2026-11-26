@@ -1,0 +1,37 @@
+[workspace]
+resolver = "3"
+members = [
+  "crates/hex-protocol",
+  "crates/hexd",
+  "crates/hex-hook",
+  "app/src-tauri",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/Garemat/hex"
+
+[workspace.dependencies]
+hex-protocol = { path = "crates/hex-protocol" }
+
+anyhow = "1"
+bytes = "1"
+dirs = "6"
+futures = "0.3"
+interprocess = { version = "2", features = ["tokio"] }
+parking_lot = "0.12"
+# TODO: pin to a wezterm git rev once we hit the unreleased ConPTY fixes (wezterm#6783, #8338).
+portable-pty = "0.9"
+rmp-serde = "1"
+serde = { version = "1", features = ["derive"] }
+serde_bytes = "0.11"
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "io-util"] }
+tokio-util = { version = "0.7", features = ["codec"] }
+toml = "0.9"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+uuid = { version = "1", features = ["v4", "serde"] }

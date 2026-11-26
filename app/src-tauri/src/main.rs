@@ -1,0 +1,93 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod daemon;
+
+use daemon::DaemonClient;
+use hex_protocol::{SessionId, SessionInfo, SpawnRequest};
+use tauri::{
+    Manager, State,
+    ipc::{Channel, InvokeResponseBody},
+};
+
+type CmdResult<T> = Result<T, String>;
+
+/// Ask the daemon to (re)send the session and spell lists as events.
+#[tauri::command]
+fn refresh(client: State<'_, DaemonClient>) -> CmdResult<()> {
+    client.refresh()
+}
+
+#[tauri::command]
+async fn spawn_session(
+    client: State<'_, DaemonClient>,
+    spell: String,
+    cwd: Option<String>,
+    cols: u16,
+    rows: u16,
+) -> CmdResult<SessionInfo> {
+    client
+        .spawn(SpawnRequest {
+            spell,
+            cwd: cwd.filter(|c| !c.is_empty()).map(Into::into),
+            cols,
+            rows,
+        })
+        .await
+}
+
+/// Stream a session's output (raw bytes) into `on_output`.
+#[tauri::command]
+fn attach_session(
+    client: State<'_, DaemonClient>,
+    session: SessionId,
+    on_output: Channel<InvokeResponseBody>,
+) -> CmdResult<()> {
+    client.attach(session, on_output)
+}
+
+#[tauri::command]
+fn detach_session(client: State<'_, DaemonClient>, session: SessionId) -> CmdResult<()> {
+    client.detach(session)
+}
+
+#[tauri::command]
+fn write_input(client: State<'_, DaemonClient>, session: SessionId, data: String) -> CmdResult<()> {
+    client.input(session, data.into_bytes())
+}
+
+#[tauri::command]
+fn resize_session(
+    client: State<'_, DaemonClient>,
+    session: SessionId,
+    cols: u16,
+    rows: u16,
+) -> CmdResult<()> {
+    client.resize(session, cols, rows)
+}
+
+#[tauri::command]
+fn kill_session(client: State<'_, DaemonClient>, session: SessionId) -> CmdResult<()> {
+    client.kill(session)
+}
+
+fn main() {
+    tauri::Builder::default()
+        .setup(|app| {
+            let client = tauri::async_runtime::block_on(DaemonClient::connect_or_spawn(
+                app.handle().clone(),
+            ))?;
+            app.manage(client);
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            refresh,
+            spawn_session,
+            attach_session,
+            detach_session,
+            write_input,
+            resize_session,
+            kill_session,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running hex");
+}

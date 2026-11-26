@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>hex</title>
+  </head>
+  <body>
+    <aside id="sidebar">
+      <header class="brand">⬡ hex</header>
+      <form id="cast">
+        <select id="spell" aria-label="Spell"></select>
+        <input id="cwd" placeholder="working directory (optional)" spellcheck="false" />
+        <button type="submit" title="Cast (Ctrl+Shift+T)">Cast</button>
+      </form>
+      <ul id="sessions"></ul>
+      <footer id="status"></footer>
+    </aside>
+    <main id="stage">
+      <div id="empty">Cast a spell to start a session.</div>
+    </main>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
