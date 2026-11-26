@@ -1,0 +1,120 @@
+# hex architecture
+
+## Goals
+
+- Run many agent sessions (Claude Code first, but agent-agnostic) in real
+  interactive PTYs. hex is a terminal, not a headless harness.
+- See every session's state at a glance (working, needs attention, idle), how
+  long it has been there, and when its prompt cache goes cold.
+- Sessions survive the GUI closing, and are restored after a reboot by
+  relaunching the agent with its resume command.
+- Project-aware: tabs grouped by repo, sessions launched into git worktrees,
+  and the effective `CLAUDE.md` / `AGENTS.md` stack visible for the focused
+  session.
+- Cross-platform: macOS, Linux (including Wayland), Windows.
+
+## Shape
+
+```
+┌──────────── GUI client (Tauri 2 + TypeScript + xterm.js) ─────────────┐
+│ project groups → tabs → grid panes · state badges · cache countdown    │
+│ CLAUDE.md panel · gestures · dock/taskbar badge                        │
+└──────────────▲────────────────────────────────────────────────────────┘
+               │ hex-protocol: MessagePack frames over a local socket
+               │ (unix socket on macOS/Linux, named pipe on Windows)
+┌──────────────┴─────────────────── hexd ───────────────────────────────┐
+│ sessions: PTY + scrollback + SessionInfo                               │
+│ state adapters ◄── hex-hook (Claude hooks) · OSC 7501 · heuristics     │
+│ spells (agent profiles) · runtimes: host │ docker │ ssh (later)        │
+└────────────────────────────────────────────────────────────────────────┘
+```
+
+- **`hexd`** owns every PTY. The GUI is a client that can come and go. On
+  attach, the daemon replays scrollback and then streams live output, with no
+  gap or duplication because the snapshot and subscription happen under the
+  same lock.
+- **`hex-protocol`** holds the shared types. MessagePack with named fields
+  means adding fields doesn't break older peers. The GUI backend forwards
+  non-output messages to TypeScript as JSON events. PTY output goes over a
+  Tauri `Channel` as raw bytes.
+- **`hex-hook`** is configured as a Claude Code command hook. Each session's
+  environment carries `HEX_SESSION_ID` and `HEX_SOCKET`, so the hook knows
+  which session it belongs to and where to report.
+
+## Agent state
+
+`AgentState` is `starting | untracked | working | needs_attention | idle |
+exited`, plus `state_since_ms` and `last_activity_ms` on `SessionInfo`.
+
+Sources, from most to least precise:
+
+1. **Hooks** (`adapter = "claude-hooks"`). `UserPromptSubmit`/`PreToolUse`/
+   `PostToolUse` → working, `PermissionRequest` and `Notification`
+   (`permission_prompt`, elicitation) → needs attention, `Stop` → idle. Hooks
+   also give us the agent's `session_id` (for resume), its `cwd`, and
+   `transcript_path`.
+2. **OSC 7501** (planned). This is the proposed Program Status Protocol
+   (idle/working/done/blocked/error). Recent Claude Code emits it when the
+   terminal answers the query, so state works with no hooks installed. Any
+   agent can adopt it.
+3. **Heuristics** (planned) for everything else: output going quiet, OSC 133
+   prompt marks, and patterns configured per spell (see ccmanager's
+   strategies).
+
+### Cache countdown
+
+`last_activity_ms` is bumped by events that bracket a model API call. The GUI
+currently assumes a 5-minute TTL. Planned: read `usage.cache_creation` from
+the transcript (`ephemeral_5m_input_tokens` vs `ephemeral_1h_input_tokens`)
+and use whichever bucket was written, because the TTL Claude Code uses varies
+by plan and over time.
+
+## Decisions
+
+| Decision | Why |
+|---|---|
+| Build fresh, don't fork | The closest projects are GPL/AGPL/ELv2 (cmux, Claude Squad, Termic, Superset) or macOS-only. [rustling-tulip](https://github.com/leftos/rustling-tulip) (MIT) has a very similar daemon design and is worth reading. |
+| Daemon/client split from day one | Persistence and reattach for free, and hard to retrofit later. |
+| Tauri + xterm.js | The UI-heavy features (grid drag/drop, side panels, markdown) are cheap in a webview, and the xterm.js core is mature. The daemon doesn't care, so a native renderer can come later. |
+| `portable-pty` | Permissive, cross-platform, ConPTY on Windows. crates.io lags wezterm master, so expect to pin a git rev for the Windows fixes. |
+| Raw byte ring buffer for scrollback (for now) | Simple and good enough to start. To be replaced with `alacritty_terminal` behind a trait, for correct alt-screen replay and resync after lag. |
+| Unix socket path, not abstract namespace | So it can be bind-mounted into Docker sandboxes later. |
+| Dual MIT / Apache-2.0 | The Rust ecosystem norm. |
+
+## Known risks
+
+- **Windows ConPTY:** a headless host must answer the DSR cursor query, or
+  child output can stall at startup (wezterm#6783). The kill() fix isn't on
+  crates.io yet. Ship a bundled conpty/OpenConsole eventually.
+- **Gestures:** no webview exposes swipe gestures. On WebKitGTK/Wayland
+  two-finger swipes arrive as many small horizontal wheel events.
+  `app/src/gestures.ts` accumulates them per gesture, and needs tuning on
+  each platform.
+- **PATH when launched from a desktop entry:** spells may not find `claude`
+  etc. To fix, resolve the user's login-shell environment once at daemon
+  start.
+
+## Roadmap
+
+**v1**
+
+- [x] Daemon with persistent PTYs, reattach and scrollback replay
+- [x] Spells (`spells.toml`), Claude hooks adapter via `hex-hook`
+- [x] Minimal GUI: session list with state and cache countdown, swipe and
+      keyboard switching, dock badge
+- [ ] OSC 7501 parsing in the daemon, plus the heuristic adapter
+- [ ] Real cache TTL from transcripts
+- [ ] Projects: group sessions by repo, new-session dialog with worktree
+      creation
+- [ ] Tab drag-to-grid layout
+- [ ] CLAUDE.md / AGENTS.md panel (driven by `InstructionsLoaded`/`CwdChanged`)
+- [ ] Session manifests + restore after reboot (`claude --resume <id>`)
+- [ ] `alacritty_terminal`-backed scrollback
+- [ ] `hex install-hooks` to write the Claude settings for you
+- [ ] CI on macOS / Linux / Windows
+
+**Later**
+
+- Docker sandbox runtime (mount worktree + socket)
+- Cross-device manifest sync (folder-based, e.g. OneDrive)
+- SSH runtime

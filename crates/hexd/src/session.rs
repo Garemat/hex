@@ -1,0 +1,194 @@
+use crate::{
+    hooks,
+    scrollback::Scrollback,
+    spells::{Adapter, Spell},
+};
+use bytes::Bytes;
+use hex_protocol::{
+    AgentState, DaemonMsg, ENV_SESSION_ID, ENV_SOCKET, SessionId, SessionInfo, SpawnRequest,
+};
+use parking_lot::Mutex;
+use portable_pty::{ChildKiller, MasterPty, PtySize, native_pty_system};
+use std::{
+    io::{self, Read, Write},
+    sync::Arc,
+    time::{SystemTime, UNIX_EPOCH},
+};
+use tokio::sync::broadcast;
+
+/// Raw bytes kept for replay on attach. Replaced by a real terminal model
+/// (alacritty_terminal) later, which also fixes alt-screen replay.
+const SCROLLBACK_BYTES: usize = 2 * 1024 * 1024;
+
+pub fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or_default()
+}
+
+pub struct Session {
+    info: Mutex<SessionInfo>,
+    writer: Mutex<Box<dyn Write + Send>>,
+    master: Mutex<Box<dyn MasterPty + Send>>,
+    killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
+    scrollback: Mutex<Scrollback>,
+    output: broadcast::Sender<Bytes>,
+    events: broadcast::Sender<DaemonMsg>,
+}
+
+impl Session {
+    pub fn spawn(
+        spell: &Spell,
+        req: SpawnRequest,
+        socket_addr: &str,
+        events: broadcast::Sender<DaemonMsg>,
+    ) -> anyhow::Result<Arc<Self>> {
+        let id = SessionId::new();
+        let pty = native_pty_system().openpty(PtySize {
+            rows: req.rows.max(1),
+            cols: req.cols.max(1),
+            pixel_width: 0,
+            pixel_height: 0,
+        })?;
+
+        let mut cmd = spell.command();
+        let cwd = req.cwd.clone().or_else(dirs::home_dir);
+        if let Some(cwd) = &cwd {
+            cmd.cwd(cwd);
+        }
+        cmd.env(ENV_SESSION_ID, id.to_string());
+        cmd.env(ENV_SOCKET, socket_addr);
+        cmd.env("TERM", "xterm-256color");
+        cmd.env("COLORTERM", "truecolor");
+        cmd.env("TERM_PROGRAM", "hex");
+        cmd.env("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION"));
+
+        let mut child = pty.slave.spawn_command(cmd)?;
+        drop(pty.slave);
+        let reader = pty.master.try_clone_reader()?;
+        let writer = pty.master.take_writer()?;
+        let killer = child.clone_killer();
+
+        let now = now_ms();
+        let state = match spell.def.adapter {
+            Adapter::None => AgentState::Untracked,
+            Adapter::ClaudeHooks => AgentState::Starting,
+        };
+        let info = SessionInfo {
+            id,
+            spell: spell.name.clone(),
+            title: spell.name.clone(),
+            cwd,
+            state,
+            state_since_ms: now,
+            last_activity_ms: None,
+            agent_session_id: None,
+            created_ms: now,
+        };
+
+        let (output, _) = broadcast::channel(1024);
+        let session = Arc::new(Self {
+            info: Mutex::new(info),
+            writer: Mutex::new(writer),
+            master: Mutex::new(pty.master),
+            killer: Mutex::new(killer),
+            scrollback: Mutex::new(Scrollback::new(SCROLLBACK_BYTES)),
+            output,
+            events,
+        });
+
+        let s = session.clone();
+        std::thread::Builder::new()
+            .name(format!("pty-read-{id}"))
+            .spawn(move || s.read_loop(reader))?;
+
+        let s = session.clone();
+        std::thread::Builder::new()
+            .name(format!("pty-wait-{id}"))
+            .spawn(move || {
+                let code = child.wait().ok().map(|st| st.exit_code() as i32);
+                tracing::info!(%id, ?code, "session exited");
+                s.set_state(AgentState::Exited { code });
+                let _ = s
+                    .events
+                    .send(DaemonMsg::SessionUpdated { session: s.info() });
+            })?;
+
+        Ok(session)
+    }
+
+    fn read_loop(&self, mut reader: Box<dyn Read + Send>) {
+        let mut buf = vec![0u8; 16 * 1024];
+        loop {
+            match reader.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    let chunk = Bytes::copy_from_slice(&buf[..n]);
+                    // Hold the scrollback lock while broadcasting so `subscribe`
+                    // sees each chunk exactly once (in the snapshot or the stream).
+                    let mut sb = self.scrollback.lock();
+                    sb.push(&chunk);
+                    let _ = self.output.send(chunk);
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(_) => break,
+            }
+        }
+    }
+
+    /// Scrollback snapshot plus a live receiver, with no gap or overlap.
+    pub fn subscribe(&self) -> (Vec<u8>, broadcast::Receiver<Bytes>) {
+        let sb = self.scrollback.lock();
+        let rx = self.output.subscribe();
+        (sb.snapshot(), rx)
+    }
+
+    pub fn info(&self) -> SessionInfo {
+        self.info.lock().clone()
+    }
+
+    pub fn is_exited(&self) -> bool {
+        matches!(self.info.lock().state, AgentState::Exited { .. })
+    }
+
+    fn set_state(&self, state: AgentState) {
+        let mut info = self.info.lock();
+        if info.state != state {
+            info.state = state;
+            info.state_since_ms = now_ms();
+        }
+    }
+
+    pub fn write(&self, data: &[u8]) -> io::Result<()> {
+        let mut w = self.writer.lock();
+        w.write_all(data)?;
+        w.flush()
+    }
+
+    pub fn resize(&self, cols: u16, rows: u16) -> anyhow::Result<()> {
+        self.master.lock().resize(PtySize {
+            rows: rows.max(1),
+            cols: cols.max(1),
+            pixel_width: 0,
+            pixel_height: 0,
+        })
+    }
+
+    pub fn kill(&self) -> io::Result<()> {
+        self.killer.lock().kill()
+    }
+
+    /// Apply a hook payload; returns whether the visible info changed.
+    pub fn apply_hook(&self, payload: &str) -> bool {
+        let Ok(value) = serde_json::from_str(payload) else {
+            tracing::debug!("ignoring non-JSON hook payload");
+            return false;
+        };
+        let mut info = self.info.lock();
+        if matches!(info.state, AgentState::Exited { .. }) {
+            return false;
+        }
+        hooks::apply(&mut info, &value, now_ms())
+    }
+}

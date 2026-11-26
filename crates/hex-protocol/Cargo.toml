@@ -1,0 +1,22 @@
+[package]
+name = "hex-protocol"
+description = "Wire protocol shared by hexd and its clients"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+bytes.workspace = true
+dirs.workspace = true
+interprocess.workspace = true
+rmp-serde.workspace = true
+serde.workspace = true
+serde_bytes.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
