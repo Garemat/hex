@@ -46,6 +46,16 @@ npm run tauri dev        # builds hexd + hex-hook, starts the GUI (which starts 
 cargo test --workspace   # from the repo root
 ```
 
+> **Distrobox tip:** run `hexd` on the *host* so sessions get your real
+> environment (Homebrew, host tools, podman) rather than the container's.
+> The binary only links libc, and the socket lives in `$XDG_RUNTIME_DIR`,
+> which distrobox shares, so the GUI in the container connects to it:
+>
+> ```sh
+> # on the host, from the repo root, after a build
+> setsid -f target/debug/hexd >> ~/.local/share/hex/hexd.log 2>&1 < /dev/null
+> ```
+
 The GUI starts `hexd` if it isn't already running. Closing the GUI leaves
 `hexd` and your sessions running. Reopen it to reattach. Daemon logs go to
 `~/.local/share/hex/hexd.log` (platform equivalent elsewhere) and
