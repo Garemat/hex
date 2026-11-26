@@ -1,4 +1,9 @@
-//! Connection from the GUI to hexd. Starts the daemon if it isn't running.
+//! Connection from the GUI to hexd.
+//!
+//! A supervisor task keeps the connection alive: it connects (starting hexd
+//! if nothing is listening), runs until the connection drops, then retries
+//! with backoff. The frontend gets `connected` / `disconnected` events and
+//! re-attaches its terminals on `connected`.
 
 use anyhow::Context;
 use futures::{SinkExt, StreamExt};
@@ -7,14 +12,15 @@ use hex_protocol::{
     transport,
 };
 use parking_lot::Mutex;
+use serde_json::json;
 use std::{
     collections::HashMap,
     process::{Command, Stdio},
     sync::{
         Arc,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tauri::{
     AppHandle, Emitter, Manager,
@@ -22,13 +28,24 @@ use tauri::{
 };
 use tokio::sync::{mpsc, oneshot};
 
-/// Event carrying non-output `DaemonMsg`s (as JSON) to the frontend.
+/// Event carrying non-output `DaemonMsg`s (as JSON) to the frontend, plus
+/// `{type: "connected"}` / `{type: "disconnected"}`.
 pub const DAEMON_EVENT: &str = "hex://daemon";
+
+/// Set to `0` to never start hexd from the GUI (e.g. when developing in a
+/// container with hexd running on the host).
+const ENV_SPAWN_DAEMON: &str = "HEX_SPAWN_DAEMON";
+
+const BACKOFF_MIN: Duration = Duration::from_millis(250);
+const BACKOFF_MAX: Duration = Duration::from_secs(3);
+/// Don't start another hexd more often than this while it's coming up.
+const SPAWN_COOLDOWN: Duration = Duration::from_secs(5);
 
 type Pending = oneshot::Sender<Result<SessionInfo, String>>;
 
 #[derive(Default)]
 struct Shared {
+    connected: AtomicBool,
     pending: Mutex<HashMap<u64, Pending>>,
     outputs: Mutex<HashMap<SessionId, Channel<InvokeResponseBody>>>,
     sessions: Mutex<HashMap<SessionId, SessionInfo>>,
@@ -41,57 +58,26 @@ pub struct DaemonClient {
 }
 
 impl DaemonClient {
-    pub async fn connect_or_spawn(app: AppHandle) -> anyhow::Result<Self> {
-        let (mut reader, mut writer) = match transport::connect().await {
-            Ok(conn) => conn,
-            Err(_) => {
-                spawn_daemon()?;
-                connect_with_retry().await?
-            }
-        };
-
-        let (tx, mut rx) = mpsc::unbounded_channel::<ClientMsg>();
-        tauri::async_runtime::spawn(async move {
-            while let Some(msg) = rx.recv().await {
-                match transport::encode(&msg) {
-                    Ok(bytes) => {
-                        if writer.send(bytes).await.is_err() {
-                            break;
-                        }
-                    }
-                    Err(e) => eprintln!("hex: encode failed: {e}"),
-                }
-            }
-        });
-
+    /// Start the connection supervisor. Returns immediately.
+    pub fn start(app: AppHandle) -> Self {
+        let (tx, rx) = mpsc::unbounded_channel();
         let shared = Arc::new(Shared::default());
-        let s = shared.clone();
-        tauri::async_runtime::spawn(async move {
-            while let Some(Ok(frame)) = reader.next().await {
-                match transport::decode::<DaemonMsg>(&frame) {
-                    Ok(msg) => s.dispatch(&app, msg),
-                    Err(e) => eprintln!("hex: bad daemon message: {e}"),
-                }
-            }
-            // TODO: reconnect (and respawn the daemon) instead of giving up.
-            let _ = app.emit(DAEMON_EVENT, serde_json::json!({ "type": "disconnected" }));
-        });
-
-        let client = Self {
+        tauri::async_runtime::spawn(supervise(app, shared.clone(), rx));
+        Self {
             tx,
             shared,
             next_req: AtomicU64::new(1),
-        };
-        client
-            .send(ClientMsg::Hello {
-                client: "hex-gui".into(),
-                version: PROTOCOL_VERSION,
-            })
-            .map_err(anyhow::Error::msg)?;
-        Ok(client)
+        }
+    }
+
+    pub fn is_connected(&self) -> bool {
+        self.shared.connected.load(Ordering::SeqCst)
     }
 
     fn send(&self, msg: ClientMsg) -> Result<(), String> {
+        if !self.is_connected() {
+            return Err("not connected to hexd".into());
+        }
         self.tx
             .send(msg)
             .map_err(|_| "daemon disconnected".to_string())
@@ -106,7 +92,10 @@ impl DaemonClient {
         let req = self.next_req.fetch_add(1, Ordering::Relaxed);
         let (done, wait) = oneshot::channel();
         self.shared.pending.lock().insert(req, done);
-        self.send(ClientMsg::Spawn { req, spawn })?;
+        if let Err(e) = self.send(ClientMsg::Spawn { req, spawn }) {
+            self.shared.pending.lock().remove(&req);
+            return Err(e);
+        }
         match tokio::time::timeout(Duration::from_secs(10), wait).await {
             Ok(Ok(result)) => result,
             Ok(Err(_)) => Err("daemon disconnected".into()),
@@ -145,6 +134,98 @@ impl DaemonClient {
 
     pub fn kill(&self, session: SessionId) -> Result<(), String> {
         self.send(ClientMsg::Kill { session })
+    }
+}
+
+/// Connect, serve, and reconnect forever.
+async fn supervise(
+    app: AppHandle,
+    shared: Arc<Shared>,
+    mut rx: mpsc::UnboundedReceiver<ClientMsg>,
+) {
+    let may_spawn = std::env::var(ENV_SPAWN_DAEMON).map_or(true, |v| v != "0");
+    let mut last_spawn: Option<Instant> = None;
+    let mut backoff = BACKOFF_MIN;
+
+    loop {
+        let (reader, writer) = match transport::connect().await {
+            Ok(conn) => conn,
+            Err(_) => {
+                if may_spawn && last_spawn.is_none_or(|t| t.elapsed() >= SPAWN_COOLDOWN) {
+                    last_spawn = Some(Instant::now());
+                    if let Err(e) = spawn_daemon() {
+                        eprintln!("hex: {e:#}");
+                    }
+                }
+                // Anything queued while offline is stale (keystrokes, resizes).
+                while rx.try_recv().is_ok() {}
+                tokio::time::sleep(backoff).await;
+                backoff = (backoff * 2).min(BACKOFF_MAX);
+                continue;
+            }
+        };
+        backoff = BACKOFF_MIN;
+        last_spawn = None;
+
+        // Outputs are re-registered by the frontend when it re-attaches.
+        shared.outputs.lock().clear();
+        shared.connected.store(true, Ordering::SeqCst);
+        let _ = app.emit(DAEMON_EVENT, json!({ "type": "connected" }));
+
+        serve(&app, &shared, &mut rx, reader, writer).await;
+
+        shared.connected.store(false, Ordering::SeqCst);
+        for (_, done) in shared.pending.lock().drain() {
+            let _ = done.send(Err("daemon disconnected".into()));
+        }
+        let _ = app.emit(DAEMON_EVENT, json!({ "type": "disconnected" }));
+    }
+}
+
+/// Pump one connection until either direction fails.
+async fn serve(
+    app: &AppHandle,
+    shared: &Shared,
+    rx: &mut mpsc::UnboundedReceiver<ClientMsg>,
+    mut reader: transport::Reader,
+    mut writer: transport::Writer,
+) {
+    let hello = ClientMsg::Hello {
+        client: "hex-gui".into(),
+        version: PROTOCOL_VERSION,
+    };
+    for msg in [hello, ClientMsg::ListSpells, ClientMsg::ListSessions] {
+        let Ok(bytes) = transport::encode(&msg) else {
+            return;
+        };
+        if writer.send(bytes).await.is_err() {
+            return;
+        }
+    }
+
+    let outgoing = async {
+        while let Some(msg) = rx.recv().await {
+            match transport::encode(&msg) {
+                Ok(bytes) => {
+                    if writer.send(bytes).await.is_err() {
+                        return;
+                    }
+                }
+                Err(e) => eprintln!("hex: encode failed: {e}"),
+            }
+        }
+    };
+    let incoming = async {
+        while let Some(Ok(frame)) = reader.next().await {
+            match transport::decode::<DaemonMsg>(&frame) {
+                Ok(msg) => shared.dispatch(app, msg),
+                Err(e) => eprintln!("hex: bad daemon message: {e}"),
+            }
+        }
+    };
+    tokio::select! {
+        () = outgoing => {}
+        () = incoming => {}
     }
 }
 
@@ -211,18 +292,6 @@ impl Shared {
     }
 }
 
-async fn connect_with_retry() -> anyhow::Result<(transport::Reader, transport::Writer)> {
-    let mut last = None;
-    for _ in 0..50 {
-        match transport::connect().await {
-            Ok(conn) => return Ok(conn),
-            Err(e) => last = Some(e),
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    Err(last.expect("at least one attempt")).context("hexd did not come up")
-}
-
 /// Start hexd detached from this process so it outlives the GUI.
 fn spawn_daemon() -> anyhow::Result<()> {
     let exe = if cfg!(windows) { "hexd.exe" } else { "hexd" };
@@ -265,7 +334,12 @@ fn spawn_daemon() -> anyhow::Result<()> {
         const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
         cmd.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
     }
-    cmd.spawn()
+    let mut child = cmd
+        .spawn()
         .with_context(|| format!("starting {}", path.display()))?;
+    // Reap it if it exits while we're alive (e.g. another hexd already won).
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
     Ok(())
 }

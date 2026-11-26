@@ -37,6 +37,7 @@ async fn start() -> Daemon {
     let child = std::process::Command::new(env!("CARGO_BIN_EXE_hexd"))
         .env("HEX_SOCKET", &addr)
         .env("XDG_CONFIG_HOME", dir.path())
+        .env("HEX_LOGIN_ENV", "0")
         .stdout(Stdio::null())
         .stderr(if std::env::var_os("HEXD_TEST_LOG").is_some() {
             Stdio::inherit()

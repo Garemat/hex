@@ -32,6 +32,7 @@ export type DaemonEvent =
   | { type: "session_updated"; session: SessionInfo }
   | { type: "session_removed"; session: string }
   | { type: "error"; req: number | null; message: string }
+  | { type: "connected" }
   | { type: "disconnected" };
 
 export const DAEMON_EVENT = "hex://daemon";
