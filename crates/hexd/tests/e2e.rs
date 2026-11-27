@@ -148,6 +148,7 @@ async fn spawn_io_hooks_and_reattach() {
                 cwd: None,
                 cols: 80,
                 rows: 24,
+                ..SpawnRequest::default()
             },
         },
     )
@@ -307,6 +308,7 @@ async fn program_status_osc_drives_state() {
                 cwd: None,
                 cols: 80,
                 rows: 24,
+                ..SpawnRequest::default()
             },
         },
     )
@@ -349,6 +351,7 @@ async fn spawn(
                 cwd: Some(cwd.to_path_buf()),
                 cols: 80,
                 rows: 24,
+                ..SpawnRequest::default()
             },
         },
     )
@@ -613,4 +616,169 @@ async fn claude_code_reads_sessions_through_mcp() {
     assert!(tools > 0, "it should have looked: {text}");
     assert!(text.contains(&id.to_string()[..8]), "{text}");
     send(&mut w, ClientMsg::ClaudeStop).await;
+}
+
+async fn tool_output(r: &mut transport::Reader, req: u64) -> (String, bool) {
+    expect(r, |m| match m {
+        DaemonMsg::ToolOutput {
+            req: q,
+            output,
+            failed,
+        } if q == req => Some((output, failed)),
+        _ => None,
+    })
+    .await
+}
+
+/// Starting a session through the assistant's tool waits for the user:
+/// the card says exactly what will run, refusing does nothing, allowing
+/// starts it once. Typing into an agent that doesn't report its state is
+/// refused.
+#[tokio::test]
+async fn actions_wait_for_approval() {
+    let d = start().await;
+    let (mut r, mut w) = transport::connect_to(&d.addr).await.unwrap();
+    send(
+        &mut w,
+        ClientMsg::Hello {
+            client: "hex-gui".into(),
+            version: hex_protocol::PROTOCOL_VERSION,
+        },
+    )
+    .await;
+    let folder = d
+        .dir
+        .as_ref()
+        .unwrap()
+        .path()
+        .to_string_lossy()
+        .into_owned();
+    let run = |req: u64, name: &str, input: serde_json::Value| ClientMsg::RunTool {
+        req,
+        name: name.into(),
+        input: input.to_string(),
+        caller: "test".into(),
+    };
+    // The echo spell can't take a prompt: refused before any card.
+    send(
+        &mut w,
+        run(
+            1,
+            "cast_session",
+            serde_json::json!({"spell": "echo", "folder": folder, "prompt": "hi"}),
+        ),
+    )
+    .await;
+    let (out, failed) = tool_output(&mut r, 1).await;
+    assert!(
+        failed && out.contains("can't be started with a prompt"),
+        "{out}"
+    );
+
+    // Refused: nothing starts.
+    send(
+        &mut w,
+        run(
+            2,
+            "cast_session",
+            serde_json::json!({"spell": "echo", "folder": folder}),
+        ),
+    )
+    .await;
+    let card = expect(&mut r, |m| match m {
+        DaemonMsg::ApprovalRequest { approval } => Some(approval),
+        _ => None,
+    })
+    .await;
+    assert_eq!(card.caller, "test");
+    assert!(card.title.starts_with("Start"), "{}", card.title);
+    assert!(
+        card.details
+            .iter()
+            .any(|(k, v)| k == "Runs" && v.contains("/bin/sh")),
+        "{:?}",
+        card.details
+    );
+    send(
+        &mut w,
+        ClientMsg::Approve {
+            id: card.id,
+            allow: false,
+        },
+    )
+    .await;
+    let (out, failed) = tool_output(&mut r, 2).await;
+    assert!(failed && out.contains("declined"), "{out}");
+
+    // Allowed: it starts, once, and comes into view.
+    send(
+        &mut w,
+        run(
+            3,
+            "cast_session",
+            serde_json::json!({"spell": "echo", "folder": folder}),
+        ),
+    )
+    .await;
+    let card = expect(&mut r, |m| match m {
+        DaemonMsg::ApprovalRequest { approval } => Some(approval),
+        _ => None,
+    })
+    .await;
+    send(
+        &mut w,
+        ClientMsg::Approve {
+            id: card.id,
+            allow: true,
+        },
+    )
+    .await;
+    send(
+        &mut w,
+        ClientMsg::Approve {
+            id: card.id,
+            allow: true,
+        },
+    )
+    .await;
+    // The reply and the broadcast "show it" can come in either order.
+    let (mut shown, mut reply) = (None, None);
+    expect(&mut r, |m| {
+        match m {
+            DaemonMsg::ShowSession { session } => shown = Some(session),
+            DaemonMsg::ToolOutput {
+                req: 3,
+                output,
+                failed,
+            } => reply = Some((output, failed)),
+            _ => {}
+        }
+        (shown.is_some() && reply.is_some()).then_some(())
+    })
+    .await;
+    let (out, failed) = reply.unwrap();
+    assert!(!failed && out.starts_with("Started"), "{out}");
+    let shown = shown.unwrap();
+
+    // echo doesn't report its state, so hex won't type into it.
+    let id = shown.to_string();
+    send(
+        &mut w,
+        run(
+            4,
+            "send_prompt",
+            serde_json::json!({"session": &id[..8], "text": "hello"}),
+        ),
+    )
+    .await;
+    let (out, failed) = tool_output(&mut r, 4).await;
+    assert!(failed && out.contains("doesn't report"), "{out}");
+
+    send(&mut w, ClientMsg::ListSessions).await;
+    let count = expect(&mut r, |m| match m {
+        DaemonMsg::Sessions { sessions } => Some(sessions.len()),
+        _ => None,
+    })
+    .await;
+    assert_eq!(count, 1, "allowed once, refused once");
 }

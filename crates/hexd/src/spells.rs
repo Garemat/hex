@@ -75,6 +75,35 @@ pub struct SpellDef {
     pub attention: Option<Vec<String>>,
     /// Defaults by `cmd`; see [`Resume`].
     pub resume: Option<Resume>,
+    /// How to pass a model, an effort level and a first prompt, with
+    /// `{model}`, `{effort}` and `{prompt}` standing for the value. Known for
+    /// Claude Code and Codex; a spell without one can't take that option.
+    pub model_args: Option<Vec<String>>,
+    pub effort_args: Option<Vec<String>>,
+    pub prompt_args: Option<Vec<String>>,
+}
+
+/// What to start a session with, beyond the spell itself.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Options {
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub prompt: Option<String>,
+}
+
+impl Options {
+    pub fn of(req: &hex_protocol::SpawnRequest) -> Self {
+        let keep = |v: &Option<String>| {
+            v.as_ref()
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+        };
+        Self {
+            model: keep(&req.model),
+            effort: keep(&req.effort),
+            prompt: keep(&req.prompt),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -84,13 +113,57 @@ pub struct Spell {
 }
 
 impl Spell {
+    /// The program's name without folder or extension ("claude", "codex").
+    fn program(&self) -> Option<&str> {
+        self.def
+            .cmd
+            .as_deref()
+            .and_then(|cmd| std::path::Path::new(cmd).file_stem())
+            .and_then(|s| s.to_str())
+    }
+
     fn runs_claude(&self) -> bool {
-        self.def.cmd.as_deref().is_some_and(|cmd| {
-            std::path::Path::new(cmd)
-                .file_stem()
-                .and_then(|s| s.to_str())
-                == Some("claude")
-        })
+        self.program() == Some("claude")
+    }
+
+    /// The spell's own `*_args`, else what its program is known to take.
+    fn option_template(&self, option: &str) -> Option<Vec<String>> {
+        let own = match option {
+            "model" => &self.def.model_args,
+            "effort" => &self.def.effort_args,
+            _ => &self.def.prompt_args,
+        };
+        if let Some(args) = own {
+            return Some(args.clone());
+        }
+        let known: &[&str] = match (self.program(), option) {
+            (Some("claude"), "model") => &["--model", "{model}"],
+            (Some("claude"), "effort") => &["--effort", "{effort}"],
+            (Some("claude" | "codex"), "prompt") => &["{prompt}"],
+            (Some("codex"), "model") => &["-m", "{model}"],
+            (Some("codex"), "effort") => &["-c", "model_reasoning_effort=\"{effort}\""],
+            _ => return None,
+        };
+        Some(known.iter().map(|s| (*s).to_owned()).collect())
+    }
+
+    /// Arguments for `options`, or what this spell can't take.
+    pub fn option_args(&self, options: &Options) -> Result<Vec<String>, String> {
+        let mut args = Vec::new();
+        // The prompt goes last: CLIs take it as the trailing argument.
+        for (name, value) in [
+            ("model", &options.model),
+            ("effort", &options.effort),
+            ("prompt", &options.prompt),
+        ] {
+            let Some(value) = value else { continue };
+            let template = self
+                .option_template(name)
+                .ok_or_else(|| format!("the {} spell can't be started with a {name}", self.name))?;
+            let key = format!("{{{name}}}");
+            args.extend(template.iter().map(|a| a.replace(&key, value)));
+        }
+        Ok(args)
     }
 
     pub fn adapter(&self) -> Adapter {
@@ -141,20 +214,25 @@ impl Spell {
         }
     }
 
-    pub fn command(&self, launch: Launch) -> CommandBuilder {
+    pub fn command(&self, launch: Launch, options: &Options) -> anyhow::Result<CommandBuilder> {
+        let extra = self.option_args(options).map_err(anyhow::Error::msg)?;
         let mut cmd = match &self.def.cmd {
             Some(program) => {
                 let mut cmd = CommandBuilder::new(program);
                 cmd.args(&self.def.args);
                 cmd.args(self.launch_args(launch));
+                cmd.args(extra);
                 cmd
+            }
+            None if !extra.is_empty() => {
+                anyhow::bail!("a shell can't be started with a model or prompt")
             }
             None => CommandBuilder::new_default_prog(),
         };
         for (k, v) in &self.def.env {
             cmd.env(k, v);
         }
-        cmd
+        Ok(cmd)
     }
 }
 
@@ -195,6 +273,9 @@ fn defaults() -> Vec<Spell> {
                 idle_after_ms: None,
                 attention: None,
                 resume: None,
+                model_args: None,
+                effort_args: None,
+                prompt_args: None,
             },
         },
         Spell {
@@ -208,6 +289,25 @@ fn defaults() -> Vec<Spell> {
                 idle_after_ms: None,
                 attention: None,
                 resume: None,
+                model_args: None,
+                effort_args: None,
+                prompt_args: None,
+            },
+        },
+        Spell {
+            name: "codex".into(),
+            def: SpellDef {
+                cmd: Some("codex".into()),
+                args: vec![],
+                env: BTreeMap::new(),
+                description: Some("Codex CLI".into()),
+                adapter: None,
+                idle_after_ms: None,
+                attention: None,
+                resume: Some(Resume::None),
+                model_args: None,
+                effort_args: None,
+                prompt_args: None,
             },
         },
     ]

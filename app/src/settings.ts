@@ -391,6 +391,11 @@ function assistant(): HTMLElement[] {
   );
   if (a.provider !== "claude_code") void refreshKey();
 
+  const confirm = h("input", { type: "checkbox", "aria-label": "Ask before acting" }) as HTMLInputElement;
+  confirm.checked = a.confirm !== "never";
+  confirm.addEventListener("change", () => set((x) => (x.confirm = confirm.checked ? "always" : "never")));
+  const workFolder = text(a.work_folder, "New projects go in", "~/hex/work", null, (v) => set((x) => (x.work_folder = v)));
+
   const result = h("div.preview", { "aria-live": "polite" });
   const test = h("button.btn", { type: "button" }, "Test");
   test.addEventListener("click", () => {
@@ -417,6 +422,18 @@ function assistant(): HTMLElement[] {
       ...(a.provider === "claude_code" ? [] : [h("div.setrow", {}, h("span", {}, h("span", {}, "API key"), keyState), h("span.setctl", {}, key, saveKey, removeKey))]),
       h("div.setrow", {}, h("span", {}, h("span", {}, "Check the connection"), h("span.sub.block", {}, "Sends one tiny request.")), h("span.setctl", {}, test)),
       result,
+    ),
+    h(
+      "fieldset",
+      {},
+      h("legend", {}, "Actions"),
+      h(
+        "label.setrow",
+        {},
+        h("span", {}, h("span", {}, "Ask before acting"), h("span.sub.block", {}, "The assistant, and MCP clients using hex's tools, can start sessions and send messages to them. With this on, each action waits for you to allow it.")),
+        confirm,
+      ),
+      row("New projects go in", "Folder for new work the assistant starts. Each project gets its own git folder.", workFolder),
     ),
   ];
 }

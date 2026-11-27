@@ -574,6 +574,11 @@ pub struct AssistantSettings {
     pub base_url: String,
     /// The user has been told what the assistant reads and sends.
     pub acknowledged: bool,
+    /// Whether the assistant's actions wait for approval: "always" or
+    /// "never". hexd reads this.
+    pub confirm: String,
+    /// Where new projects go; empty for `~/hex/work`. hexd reads this.
+    pub work_folder: String,
 }
 
 impl Default for AssistantSettings {
@@ -583,6 +588,8 @@ impl Default for AssistantSettings {
             model: "haiku".into(),
             base_url: String::new(),
             acknowledged: false,
+            confirm: "always".into(),
+            work_folder: String::new(),
         }
     }
 }

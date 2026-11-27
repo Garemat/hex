@@ -3,6 +3,10 @@
 //! read sessions. Each call is forwarded to the running hexd as a
 //! `RunTool` request; the tools themselves live in `tools.rs`.
 //!
+//! Tools that act (start a session, send a message) wait for the user to
+//! allow them in hex. `hexd mcp --read-only` offers only the read tools.
+//! `HEX_MCP_CALLER` names the client on approval cards.
+//!
 //! Speaks newline-delimited JSON-RPC 2.0: `initialize`, `ping`,
 //! `tools/list` and `tools/call`. Notifications are ignored.
 
@@ -16,14 +20,26 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 /// sends one.
 const PROTOCOL: &str = "2025-06-18";
 
-pub async fn serve() -> anyhow::Result<()> {
+/// What this server offers.
+#[derive(Clone, Copy)]
+pub struct Scope {
+    pub read_only: bool,
+}
+
+impl Scope {
+    fn offers(self, tool: &str) -> bool {
+        !self.read_only || assistant::is_read(tool)
+    }
+}
+
+pub async fn serve(scope: Scope) -> anyhow::Result<()> {
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
     let mut stdout = tokio::io::stdout();
     while let Some(line) = lines.next_line().await? {
         let Ok(msg) = serde_json::from_str::<Value>(&line) else {
             continue;
         };
-        if let Some(reply) = handle(&msg).await {
+        if let Some(reply) = handle(&msg, scope).await {
             stdout.write_all(format!("{reply}\n").as_bytes()).await?;
             stdout.flush().await?;
         }
@@ -32,7 +48,7 @@ pub async fn serve() -> anyhow::Result<()> {
 }
 
 /// The reply to `msg`, or `None` for a notification.
-async fn handle(msg: &Value) -> Option<Value> {
+async fn handle(msg: &Value, scope: Scope) -> Option<Value> {
     let id = msg.get("id").filter(|id| !id.is_null())?.clone();
     let params = &msg["params"];
     let result = match msg["method"].as_str().unwrap_or_default() {
@@ -44,13 +60,18 @@ async fn handle(msg: &Value) -> Option<Value> {
         })),
         "ping" => Ok(json!({})),
         "tools/list" => Ok(json!({
-            "tools": assistant::specs().iter().map(|t| json!({
+            "tools": assistant::specs().iter().filter(|t| scope.offers(t.name)).map(|t| json!({
                 "name": t.name, "description": t.description, "inputSchema": t.schema,
             })).collect::<Vec<_>>(),
         })),
         "tools/call" => {
             let name = params["name"].as_str().unwrap_or_default();
-            let (text, failed) = match call(name, &params["arguments"]).await {
+            let outcome = if scope.offers(name) {
+                call(name, &params["arguments"]).await
+            } else {
+                Ok((format!("{name} isn't available here (read-only)"), true))
+            };
+            let (text, failed) = match outcome {
                 Ok(r) => r,
                 Err(e) => (format!("{e:#}"), true),
             };
@@ -75,6 +96,7 @@ async fn call(name: &str, input: &Value) -> anyhow::Result<(String, bool)> {
         req,
         name: name.to_owned(),
         input: input.to_string(),
+        caller: std::env::var("HEX_MCP_CALLER").unwrap_or_else(|_| "An MCP client".into()),
     };
     writer.send(transport::encode(&msg)?).await?;
     while let Some(frame) = reader.next().await {
@@ -100,21 +122,18 @@ async fn call(name: &str, input: &Value) -> anyhow::Result<(String, bool)> {
 mod tests {
     use super::*;
 
+    async fn handle_all(msg: &Value) -> Option<Value> {
+        handle(msg, Scope { read_only: false }).await
+    }
+
     #[tokio::test]
-    async fn answers_the_handshake_and_lists_tools() {
-        let init = handle(&json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
-            "params": {"protocolVersion": "2025-03-26", "capabilities": {}}}))
+    async fn read_only_hides_the_write_tools() {
+        let list = handle(
+            &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}),
+            Scope { read_only: true },
+        )
         .await
         .unwrap();
-        assert_eq!(init["result"]["protocolVersion"], "2025-03-26");
-        assert!(
-            handle(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))
-                .await
-                .is_none()
-        );
-        let list = handle(&json!({"jsonrpc": "2.0", "id": "a", "method": "tools/list"}))
-            .await
-            .unwrap();
         let names: Vec<&str> = list["result"]["tools"]
             .as_array()
             .unwrap()
@@ -130,8 +149,50 @@ mod tests {
                 "read_terminal"
             ]
         );
+        let call = handle(
+            &json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "send_prompt", "arguments": {}}}),
+            Scope { read_only: true },
+        )
+        .await
+        .unwrap();
+        assert_eq!(call["result"]["isError"], true);
+    }
+
+    #[tokio::test]
+    async fn answers_the_handshake_and_lists_tools() {
+        let init = handle_all(&json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": {"protocolVersion": "2025-03-26", "capabilities": {}}}))
+        .await
+        .unwrap();
+        assert_eq!(init["result"]["protocolVersion"], "2025-03-26");
+        assert!(
+            handle_all(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))
+                .await
+                .is_none()
+        );
+        let list = handle_all(&json!({"jsonrpc": "2.0", "id": "a", "method": "tools/list"}))
+            .await
+            .unwrap();
+        let names: Vec<&str> = list["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "list_sessions",
+                "search",
+                "read_conversation",
+                "read_terminal",
+                "show_session",
+                "cast_session",
+                "send_prompt"
+            ]
+        );
         assert_eq!(list["id"], "a");
-        let bad = handle(&json!({"jsonrpc": "2.0", "id": 2, "method": "resources/list"}))
+        let bad = handle_all(&json!({"jsonrpc": "2.0", "id": 2, "method": "resources/list"}))
             .await
             .unwrap();
         assert_eq!(bad["error"]["code"], -32601);

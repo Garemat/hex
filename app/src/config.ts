@@ -72,6 +72,10 @@ export interface AssistantSettings {
   base_url: string;
   /** The user has been told what the assistant reads and sends. */
   acknowledged: boolean;
+  /** Whether the assistant's actions wait for approval. hexd reads this. */
+  confirm: "always" | "never";
+  /** Where new projects go; empty for ~/hex/work. hexd reads this. */
+  work_folder: string;
 }
 
 export const isMac = navigator.platform.toLowerCase().includes("mac");
@@ -94,7 +98,7 @@ export const DEFAULT_SETTINGS: Settings = {
   },
   links: { require_modifier: true },
   usage: { footer: "tokens", context_windows: {}, prices: {} },
-  assistant: { provider: "claude_code", model: "haiku", base_url: "", acknowledged: false },
+  assistant: { provider: "claude_code", model: "haiku", base_url: "", acknowledged: false, confirm: "always", work_folder: "" },
 };
 
 export const config = {

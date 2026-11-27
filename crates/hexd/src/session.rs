@@ -39,6 +39,9 @@ pub struct Session {
     usage: Mutex<usage::Tracker>,
     /// The agent's transcript, once found (Claude Code).
     transcript: Mutex<Option<std::path::PathBuf>>,
+    /// Model and effort it was started with (kept for restore; the first
+    /// prompt isn't).
+    options: crate::spells::Options,
     output: broadcast::Sender<Bytes>,
     events: broadcast::Sender<DaemonMsg>,
 }
@@ -83,7 +86,8 @@ impl Session {
         // When we pick the agent's conversation id, we know it from the start.
         let agent_session_id = (!spell.launch_args(launch).is_empty())
             .then(|| start.resume.clone().unwrap_or_else(|| id_text.clone()));
-        let mut cmd = spell.command(launch);
+        let options = crate::spells::Options::of(&req);
+        let mut cmd = spell.command(launch, &options)?;
         let cwd = req.cwd.clone().or_else(dirs::home_dir);
         if let Some(cwd) = &cwd {
             cmd.cwd(cwd);
@@ -124,6 +128,10 @@ impl Session {
 
         let (output, _) = broadcast::channel(1024);
         let session = Arc::new(Self {
+            options: crate::spells::Options {
+                prompt: None,
+                ..options
+            },
             info: Mutex::new(info),
             writer: Mutex::new(writer),
             master: Mutex::new(pty.master),
@@ -242,6 +250,23 @@ impl Session {
     pub fn text(&self) -> Vec<String> {
         let lines = self.screen.lock().lines();
         vt::logical(lines)
+    }
+
+    /// Model and effort it was started with.
+    pub fn options(&self) -> &crate::spells::Options {
+        &self.options
+    }
+
+    /// The program reports its own state (OSC 7501 or hooks), so an idle
+    /// state means it really is waiting for a prompt.
+    pub fn reports_itself(&self) -> bool {
+        self.activity.lock().reports_itself
+    }
+
+    /// The program asked for bracketed paste, so pasted text arrives as one
+    /// block rather than line by line.
+    pub fn bracketed_paste(&self) -> bool {
+        self.screen.lock().bracketed_paste()
     }
 
     pub fn info(&self) -> SessionInfo {

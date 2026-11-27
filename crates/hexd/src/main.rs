@@ -3,7 +3,9 @@
 //! Owns every PTY so sessions outlive the GUI. Clients connect over a local
 //! socket (see `hex_protocol::transport`).
 
+mod actions;
 mod activity;
+mod approvals;
 mod claude_code;
 mod daemon;
 mod hooks;
@@ -32,7 +34,9 @@ fn main() -> anyhow::Result<()> {
         return tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?
-            .block_on(mcp::serve());
+            .block_on(mcp::serve(mcp::Scope {
+                read_only: std::env::args().any(|a| a == "--read-only"),
+            }));
     }
     // SAFETY: no other threads exist yet; the tokio runtime starts below.
     unsafe { login_env::adopt() };

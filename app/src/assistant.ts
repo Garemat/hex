@@ -121,7 +121,7 @@ function askConsent() {
       {},
       "What it reads is sent to the model you set up in Settings. With the Claude API or another online provider, that means their servers; with a model you run yourself, it stays with that server.",
     ),
-    h("p.consent-note", {}, "For now the assistant only reads. It can't type into sessions or start them."),
+    h("p.consent-note", {}, "When you ask, it can also start sessions and send messages to them. Each time, hex shows you exactly what will happen and waits for you to allow it."),
     h("div.consent-acts", {}, cancel, ok),
   );
   document.body.append(dlg);

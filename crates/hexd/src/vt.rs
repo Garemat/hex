@@ -58,6 +58,10 @@ pub struct TextLine {
 }
 
 impl Screen {
+    pub fn bracketed_paste(&self) -> bool {
+        self.term.mode().contains(TermMode::BRACKETED_PASTE)
+    }
+
     pub fn new(cols: u16, rows: u16) -> Self {
         let config = Config {
             scrolling_history: HISTORY_LINES,

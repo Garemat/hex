@@ -16,6 +16,22 @@ pub const MAX_SEARCH: u64 = 80;
 pub const MAX_MESSAGES: u64 = 40;
 pub const MAX_LINES: u64 = 400;
 
+/// Tools that change something; they wait for the user's approval.
+pub const WRITE_TOOLS: &[&str] = &["cast_session", "send_prompt"];
+
+/// Whether `name` changes something (and so needs approval).
+pub fn is_write(name: &str) -> bool {
+    WRITE_TOOLS.contains(&name)
+}
+
+/// Tools that only read sessions.
+pub fn is_read(name: &str) -> bool {
+    matches!(
+        name,
+        "list_sessions" | "search" | "read_conversation" | "read_terminal"
+    )
+}
+
 /// A tool the model may call.
 pub struct ToolSpec {
     pub name: &'static str,
@@ -76,6 +92,45 @@ pub fn specs() -> Vec<ToolSpec> {
                 "required": ["session"],
             }),
         },
+        ToolSpec {
+            name: "show_session",
+            description: "Bring a session into view in hex, so the user can look at it. Doesn't change the session.",
+            schema: json!({
+                "type": "object",
+                "properties": {"session": {"type": "string", "description": "Session id."}},
+                "required": ["session"],
+            }),
+        },
+        ToolSpec {
+            name: "cast_session",
+            description: "Start a new session (an agent such as Claude Code or Codex, or a shell). The user is shown exactly what will start and may refuse. Pick the folder: an existing one, a project by name (its main clone), or new_project for an empty git folder under hex's work folder. Only give model, effort and prompt when they matter.",
+            schema: json!({
+                "type": "object",
+                "properties": {
+                    "spell": {"type": "string", "description": "What to run: a spell name such as 'claude', 'codex' or 'shell' (default 'claude')."},
+                    "folder": {"type": "string", "description": "Folder to start in (absolute, or starting with ~)."},
+                    "project": {"type": "string", "description": "Instead of folder: the name of a project open in hex; starts in its main clone."},
+                    "new_project": {"type": "string", "description": "Instead of folder: a short name for a new, empty git folder for new work."},
+                    "branch": {"type": "string", "description": "Start in a worktree on this branch (in a git project)."},
+                    "new_branch": {"type": "boolean", "description": "Create the branch (default false: it must exist)."},
+                    "model": {"type": "string", "description": "Model for the agent, as its CLI names it (e.g. 'opus', 'sonnet', 'haiku' for Claude Code)."},
+                    "effort": {"type": "string", "description": "Effort level for the agent (low, medium, high, xhigh, max)."},
+                    "prompt": {"type": "string", "description": "First message for the agent: a complete brief (goal, constraints, what's decided)."},
+                },
+            }),
+        },
+        ToolSpec {
+            name: "send_prompt",
+            description: "Send a message to an agent session that is waiting for its next prompt, as if the user typed it and pressed Enter. The user sees the exact text first and may refuse. Only works on sessions whose agent reports its state (Claude Code) and is idle.",
+            schema: json!({
+                "type": "object",
+                "properties": {
+                    "session": {"type": "string", "description": "Session id."},
+                    "text": {"type": "string", "description": "The message to send."},
+                },
+                "required": ["session", "text"],
+            }),
+        },
     ]
 }
 
@@ -95,6 +150,16 @@ pub fn describe(name: &str, input: &Value, sessions: &[SessionInfo]) -> String {
             None => format!("Read the conversation in {}", session()),
         },
         "read_terminal" => format!("Read the terminal of {}", session()),
+        "show_session" => format!("Showed {}", session()),
+        "cast_session" => {
+            let what = input["spell"].as_str().unwrap_or("claude");
+            let place = ["new_project", "project", "folder"]
+                .iter()
+                .find_map(|k| input[*k].as_str())
+                .unwrap_or("a folder");
+            format!("Asked to start {what} in {place}")
+        }
+        "send_prompt" => format!("Asked to send a message to {}", session()),
         other => format!("Used {other}"),
     }
 }

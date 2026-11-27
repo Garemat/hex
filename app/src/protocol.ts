@@ -152,7 +152,19 @@ export type DaemonEvent =
   | { type: "session_removed"; session: string }
   | { type: "error"; req: number | null; message: string }
   | { type: "workspace"; workspace: Workspace; origin: string | null }
+  | { type: "approval_request"; approval: Approval }
+  | { type: "approval_resolved"; id: number; allowed: boolean }
+  | { type: "show_session"; session: string }
   | { type: "connected" }
   | { type: "disconnected" };
+
+/** An action a model asked for, waiting for the user to allow it. */
+export interface Approval {
+  id: number;
+  caller: string;
+  title: string;
+  details: [string, string][];
+  expires_ms: number;
+}
 
 export const DAEMON_EVENT = "hex://daemon";

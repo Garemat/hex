@@ -318,8 +318,19 @@ Haiku is quick, cheap, and enough for most questions. API keys are kept in
 the system keychain, never in `settings.toml`; `ANTHROPIC_API_KEY` /
 `OPENAI_API_KEY` work too. The first time you open it,
 hex reminds you that the assistant reads every session's terminal and Claude
-conversation and sends what it reads to that model. For now it only reads;
-it can't type into sessions or start them.
+conversation and sends what it reads to that model.
+
+When you ask, it can also act: start a session (any spell, in a folder, a
+project, or a new empty git folder under `~/hex/work`, with a model,
+effort level and first message), send a message to an agent that's
+waiting for a prompt, or bring a session into view. Each action shows up
+as a card with exactly what will run, and nothing happens until you allow
+it. **Settings → Assistant → Ask before acting** turns the cards off. hex
+only types into agents that report their own state (Claude Code) while
+they're idle, so a message never lands in a shell or a permission prompt.
+
+The cards are consent, not a sandbox: they stop a model from acting
+without you, but any program running as you can reach hexd anyway.
 
 ### hex's tools over MCP
 
@@ -328,7 +339,8 @@ session's conversation or terminal) as an MCP server over stdio, talking to
 the running hexd. The Claude Code provider uses it, and any MCP client can:
 
 ```sh
-claude mcp add hex -- hexd mcp
+claude mcp add hex -- hexd mcp              # read and act (actions wait for approval)
+claude mcp add hex -- hexd mcp --read-only  # read only
 ```
 
 ## CLAUDE.md panel

@@ -50,9 +50,14 @@ Each user message starts with the current time and the sessions open right now; 
 the first 8 characters of their id. When you mention a session, link it as [project · branch](#session-<id>) \
 so the user can click through to it.
 
+You can also act, when the user asks: start a session (cast_session), send a message to an agent that \
+is waiting for a prompt (send_prompt), and bring a session into view (show_session). The user sees each \
+action and may refuse; if they do, don't retry, ask what they want instead. Don't act unprompted. When \
+starting an agent on new work, give it a complete first message (the goal, constraints and what's \
+decided) so it doesn't have to rediscover them. You can't stop or close sessions.
+
 Be brief and concrete: answer first, then the details that support it. Use short markdown: lists, `code`, \
-no headings for short answers. You can only read sessions; you can't type into them, start or stop them. \
-If the user asks you to, tell them what to do instead.";
+no headings for short answers.";
 
 #[derive(Default)]
 pub struct Assistant {

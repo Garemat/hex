@@ -3,7 +3,8 @@
 Design notes for the assistant's write tools and for starting work with
 the right models: a planning session that keeps its main context clean,
 a handoff from plan to build, and choosing models without locking into
-one vendor. Status: planned for v0.2, not built yet.
+one vendor. Status: step 1 (approvals and the action tools) is built;
+the rest is planned for v0.2.
 
 ## Goal
 

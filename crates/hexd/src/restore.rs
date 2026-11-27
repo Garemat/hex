@@ -27,10 +27,19 @@ pub struct Saved {
     pub conversation: Option<String>,
     pub cols: u16,
     pub rows: u16,
+    /// Model and effort it was started with.
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub effort: Option<String>,
 }
 
 impl Saved {
-    pub fn of(info: &SessionInfo, (cols, rows): (u16, u16)) -> Self {
+    pub fn of(
+        info: &SessionInfo,
+        (cols, rows): (u16, u16),
+        options: &crate::spells::Options,
+    ) -> Self {
         Self {
             id: info.id,
             spell: info.spell.clone(),
@@ -39,6 +48,8 @@ impl Saved {
             conversation: info.agent_session_id.clone(),
             cols,
             rows,
+            model: options.model.clone(),
+            effort: options.effort.clone(),
         }
     }
 }
@@ -183,6 +194,8 @@ mod tests {
             conversation: conversation.map(str::to_owned),
             cols: 80,
             rows: 24,
+            model: None,
+            effort: None,
         }
     }
 

@@ -109,7 +109,7 @@ impl Process {
             "type": "stdio",
             "command": hexd,
             "args": ["mcp"],
-            "env": {"HEX_SOCKET": socket},
+            "env": {"HEX_SOCKET": socket, "HEX_MCP_CALLER": "Ask hex (Claude Code)"},
         }}});
         let mut child = claude(model, system)
             .args([

@@ -223,6 +223,11 @@ pub fn create_worktree(repo: &Path, branch: &str, new_branch: bool) -> anyhow::R
 }
 
 /// Run git, turning a failure into its stderr.
+/// Make `dir` a new git repository.
+pub fn init(dir: &Path) -> anyhow::Result<()> {
+    run_git(dir, &["init", "--quiet"]).map(|_| ())
+}
+
 fn run_git(dir: &Path, args: &[&str]) -> anyhow::Result<String> {
     let out = Command::new("git")
         .arg("-C")

@@ -645,6 +645,7 @@ mod wire {
             model: "llama3.1".into(),
             base_url: url,
             acknowledged: true,
+            ..AssistantSettings::default()
         };
         let client = Client::new(&settings, None).unwrap();
         let history = [client.user_message(&["context".into(), "what's idle?".into()])];
@@ -688,6 +689,7 @@ mod wire {
             model: "claude-haiku-5-5".into(),
             base_url: url,
             acknowledged: true,
+            ..AssistantSettings::default()
         };
         let client = Client::new(&settings, Some("sk-test".into())).unwrap();
         let history = [client.user_message(&["hi".into()])];

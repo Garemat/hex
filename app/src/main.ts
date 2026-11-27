@@ -22,6 +22,7 @@ import { Terminals } from "./terminals";
 import { config, type GestureId, loadConfig, onConfigChange, watchConfig } from "./config";
 import { GLOBAL_ACTIONS, actionFor } from "./keys";
 import { initInstructions, instructionsFocusChanged, toggleInstructions } from "./instructions";
+import { clearApprovals, resolveApproval, showApproval } from "./approvals";
 import { initAssistant, toggleAssistant } from "./assistant";
 import { openSearch } from "./search";
 import { openSettings } from "./settings";
@@ -363,7 +364,17 @@ function onDaemon(ev: DaemonEvent) {
     case "error":
       status(ev.message);
       break;
+    case "approval_request":
+      showApproval(ev.approval);
+      break;
+    case "approval_resolved":
+      resolveApproval(ev.id);
+      break;
+    case "show_session":
+      if (sessions.has(ev.session)) app.show(ev.session);
+      break;
     case "connected":
+      clearApprovals();
       // The session list follows; reattach once we know which sessions survived.
       reattachPending = true;
       document.body.classList.remove("offline");
@@ -371,6 +382,7 @@ function onDaemon(ev: DaemonEvent) {
       connEl.className = "ok";
       break;
     case "disconnected":
+      clearApprovals();
       document.body.classList.add("offline");
       connEl.textContent = "● reconnecting…";
       connEl.className = "warn";

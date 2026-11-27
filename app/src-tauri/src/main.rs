@@ -44,6 +44,7 @@ async fn spawn_session(
             cwd: cwd.filter(|c| !c.is_empty()).map(Into::into),
             cols,
             rows,
+            ..SpawnRequest::default()
         })
         .await
 }
@@ -145,6 +146,12 @@ fn kill_session(client: State<'_, DaemonClient>, session: SessionId) -> CmdResul
     client.kill(session)
 }
 
+/// Allow or refuse an action a model asked for.
+#[tauri::command]
+fn approve(client: State<'_, DaemonClient>, id: u64, allow: bool) -> CmdResult<()> {
+    client.approve(id, allow)
+}
+
 /// This build's id, to compare with the running hexd's.
 #[tauri::command]
 fn app_build() -> &'static str {
@@ -200,6 +207,7 @@ fn main() {
             get_instructions,
             search,
             app_build,
+            approve,
             restart_daemon,
             assistant::assistant_ask,
             assistant::assistant_stop,

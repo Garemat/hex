@@ -319,12 +319,36 @@ pub struct SpellInfo {
     pub description: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SpawnRequest {
     pub spell: String,
     pub cwd: Option<PathBuf>,
     pub cols: u16,
     pub rows: u16,
+    /// Model, effort level and first prompt, for spells that know how to
+    /// pass them (see the spell's `model_args`, `effort_args`, `prompt_args`).
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub effort: Option<String>,
+    #[serde(default)]
+    pub prompt: Option<String>,
+}
+
+/// An action waiting for the user to allow it: something a model asked
+/// hex to do (start a session, type into one). Shown as a card; the action
+/// runs exactly as described, once, if allowed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Approval {
+    pub id: u64,
+    /// Who asked ("Ask hex", "an MCP client").
+    pub caller: String,
+    /// What will happen, in a line ("Start Claude Code in ~/hex/work/app").
+    pub title: String,
+    /// The details that will be used, label then value.
+    pub details: Vec<(String, String)>,
+    /// When it lapses unanswered (Unix ms).
+    pub expires_ms: u64,
 }
 
 /// Client → daemon.
@@ -420,6 +444,14 @@ pub enum ClientMsg {
         req: u64,
         name: String,
         input: String,
+        /// Who is asking, shown on approval cards.
+        #[serde(default)]
+        caller: String,
+    },
+    /// Allow or refuse a pending [`Approval`].
+    Approve {
+        id: u64,
+        allow: bool,
     },
     /// Ask Claude Code, run headless by hexd with the user's own login, a
     /// question in the assistant's conversation (started on first use).
@@ -529,6 +561,20 @@ pub enum DaemonMsg {
         req: u64,
         output: String,
         failed: bool,
+    },
+    /// A model wants to act; broadcast to every client (and sent to each
+    /// client as it connects, while pending).
+    ApprovalRequest {
+        approval: Approval,
+    },
+    /// A pending approval was answered or lapsed.
+    ApprovalResolved {
+        id: u64,
+        allowed: bool,
+    },
+    /// Bring a session into view (the assistant's `show_session`).
+    ShowSession {
+        session: SessionId,
     },
     /// Progress of the `ClaudeAsk` `ask`, as JSON the assistant panel
     /// takes: `{"kind": "text" | "tool" | "tool_done", ...}`.

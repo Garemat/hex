@@ -176,11 +176,18 @@ impl DaemonClient {
         name: &str,
         input: &serde_json::Value,
     ) -> Result<(String, bool), String> {
+        // Actions wait for the user's approval (up to 10 minutes).
+        let wait = if hex_protocol::assistant::is_read(name) {
+            30
+        } else {
+            11 * 60
+        };
         match self
-            .request(Duration::from_secs(30), |req| ClientMsg::RunTool {
+            .request(Duration::from_secs(wait), |req| ClientMsg::RunTool {
                 req,
                 name: name.to_owned(),
                 input: input.to_string(),
+                caller: "Ask hex".into(),
             })
             .await?
         {
@@ -223,6 +230,11 @@ impl DaemonClient {
             DaemonMsg::ClaudeDone { text, .. } => Ok(text),
             other => Err(unexpected(&other)),
         }
+    }
+
+    /// Allow or refuse a pending approval.
+    pub fn approve(&self, id: u64, allow: bool) -> Result<(), String> {
+        self.send(ClientMsg::Approve { id, allow })
     }
 
     pub fn claude_stop(&self) {

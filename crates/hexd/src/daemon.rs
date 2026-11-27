@@ -1,5 +1,5 @@
 use crate::{
-    claude_code, instructions, repo,
+    approvals, claude_code, instructions, repo,
     restore::{self, Saved},
     session::{self, Session, Start},
     spells::{Resume, Spells},
@@ -14,13 +14,17 @@ use interprocess::local_socket::tokio::Stream;
 use parking_lot::Mutex;
 use std::{collections::HashMap, sync::Arc, time::Duration};
 use tokio::{
-    sync::{broadcast, mpsc},
+    sync::{broadcast, mpsc, watch},
     task::JoinHandle,
 };
 
 pub struct Daemon {
-    spells: Spells,
+    pub(crate) spells: Spells,
     socket_addr: String,
+    /// Actions waiting for the user to allow them.
+    pub(crate) approvals: approvals::Approvals,
+    /// Connected GUI windows (they show approval cards).
+    windows: std::sync::atomic::AtomicUsize,
     /// The assistant's Claude Code conversation, if one is running.
     claude: claude_code::ClaudeCode,
     sessions: Mutex<HashMap<SessionId, Arc<Session>>>,
@@ -28,7 +32,7 @@ pub struct Daemon {
     /// Live sessions on disk, for restore after a restart.
     manifest: restore::Manifest,
     /// Session lifecycle events, fanned out to every client.
-    events: broadcast::Sender<DaemonMsg>,
+    pub(crate) events: broadcast::Sender<DaemonMsg>,
 }
 
 type Outbox = mpsc::UnboundedSender<DaemonMsg>;
@@ -83,6 +87,8 @@ impl Daemon {
         let daemon = Arc::new(Self {
             spells,
             claude: claude_code::ClaudeCode::new(socket_addr.clone()),
+            approvals: approvals::Approvals::default(),
+            windows: Default::default(),
             socket_addr,
             sessions: Mutex::default(),
             workspace: workspace::Store::load(),
@@ -118,6 +124,9 @@ impl Daemon {
                 cwd: s.cwd.clone(),
                 cols: s.cols,
                 rows: s.rows,
+                model: s.model.clone(),
+                effort: s.effort.clone(),
+                prompt: None,
             };
             let start = Start {
                 id: s.id,
@@ -135,17 +144,17 @@ impl Daemon {
 
     fn save_manifest(&self) {
         let now = session::now_ms();
-        let mut live: Vec<(SessionInfo, (u16, u16))> = self
+        let mut live: Vec<(SessionInfo, (u16, u16), crate::spells::Options)> = self
             .sessions
             .lock()
             .values()
-            .map(|s| (s.info(), s.size()))
-            .filter(|(info, _)| restore::keep(info, now))
+            .map(|s| (s.info(), s.size(), s.options().clone()))
+            .filter(|(info, _, _)| restore::keep(info, now))
             .collect();
-        live.sort_by_key(|(info, _)| info.created_ms);
+        live.sort_by_key(|(info, _, _)| info.created_ms);
         let saved: Vec<Saved> = live
             .iter()
-            .map(|(info, size)| Saved::of(info, *size))
+            .map(|(info, size, options)| Saved::of(info, *size, options))
             .collect();
         self.manifest.save(&saved);
     }
@@ -204,15 +213,42 @@ impl Daemon {
         }
     }
 
-    fn publish(&self, msg: DaemonMsg) {
+    pub(crate) fn has_window(&self) -> bool {
+        self.windows.load(std::sync::atomic::Ordering::SeqCst) > 0
+    }
+
+    /// Start a session and announce it.
+    pub(crate) fn spawn_session(&self, spawn: SpawnRequest) -> Result<SessionInfo, String> {
+        let spell = self
+            .spells
+            .get(&spawn.spell)
+            .ok_or_else(|| format!("unknown spell '{}'", spawn.spell))?;
+        let session = Session::spawn(
+            spell,
+            spawn,
+            Start::new(),
+            &self.socket_addr,
+            self.events.clone(),
+        )
+        .map_err(|e| format!("spawn failed: {e:#}"))?;
+        let info = session.info();
+        tracing::info!(id = %info.id, spell = %info.spell, "spawned session");
+        self.sessions.lock().insert(info.id, session);
+        self.publish(DaemonMsg::SessionUpdated {
+            session: info.clone(),
+        });
+        Ok(info)
+    }
+
+    pub(crate) fn publish(&self, msg: DaemonMsg) {
         let _ = self.events.send(msg);
     }
 
-    fn all_sessions(&self) -> Vec<Arc<Session>> {
+    pub(crate) fn all_sessions(&self) -> Vec<Arc<Session>> {
         self.sessions.lock().values().cloned().collect()
     }
 
-    fn session(&self, id: &SessionId) -> Option<Arc<Session>> {
+    pub(crate) fn session(&self, id: &SessionId) -> Option<Arc<Session>> {
         self.sessions.lock().get(id).cloned()
     }
 
@@ -258,17 +294,40 @@ impl Daemon {
             }
         });
 
+        // Cards still waiting, for a window that just opened.
+        for approval in self.approvals.pending() {
+            let _ = tx.send(DaemonMsg::ApprovalRequest { approval });
+        }
+        // Turns true when this client leaves, withdrawing its approvals.
+        let (left, gone) = watch::channel(false);
+        let mut window = false;
+
         let mut attachments: HashMap<SessionId, JoinHandle<()>> = HashMap::new();
         while let Some(frame) = reader.next().await {
-            let frame = frame?;
+            let Ok(frame) = frame else { break };
             match transport::decode::<ClientMsg>(&frame) {
-                Ok(msg) => self.handle(msg, &tx, &mut attachments),
+                Ok(msg) => {
+                    if let ClientMsg::Hello { client, .. } = &msg
+                        && client == "hex-gui"
+                        && !window
+                    {
+                        window = true;
+                        self.windows
+                            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    }
+                    self.handle(msg, &tx, &gone, &mut attachments)
+                }
                 Err(e) => {
                     let _ = tx.send(unknown_request(&frame, &e.to_string()));
                 }
             }
         }
 
+        let _ = left.send(true);
+        if window {
+            self.windows
+                .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        }
         for (_, task) in attachments {
             task.abort();
         }
@@ -282,6 +341,7 @@ impl Daemon {
         self: &Arc<Self>,
         msg: ClientMsg,
         tx: &Outbox,
+        gone: &watch::Receiver<bool>,
         attachments: &mut HashMap<SessionId, JoinHandle<()>>,
     ) {
         let reply = |msg| {
@@ -313,37 +373,13 @@ impl Daemon {
             ClientMsg::ListSpells => reply(DaemonMsg::Spells {
                 spells: self.spells.infos(),
             }),
-            ClientMsg::Spawn { req, spawn } => {
-                let Some(spell) = self.spells.get(&spawn.spell) else {
-                    reply(DaemonMsg::Error {
-                        req: Some(req),
-                        message: format!("unknown spell '{}'", spawn.spell),
-                    });
-                    return;
-                };
-                match Session::spawn(
-                    spell,
-                    spawn,
-                    Start::new(),
-                    &self.socket_addr,
-                    self.events.clone(),
-                ) {
-                    Ok(session) => {
-                        let info = session.info();
-                        tracing::info!(id = %info.id, spell = %info.spell, "spawned session");
-                        self.sessions.lock().insert(info.id, session);
-                        reply(DaemonMsg::Spawned {
-                            req,
-                            session: info.clone(),
-                        });
-                        self.publish(DaemonMsg::SessionUpdated { session: info });
-                    }
-                    Err(e) => reply(DaemonMsg::Error {
-                        req: Some(req),
-                        message: format!("spawn failed: {e:#}"),
-                    }),
-                }
-            }
+            ClientMsg::Spawn { req, spawn } => reply(match self.spawn_session(spawn) {
+                Ok(session) => DaemonMsg::Spawned { req, session },
+                Err(message) => DaemonMsg::Error {
+                    req: Some(req),
+                    message,
+                },
+            }),
             ClientMsg::Attach { session: id } => {
                 let Some(session) = self.session(&id) else {
                     return reply(missing(id));
@@ -500,7 +536,32 @@ impl Daemon {
                 });
             }
             ClientMsg::ClaudeStop => self.claude.stop(),
-            ClientMsg::RunTool { req, name, input } => {
+            ClientMsg::Approve { id, allow } => self.approvals.answer(id, allow),
+            ClientMsg::RunTool {
+                req,
+                name,
+                input,
+                caller,
+            } if !hex_protocol::assistant::is_read(&name) => {
+                let daemon = self.clone();
+                let tx = tx.clone();
+                let gone = gone.clone();
+                tokio::spawn(async move {
+                    let input = serde_json::from_str(&input).unwrap_or(serde_json::Value::Null);
+                    let (output, failed) = match daemon.act(&name, &input, &caller, gone).await {
+                        Ok(out) => (out, false),
+                        Err(e) => (e, true),
+                    };
+                    let _ = tx.send(DaemonMsg::ToolOutput {
+                        req,
+                        output,
+                        failed,
+                    });
+                });
+            }
+            ClientMsg::RunTool {
+                req, name, input, ..
+            } => {
                 let sessions = self.all_sessions();
                 blocking(tx, req, move || {
                     let input = serde_json::from_str(&input).unwrap_or(serde_json::Value::Null);
