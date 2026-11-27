@@ -20,7 +20,7 @@ use std::{
 use tokio::sync::{broadcast, oneshot, watch};
 
 /// Allowed or not, and the card's choices as answered.
-type Answer = (bool, BTreeMap<String, bool>);
+type Answer = (bool, BTreeMap<String, bool>, Option<String>);
 
 /// How long a card waits for an answer.
 const LAPSE: Duration = Duration::from_secs(10 * 60);
@@ -46,9 +46,15 @@ impl Approvals {
 
     /// Answer approval `id`. Each can be answered once; later answers (from
     /// another window, say) do nothing.
-    pub fn answer(&self, id: u64, allow: bool, choices: BTreeMap<String, bool>) {
+    pub fn answer(
+        &self,
+        id: u64,
+        allow: bool,
+        choices: BTreeMap<String, bool>,
+        reason: Option<String>,
+    ) {
         if let Some((_, reply)) = self.pending.lock().remove(&id) {
-            let _ = reply.send((allow, choices));
+            let _ = reply.send((allow, choices, reason));
         }
     }
 
@@ -99,14 +105,17 @@ impl Approvals {
 
         let outcome = tokio::select! {
             answer = answer => match answer {
-                Ok((true, mut picked)) => {
+                Ok((true, mut picked, _)) => {
                     // Only the card's own choices, defaulting to how they started.
                     picked.retain(|k, _| defaults.contains_key(k));
                     let mut out = defaults.clone();
                     out.extend(picked);
                     Ok(out)
                 }
-                Ok((false, _)) => Err("The user declined. Don't retry unless they ask; ask what they'd like instead.".to_string()),
+                Ok((false, _, reason)) => Err(match reason.as_deref().map(str::trim).filter(|r| !r.is_empty()) {
+                    Some(why) => format!("The user declined, saying: \"{why}\". Don't retry the same thing; adjust to what they said, or ask."),
+                    None => "The user declined. Don't retry unless they ask; ask what they'd like instead.".to_string(),
+                }),
                 Err(_) => Err("The approval was withdrawn.".to_string()),
             },
             () = tokio::time::sleep(LAPSE) => Err("Nobody answered within 10 minutes, so nothing was done.".to_string()),
@@ -161,8 +170,8 @@ mod tests {
             panic!("expected a request")
         };
         assert_eq!(approvals.pending().len(), 1);
-        approvals.answer(approval.id, true, Default::default());
-        approvals.answer(approval.id, false, Default::default()); // too late; ignored
+        approvals.answer(approval.id, true, Default::default(), None);
+        approvals.answer(approval.id, false, Default::default(), None); // too late; ignored
         assert_eq!(ask.await.unwrap(), Ok(()));
         assert!(matches!(
             seen.recv().await.unwrap(),

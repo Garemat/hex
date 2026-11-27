@@ -714,7 +714,12 @@ impl Daemon {
                 });
             }
             ClientMsg::ClaudeStop => self.claude.stop(),
-            ClientMsg::Approve { id, allow, choices } => self.approvals.answer(id, allow, choices),
+            ClientMsg::Approve {
+                id,
+                allow,
+                choices,
+                reason,
+            } => self.approvals.answer(id, allow, choices, reason),
             ClientMsg::ListWorks => reply(DaemonMsg::Works {
                 works: self.works.all(),
             }),

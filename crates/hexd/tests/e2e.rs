@@ -754,11 +754,15 @@ async fn actions_wait_for_approval() {
             id: card.id,
             allow: false,
             choices: Default::default(),
+            reason: Some("use the scratch folder".into()),
         },
     )
     .await;
     let (out, failed) = tool_output(&mut r, 2).await;
-    assert!(failed && out.contains("declined"), "{out}");
+    assert!(
+        failed && out.contains("declined") && out.contains("use the scratch folder"),
+        "{out}"
+    );
 
     // Allowed: it starts, once, and comes into view.
     send(
@@ -781,6 +785,7 @@ async fn actions_wait_for_approval() {
             id: card.id,
             allow: true,
             choices: Default::default(),
+            reason: None,
         },
     )
     .await;
@@ -790,6 +795,7 @@ async fn actions_wait_for_approval() {
             id: card.id,
             allow: true,
             choices: Default::default(),
+            reason: None,
         },
     )
     .await;
@@ -1161,6 +1167,7 @@ async fn second_opinion_is_chosen_when_the_team_starts() {
             id: card.id,
             allow: true,
             choices: [("second_opinion".to_owned(), false)].into(),
+            reason: None,
         },
     )
     .await;

@@ -222,8 +222,9 @@ fn approve(
     id: u64,
     allow: bool,
     choices: Option<std::collections::BTreeMap<String, bool>>,
+    reason: Option<String>,
 ) -> CmdResult<()> {
-    client.approve(id, allow, choices.unwrap_or_default())
+    client.approve(id, allow, choices.unwrap_or_default(), reason)
 }
 
 /// This build's id, to compare with the running hexd's.

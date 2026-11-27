@@ -337,8 +337,14 @@ impl DaemonClient {
         id: u64,
         allow: bool,
         choices: std::collections::BTreeMap<String, bool>,
+        reason: Option<String>,
     ) -> Result<(), String> {
-        self.send(ClientMsg::Approve { id, allow, choices })
+        self.send(ClientMsg::Approve {
+            id,
+            allow,
+            choices,
+            reason,
+        })
     }
 
     pub fn claude_stop(&self) {

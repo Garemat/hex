@@ -665,6 +665,14 @@ dialog.consent p.consent-note { font-size: 12px; color: var(--faint); }
   max-height: 160px; overflow-y: auto;
 }
 .appr-acts { display: flex; justify-content: flex-end; gap: 8px; }
+.appr-reason { align-items: center; }
+.appr-why {
+  flex: 1; min-width: 0; padding: 5px 8px; font: inherit; font-size: 12.5px;
+  color: var(--fg); background: var(--term); border: 1px solid var(--line); border-radius: 6px;
+}
+.appr-why:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+/* In the assistant's conversation: part of the answer, not a floating card. */
+.approval.inline { margin-top: 8px; box-shadow: none; }
 
 /* ---------- document panes ---------- */
 .doc-pane { background: var(--panel); }

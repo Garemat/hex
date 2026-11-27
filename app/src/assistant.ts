@@ -6,6 +6,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { App } from "./app";
+import { setInlineApprovals } from "./approvals";
 import { config, updateSettings } from "./config";
 import { renderMarkdown } from "./markdown";
 import { openSettings } from "./settings";
@@ -41,6 +42,8 @@ let isOpen = false;
 const turns: Turn[] = [];
 let draft = "";
 let renderQueued = false;
+/** Approvals the assistant asked for, shown in its conversation. */
+const approvals = new Map<number, HTMLElement>();
 
 export function initAssistant(a: App, el: HTMLElement, getFocused: () => string | null) {
   app = a;
@@ -61,6 +64,20 @@ export function initAssistant(a: App, el: HTMLElement, getFocused: () => string 
         }
       }
       queueRender();
+    },
+  );
+  // The assistant's own approvals go in its conversation while it's open,
+  // where rejecting can say why. Others (team agents) stay as cards.
+  setInlineApprovals(
+    (a, card) => {
+      if (!isOpen || !a.caller.startsWith("Ask hex")) return false;
+      approvals.set(a.id, card);
+      render();
+      card.scrollIntoView({ block: "nearest" });
+      return true;
+    },
+    (id) => {
+      if (approvals.delete(id)) queueRender();
     },
   );
   let wasOpen = false;
@@ -238,7 +255,8 @@ function render() {
       );
     }
     if (t.answer) a.append(renderMarkdown(t.answer, { get: () => true, set: () => {} }, (href) => (href.startsWith("#session-") ? openSession(href) : void invoke("open_url", { url: href }).catch((e) => toast(String(e))))));
-    if (t.end === null && !t.answer) a.append(h("div.ask-wait", {}, t.steps.length ? "Looking…" : "Thinking…"));
+    if (t === turns[turns.length - 1]) a.append(...approvals.values());
+    if (t.end === null && !t.answer && !approvals.size) a.append(h("div.ask-wait", {}, t.steps.length ? "Looking…" : "Thinking…"));
     if (t.end === "error") a.append(errorNote(t.error ?? "Something went wrong."));
     else if (t.end && END_NOTE[t.end]) a.append(h("p.ask-note", {}, END_NOTE[t.end]));
     body.append(a);
@@ -266,12 +284,15 @@ function render() {
   go.addEventListener("click", () => (busy() ? void invoke("assistant_stop") : send(input.value)));
   const foot = h("footer.ask-foot", {}, input, go);
 
+  // Keep focus in an approval card (its reason box) across the re-render.
+  const inCard = document.activeElement instanceof HTMLElement && document.activeElement.closest(".approval.inline") ? document.activeElement : null;
   const hadFocus = panel.contains(document.activeElement) && document.activeElement?.tagName === "TEXTAREA";
   const caret = hadFocus ? (document.activeElement as HTMLTextAreaElement).selectionStart : null;
   const oldTop = scroller?.scrollTop ?? 0;
   panel.replaceChildren(head, body, foot);
   body.scrollTop = pinned ? body.scrollHeight : oldTop;
-  if (hadFocus) {
+  if (inCard) inCard.focus();
+  else if (hadFocus) {
     input.focus();
     if (caret !== null) input.setSelectionRange(caret, caret);
   }

@@ -631,6 +631,9 @@ pub enum ClientMsg {
         /// The card's choices as answered (key → ticked).
         #[serde(default)]
         choices: std::collections::BTreeMap<String, bool>,
+        /// Why, when refused: passed back to the model that asked.
+        #[serde(default)]
+        reason: Option<String>,
     },
     /// Ask Claude Code, run headless by hexd with the user's own login, a
     /// question in the assistant's conversation (started on first use).
