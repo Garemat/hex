@@ -158,6 +158,17 @@ Tabs and layouts are stored by `hexd` (in `~/.local/share/hex/workspace.json`
 or the platform equivalent; `HEX_STATE_DIR` overrides the folder), so they
 survive GUI and daemon restarts.
 
+## Links, copy and paste
+
+Web links, OSC 8 hyperlinks (Claude Code prints these for files) and file
+paths that exist (`src/main.rs:42`, `~/notes.md`, `/etc/hosts`; relative ones
+resolve against the session's folder) are underlined on hover. `Ctrl+click`
+(`Cmd+click` on macOS) opens them: links in your browser, files in their
+default app, folders in the file manager. Right-click a link for *Reveal in
+file manager* and *Copy*.
+
+Right-click a terminal for Copy, Paste, Select all and Clear scrollback.
+
 ## Shortcuts
 
 | Action | Shortcut |
@@ -166,6 +177,8 @@ survive GUI and daemon restarts.
 | Go to tab 1–9 | `Alt+1` … `Alt+9` |
 | Next / previous project | Two-finger vertical swipe over the tab bar (or anywhere with `Alt` held), `Alt+↓` / `Alt+↑` |
 | Cast a new spell | `Ctrl+Shift+T` |
+| Copy / paste | `Ctrl+Shift+C` / `Ctrl+Shift+V` (`Cmd+C` / `Cmd+V` on macOS) |
+| Open a link or file | `Ctrl+click` (`Cmd+click` on macOS) |
 
 ## License
 

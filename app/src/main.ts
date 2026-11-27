@@ -100,7 +100,7 @@ const app: App = {
   spells: [],
   ws: L.sanitize(null),
   unseen: new Set(),
-  terminals: new Terminals(status),
+  terminals: new Terminals(status, (id) => sessions.get(id)?.cwd ?? null),
 
   show(session) {
     const before = app.ws.active;
@@ -233,8 +233,16 @@ function onKey(e: KeyboardEvent) {
   const typing = (target.tagName === "INPUT" || target.tagName === "TEXTAREA") && !target.classList.contains("xterm-helper-textarea");
   const alt = e.altKey && !e.ctrlKey && !e.metaKey;
   const k = e.key;
+  const mac = navigator.platform.toLowerCase().includes("mac");
+  const clip = mac ? e.metaKey && !e.shiftKey && !e.ctrlKey : e.ctrlKey && e.shiftKey && !e.metaKey;
   if ((e.ctrlKey || e.metaKey) && e.shiftKey && k.toLowerCase() === "t") app.openCast();
   else if (typing) return;
+  else if (clip && (k.toLowerCase() === "c" || k.toLowerCase() === "v")) {
+    const s = focusedSession();
+    if (!s) return;
+    if (k.toLowerCase() === "v") void app.terminals.paste(s);
+    else void app.terminals.copy(s);
+  }
   else if (e.ctrlKey && k === "Tab") stepTab(e.shiftKey ? -1 : 1);
   else if (e.ctrlKey && !e.shiftKey && (k === "PageDown" || k === "PageUp")) stepTab(k === "PageDown" ? 1 : -1);
   else if (alt && (k === "ArrowRight" || k === "ArrowLeft")) stepTab(k === "ArrowRight" ? 1 : -1);

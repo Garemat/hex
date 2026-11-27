@@ -110,6 +110,7 @@ by plan and over time.
       dividers, grid presets; stored in hexd so they survive restarts
 - [x] Cast dialog: recent projects, project search, folder picker, new
       worktree / existing branch / main clone
+- [x] Clickable links (URLs, OSC 8, existing file paths) and copy/paste
 - [ ] Project layout files (`~/.config/hex/layouts/*.toml`) that cast a
       whole tab
 - [ ] Settings: themes as TOML files (UI + state + ANSI colours), keybinds,
@@ -122,6 +123,8 @@ by plan and over time.
 
 **Later**
 
+- Plugins: user-added pane-header / terminal buttons and actions (e.g. a
+  copy-last-output or paste-snippet button)
 - Docker sandbox runtime (mount worktree + socket)
 - Cross-device manifest sync (folder-based, e.g. OneDrive)
 - SSH runtime
