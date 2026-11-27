@@ -6,7 +6,41 @@ a handoff from plan to build, and choosing models without locking into
 one vendor. Status: steps 1 (approvals and the action tools), 2 (teams
 and `save_plan`, on Claude Code and Codex), 3 (the second pass) and 4
 (work folders, plans and reviews in the grid, building from a chosen plan
-revision) are built; step 5 (routing rules) is next.
+revision) and 5 (routing rules) are built.
+
+## Measured: delegation vs one agent (2026-11-27)
+
+One planning task (package a small Python CLI for PyPI, with some
+research), Claude Code 2.1.326, `claude -p`, Sonnet 5.5 at medium effort,
+read and web tools, no file changes. A ran alone; B had a Haiku
+researcher (low effort) and the plan team's brief on when to delegate.
+
+| | Sonnet (lead) | Haiku | Total | Turns | Plan |
+|---|---|---|---|---|---|
+| A, one agent | 109k cache read, 57k cache write, 3.1k out | 23k in, 3.0k out | $0.28 | 9 | 797 words, 7 sections |
+| B, with researcher | 100k cache read, 60k cache write, 2.8k out | 23k in, 1.4k out | $0.30 | 7 | 759 words, 6 sections |
+
+Within noise of each other, and the plans matched in structure and
+substance. Haiku shows up in A too: Claude Code uses it for its own web
+fetches. What dominated both was the lead's fixed context, about 57k
+tokens written to cache for Claude Code's own prompt and tools, paid
+again by every new session.
+
+So:
+
+- Delegation stays the lead's call, steered by the brief (delegate only
+  lookups that would take many steps), not forced on. On small tasks it
+  neither helps nor hurts much.
+- The savings are in routing at the start: the right model for the
+  lead (Haiku for questions, Sonnet for small changes, the planner only
+  for planning), and not starting a new session for something an
+  existing one can do, since each new session pays the ~57k again.
+- A second opinion costs another session on the other provider (51k to
+  196k input in our runs, mostly cached): worth it for plans that matter,
+  which is why it's decided per team.
+
+One sample on one task; worth repeating on a larger plan before
+changing defaults.
 
 The second pass has two runners, `codex` (`codex exec -s read-only
 --ephemeral --json -o <file>`) and `claude` (`claude -p --tools
