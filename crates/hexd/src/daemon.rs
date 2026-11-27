@@ -275,7 +275,14 @@ impl Daemon {
                 reply(DaemonMsg::Welcome {
                     version: PROTOCOL_VERSION,
                     daemon_pid: std::process::id(),
+                    build: hex_protocol::BUILD.into(),
                 });
+            }
+            ClientMsg::Shutdown => {
+                tracing::info!("shutting down on request");
+                // Record every session as live so the next hexd restores them.
+                self.save_manifest();
+                std::process::exit(0);
             }
             ClientMsg::ListSessions => reply(DaemonMsg::Sessions {
                 sessions: self.list(),

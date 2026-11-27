@@ -1,0 +1,73 @@
+name: Release
+
+# Push a tag like v0.2.0 to build installers for every platform into a draft
+# GitHub release. Review the draft, then publish it.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  bundle:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Linux (AppImage, deb, rpm), os: ubuntu-22.04 }
+          - { name: macOS (Apple silicon), os: macos-latest }
+          - { name: Windows (msi, exe), os: windows-latest }
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev \
+            libjavascriptcoregtk-4.1-dev librsvg2-dev \
+            libayatana-appindicator3-dev libxdo-dev rpm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - name: Frontend dependencies
+        working-directory: app
+        run: npm ci
+
+      # hexd and hex-hook ship inside the app as sidecars.
+      - name: Build sidecars
+        working-directory: app
+        run: npm run sidecars
+
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          projectPath: app
+          tauriScript: npm run tauri
+          args: --config src-tauri/tauri.bundle.json
+          tagName: ${{ github.ref_type == 'tag' && github.ref_name || format('v__VERSION__-{0}', github.run_number) }}
+          releaseName: hex ${{ github.ref_type == 'tag' && github.ref_name || 'v__VERSION__ (manual build)' }}
+          releaseBody: |
+            Installers for Linux (AppImage, deb, rpm), macOS (Apple silicon) and Windows.
+            These builds are not code-signed yet, so macOS and Windows will warn before the first launch.
+          releaseDraft: true
+          prerelease: false

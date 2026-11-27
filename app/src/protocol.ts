@@ -134,7 +134,7 @@ export interface Workspace {
 }
 
 export type DaemonEvent =
-  | { type: "welcome"; version: number; daemon_pid: number }
+  | { type: "welcome"; version: number; daemon_pid: number; build?: string }
   | { type: "sessions"; sessions: SessionInfo[] }
   | { type: "spells"; spells: SpellInfo[] }
   | { type: "session_updated"; session: SessionInfo }

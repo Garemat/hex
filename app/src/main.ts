@@ -366,8 +366,24 @@ function onDaemon(ev: DaemonEvent) {
       break;
     case "welcome":
       status(`hexd · pid ${ev.daemon_pid}`);
+      void checkBuild(ev.daemon_pid, ev.build ?? "");
       break;
   }
+}
+
+/** Offer to restart hexd when it comes from a different build than this app. */
+async function checkBuild(pid: number, theirs: string) {
+  const ours = await invoke<string>("app_build").catch(() => "");
+  if (!ours || theirs === ours) return;
+  const restart = h("button.btn.small", { type: "button", title: `hexd ${theirs || "(older)"} · app ${ours}` }, "Restart hexd");
+  restart.addEventListener("click", () => {
+    restart.disabled = true;
+    restart.textContent = "Restarting…";
+    invoke("restart_daemon", { pid })
+      .then(() => toast("Restarting hexd. Your sessions come back in a moment."))
+      .catch((e) => toast(`Couldn't restart hexd: ${e}`));
+  });
+  statusEl.replaceChildren(h("span.warn", {}, "hexd is out of date "), restart);
 }
 
 /* ---------- start ---------- */

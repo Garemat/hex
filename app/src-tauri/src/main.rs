@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod autostart;
 mod config;
 mod daemon;
 mod gestures;
@@ -131,7 +132,33 @@ fn kill_session(client: State<'_, DaemonClient>, session: SessionId) -> CmdResul
     client.kill(session)
 }
 
+/// This build's id, to compare with the running hexd's.
+#[tauri::command]
+fn app_build() -> &'static str {
+    hex_protocol::BUILD
+}
+
+/// Replace the running hexd: ask it to exit, and if it doesn't know how (an
+/// older build), end its process. The reconnect loop then starts ours.
+#[tauri::command]
+async fn restart_daemon(client: State<'_, DaemonClient>, pid: u32) -> CmdResult<()> {
+    let _ = client.shutdown();
+    tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+    if client.is_connected() {
+        system::end_process(pid)?;
+    }
+    Ok(())
+}
+
 fn main() {
+    // Start-at-login runs `hex --daemon`: start hexd and exit, no window.
+    if std::env::args().any(|a| a == autostart::DAEMON_FLAG) {
+        if let Err(e) = daemon::spawn_daemon() {
+            eprintln!("hex: {e:#}");
+            std::process::exit(1);
+        }
+        return;
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_dialog::init())
@@ -157,6 +184,10 @@ fn main() {
             list_projects,
             get_repo,
             get_instructions,
+            app_build,
+            restart_daemon,
+            autostart::autostart_status,
+            autostart::set_autostart,
             create_instructions,
             create_worktree,
             system::open_url,

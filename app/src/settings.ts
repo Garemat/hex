@@ -6,7 +6,7 @@ import { config, type GestureId, isLinux, isMac, type Nav, onConfigChange, updat
 import { ACTIONS, type Action, comboOf, conflicts, defaults, pretty } from "./keys";
 import { h, tilde, toast } from "./ui";
 
-type Section = "appearance" | "keys" | "gestures" | "layouts" | "usage";
+type Section = "appearance" | "keys" | "gestures" | "layouts" | "usage" | "startup";
 let section: Section = "appearance";
 /** The action waiting for a key press, if any. */
 let capturing: Action | null = null;
@@ -40,6 +40,7 @@ export function openSettings() {
           ["gestures", "Gestures & links"],
           ["layouts", "Project layouts"],
           ["usage", "Usage"],
+          ["startup", "Startup"],
         ] as [Section, string][]
       ).map(([id, label]) => {
         const b = h("button", { type: "button", "aria-current": section === id ? "true" : "false" }, label);
@@ -54,7 +55,7 @@ export function openSettings() {
     const problems = config.problems.length
       ? h("div.problems", { role: "alert" }, h("b", {}, "Problems in your config files"), ...config.problems.map((p) => h("div", {}, p)))
       : null;
-    body.replaceChildren(...[problems, ...(section === "appearance" ? appearance() : section === "keys" ? keyboard() : section === "layouts" ? layouts() : section === "usage" ? usage() : gestures())].filter((x): x is HTMLElement => !!x));
+    body.replaceChildren(...[problems, ...(section === "appearance" ? appearance() : section === "keys" ? keyboard() : section === "layouts" ? layouts() : section === "usage" ? usage() : section === "startup" ? startup() : gestures())].filter((x): x is HTMLElement => !!x));
   };
   rerender = render;
 
@@ -264,6 +265,38 @@ function gestureRow(row: (typeof GESTURES)[number]): HTMLElement {
     h("td", {}, select(unavailable ? "off" : g[row.id], NAVS, row.label, (v) => save((s) => (s.gestures[row.id] = v)), unavailable)),
     h("td.acts", {}, h("label.rev", {}, reverse, "Reverse")),
   );
+}
+
+function startup(): HTMLElement[] {
+  const box = h("input", { type: "checkbox", disabled: true, "aria-label": "Start hex sessions at login" }) as HTMLInputElement;
+  const detail = h("span.sub.block", {}, "Starts hexd when you log in, so sessions are back after a reboot before you open hex. No window opens.");
+  const command = h("div.preview", {});
+  const show = (s: { enabled: boolean; command: string }) => {
+    box.checked = s.enabled;
+    box.disabled = false;
+    command.textContent = `Runs ${s.command}`;
+  };
+  invoke<{ enabled: boolean; command: string }>("autostart_status").then(show).catch((e) => (command.textContent = String(e)));
+  box.addEventListener("change", () => {
+    box.disabled = true;
+    invoke<{ enabled: boolean; command: string }>("set_autostart", { enabled: box.checked })
+      .then(show)
+      .catch((e) => {
+        toast(`Couldn't change start at login: ${e}`);
+        box.checked = !box.checked;
+        box.disabled = false;
+      });
+  });
+  return [
+    h(
+      "fieldset",
+      {},
+      h("legend", {}, "Startup"),
+      h("label.setrow", {}, h("span", {}, h("span", {}, "Start hex sessions at login"), detail), box),
+      command,
+      h("div.preview", {}, "Closing the hex window never ends your sessions; they keep running in hexd until you end them or log out."),
+    ),
+  ];
 }
 
 function usage(): HTMLElement[] {

@@ -92,6 +92,23 @@ fn strip_position(s: &str) -> &str {
     s
 }
 
+/// End a process by id (used to stop an old hexd that predates `Shutdown`).
+pub fn end_process(pid: u32) -> Result<(), String> {
+    #[cfg(unix)]
+    let status = std::process::Command::new("kill")
+        .arg(pid.to_string())
+        .status();
+    #[cfg(windows)]
+    let status = std::process::Command::new("taskkill")
+        .args(["/PID", &pid.to_string(), "/F"])
+        .status();
+    match status {
+        Ok(s) if s.success() => Ok(()),
+        Ok(_) => Err(format!("couldn't stop process {pid}")),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
