@@ -10,10 +10,10 @@ mod login_env;
 mod osc;
 mod repo;
 mod restore;
-mod scrollback;
 mod session;
 mod spells;
 mod usage;
+mod vt;
 mod workspace;
 
 use anyhow::Context;

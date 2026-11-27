@@ -23,15 +23,16 @@
                │ hex-protocol: MessagePack frames over a local socket
                │ (unix socket on macOS/Linux, named pipe on Windows)
 ┌──────────────┴─────────────────── hexd ───────────────────────────────┐
-│ sessions: PTY + scrollback + SessionInfo                               │
+│ sessions: PTY + terminal model (screen, scrollback) + SessionInfo     │
 │ state adapters ◄── hex-hook (Claude hooks) · OSC 7501 · heuristics     │
 │ spells (agent profiles) · runtimes: host │ docker │ ssh (later)        │
 └────────────────────────────────────────────────────────────────────────┘
 ```
 
 - **`hexd`** owns every PTY. The GUI is a client that can come and go. On
-  attach, the daemon replays scrollback and then streams live output, with no
-  gap or duplication because the snapshot and subscription happen under the
+  attach, the daemon sends a snapshot of its terminal model (scrollback,
+  screen, cursor, modes) and then streams live output, with no gap or
+  duplication because the snapshot and subscription happen under the
   same lock.
 - **`hex-protocol`** holds the shared types. MessagePack with named fields
   means adding fields doesn't break older peers. The GUI backend forwards
@@ -82,7 +83,7 @@ back to `last_activity_ms` and 5 minutes.
 | Daemon/client split from day one | Persistence and reattach for free, and hard to retrofit later. |
 | Tauri + xterm.js | The UI-heavy features (grid drag/drop, side panels, markdown) are cheap in a webview, and the xterm.js core is mature. The daemon doesn't care, so a native renderer can come later. |
 | `portable-pty` | Permissive, cross-platform, ConPTY on Windows. crates.io lags wezterm master, so expect to pin a git rev for the Windows fixes. |
-| Raw byte ring buffer for scrollback (for now) | Simple and good enough to start. To be replaced with `alacritty_terminal` behind a trait, for correct alt-screen replay and resync after lag. |
+| A terminal emulator per session (`alacritty_terminal`) | Attach sends a snapshot of the real screen state (scrollback, screen, cursor, modes) instead of replaying raw bytes, so full-screen agents like Claude Code reattach exactly, at the current size, in bounded time. The same grid gives text for search. |
 | Unix socket path, not abstract namespace | So it can be bind-mounted into Docker sandboxes later. |
 | Dual MIT / Apache-2.0 | The Rust ecosystem norm. |
 
@@ -123,11 +124,18 @@ back to `last_activity_ms` and 5 minutes.
 - [x] CLAUDE.md / AGENTS.md panel (hexd mirrors Claude's lookup: managed,
       user, ancestors, rules, local, `@imports`)
 - [x] Session manifests + restore after reboot (`claude --resume <id>`)
-- [ ] `alacritty_terminal`-backed scrollback
+- [x] `alacritty_terminal`-backed screen + scrollback: attach sends a
+      snapshot (screen, history, cursor, modes); text for search
 - [x] `hex-hook install` writes the Claude settings for you
-- [ ] CI on macOS / Linux / Windows
+- [x] CI on macOS / Linux / Windows; installers on `v*` tags
 
 **Later**
+
+- Search across sessions (backend: `Search` over terminal text; Claude
+  sessions should search transcripts, since Claude draws full-screen)
+- "hex LLM": ask about running sessions ("how far did we get on X") with a
+  configurable model (Claude, local, any API endpoint), opened from the hex
+  logo; reads transcripts and terminal text
 
 - Plugins: user-added pane-header / terminal buttons and actions (e.g. a
   copy-last-output or paste-snippet button)

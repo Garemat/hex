@@ -141,6 +141,18 @@ pub struct RepoInfo {
     pub branch: Option<String>,
 }
 
+/// A line of terminal text that matched a search.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchHit {
+    pub session: SessionId,
+    /// Lines from the bottom of the session's output (0 = the last line).
+    pub lines_ago: u32,
+    /// The whole line (wrapped rows joined), cut short around the match.
+    pub text: String,
+    /// Where the match starts in `text`, in characters.
+    pub at: u32,
+}
+
 /// Where an instruction file comes from, in Claude Code's terms.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -337,6 +349,13 @@ pub enum ClientMsg {
         req: u64,
         path: PathBuf,
     },
+    /// Find text in every session's scrollback and screen (case-insensitive).
+    /// Replies `SearchResults`, newest matches first, at most `limit`.
+    Search {
+        req: u64,
+        query: String,
+        limit: u32,
+    },
     /// The instruction files (CLAUDE.md and friends) for an agent in `cwd`.
     GetInstructions {
         req: u64,
@@ -413,6 +432,10 @@ pub enum DaemonMsg {
         req: u64,
         instructions: Instructions,
     },
+    SearchResults {
+        req: u64,
+        hits: Vec<SearchHit>,
+    },
     /// A file the client asked for now exists.
     Created {
         req: u64,
@@ -432,6 +455,7 @@ impl DaemonMsg {
             | DaemonMsg::Projects { req, .. }
             | DaemonMsg::Repo { req, .. }
             | DaemonMsg::Instructions { req, .. }
+            | DaemonMsg::SearchResults { req, .. }
             | DaemonMsg::Created { req, .. }
             | DaemonMsg::WorktreeReady { req, .. } => Some(*req),
             DaemonMsg::Error { req, .. } => *req,

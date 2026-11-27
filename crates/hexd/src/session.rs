@@ -1,8 +1,7 @@
 use crate::{
     hooks, osc, repo, restore,
-    scrollback::Scrollback,
     spells::{Adapter, Launch, Spell},
-    usage,
+    usage, vt,
 };
 use bytes::Bytes;
 use hex_protocol::{
@@ -17,10 +16,6 @@ use std::{
 };
 use tokio::sync::broadcast;
 
-/// Raw bytes kept for replay on attach. Replaced by a real terminal model
-/// (alacritty_terminal) later, which also fixes alt-screen replay.
-const SCROLLBACK_BYTES: usize = 2 * 1024 * 1024;
-
 pub fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -33,7 +28,8 @@ pub struct Session {
     writer: Mutex<Box<dyn Write + Send>>,
     master: Mutex<Box<dyn MasterPty + Send>>,
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
-    scrollback: Mutex<Scrollback>,
+    /// What's on screen and in scrollback, for attach snapshots and search.
+    screen: Mutex<vt::Screen>,
     /// The child process (for Claude, its `sessions/<pid>.json`).
     pid: Option<u32>,
     usage: Mutex<usage::Tracker>,
@@ -126,7 +122,7 @@ impl Session {
             writer: Mutex::new(writer),
             master: Mutex::new(pty.master),
             killer: Mutex::new(killer),
-            scrollback: Mutex::new(Scrollback::new(SCROLLBACK_BYTES)),
+            screen: Mutex::new(vt::Screen::new(req.cols, req.rows)),
             pid,
             usage: Mutex::default(),
             output,
@@ -166,10 +162,10 @@ impl Session {
                         self.on_program_status(event);
                     }
                     let chunk = Bytes::copy_from_slice(&buf[..n]);
-                    // Hold the scrollback lock while broadcasting so `subscribe`
+                    // Hold the screen lock while broadcasting so `subscribe`
                     // sees each chunk exactly once (in the snapshot or the stream).
-                    let mut sb = self.scrollback.lock();
-                    sb.push(&chunk);
+                    let mut screen = self.screen.lock();
+                    screen.feed(&chunk);
                     let _ = self.output.send(chunk);
                 }
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
@@ -218,9 +214,15 @@ impl Session {
 
     /// Scrollback snapshot plus a live receiver, with no gap or overlap.
     pub fn subscribe(&self) -> (Vec<u8>, broadcast::Receiver<Bytes>) {
-        let sb = self.scrollback.lock();
+        let screen = self.screen.lock();
         let rx = self.output.subscribe();
-        (sb.snapshot(), rx)
+        (screen.snapshot(), rx)
+    }
+
+    /// Lines of output (wrapped rows joined), oldest first.
+    pub fn text(&self) -> Vec<String> {
+        let lines = self.screen.lock().lines();
+        vt::logical(lines)
     }
 
     pub fn info(&self) -> SessionInfo {
@@ -255,6 +257,7 @@ impl Session {
     }
 
     pub fn resize(&self, cols: u16, rows: u16) -> anyhow::Result<()> {
+        self.screen.lock().resize(cols, rows);
         self.master.lock().resize(PtySize {
             rows: rows.max(1),
             cols: cols.max(1),

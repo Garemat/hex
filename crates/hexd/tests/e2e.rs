@@ -441,3 +441,45 @@ async fn sessions_come_back_after_a_restart() {
     .await;
     assert_eq!(sessions.iter().map(|s| s.id).collect::<Vec<_>>(), [agent]);
 }
+
+#[tokio::test]
+async fn search_finds_text_across_sessions() {
+    let d = start().await;
+    let dir = d.dir.as_ref().unwrap().path().to_path_buf();
+    let (mut r, mut w) = transport::connect_to(&d.addr).await.unwrap();
+    let a = spawn(&mut r, &mut w, 1, "echo", &dir).await;
+    let b = spawn(&mut r, &mut w, 2, "echo", &dir).await;
+    for (id, word) in [(a, "lunachron-alpha"), (b, "Lunachron-beta")] {
+        send(&mut w, ClientMsg::Attach { session: id }).await;
+        send(
+            &mut w,
+            ClientMsg::Input {
+                session: id,
+                data: format!("{word}\n").into_bytes(),
+            },
+        )
+        .await;
+        expect_output(&mut r, id, &format!("got-{word}")).await;
+    }
+
+    send(
+        &mut w,
+        ClientMsg::Search {
+            req: 9,
+            query: "LUNACHRON".into(),
+            limit: 50,
+        },
+    )
+    .await;
+    let hits = expect(&mut r, |m| match m {
+        DaemonMsg::SearchResults { req: 9, hits } => Some(hits),
+        _ => None,
+    })
+    .await;
+    let found = |id: SessionId, text: &str| {
+        hits.iter()
+            .any(|h| h.session == id && h.text.contains(text))
+    };
+    assert!(found(a, "got-lunachron-alpha"), "{hits:?}");
+    assert!(found(b, "got-Lunachron-beta"), "{hits:?}");
+}

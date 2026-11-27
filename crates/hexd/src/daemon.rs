@@ -3,11 +3,12 @@ use crate::{
     restore::{self, Saved},
     session::{self, Session, Start},
     spells::{Resume, Spells},
-    workspace,
+    vt, workspace,
 };
 use futures::{SinkExt, StreamExt};
 use hex_protocol::{
-    ClientMsg, DaemonMsg, PROTOCOL_VERSION, SessionId, SessionInfo, SpawnRequest, transport,
+    ClientMsg, DaemonMsg, PROTOCOL_VERSION, SearchHit, SessionId, SessionInfo, SpawnRequest,
+    transport,
 };
 use interprocess::local_socket::tokio::Stream;
 use parking_lot::Mutex;
@@ -418,6 +419,27 @@ impl Daemon {
                     projects: repo::find_projects(&home, PROJECT_SCAN_DEPTH, &extra),
                 })
             }),
+            ClientMsg::Search { req, query, limit } => {
+                let sessions: Vec<Arc<Session>> = self.sessions.lock().values().cloned().collect();
+                blocking(tx, req, move || {
+                    let limit = limit.clamp(1, 1000) as usize;
+                    let mut hits = Vec::new();
+                    for s in sessions {
+                        let id = s.info().id;
+                        for (lines_ago, text, at) in vt::find(&s.text(), &query, limit, 200) {
+                            hits.push(SearchHit {
+                                session: id,
+                                lines_ago,
+                                text,
+                                at,
+                            });
+                        }
+                    }
+                    hits.sort_by_key(|h| h.lines_ago);
+                    hits.truncate(limit);
+                    Ok(DaemonMsg::SearchResults { req, hits })
+                });
+            }
             ClientMsg::GetInstructions { req, cwd } => blocking(tx, req, move || {
                 Ok(DaemonMsg::Instructions {
                     req,

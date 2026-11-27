@@ -11,6 +11,7 @@ anyhow.workspace = true
 base64.workspace = true
 bytes.workspace = true
 dirs.workspace = true
+alacritty_terminal = { version = "0.26", default-features = false }
 dunce = "1"
 futures.workspace = true
 hex-protocol.workspace = true
