@@ -114,7 +114,7 @@ pub struct Spell {
 
 impl Spell {
     /// The program's name without folder or extension ("claude", "codex").
-    fn program(&self) -> Option<&str> {
+    pub fn program(&self) -> Option<&str> {
         self.def
             .cmd
             .as_deref()

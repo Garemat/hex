@@ -19,6 +19,7 @@ mod session;
 mod spells;
 mod tools;
 mod transcript;
+mod trust;
 mod usage;
 mod vt;
 mod workspace;

@@ -284,7 +284,12 @@ impl Daemon {
         details.push((
             "Folder".into(),
             if cast.create {
-                format!("{folder} (new, empty git folder)")
+                let trusted = match spell.and_then(|s| s.program()) {
+                    Some("claude") => "; trusted for Claude Code",
+                    Some("codex") => "; trusted for Codex",
+                    _ => "",
+                };
+                format!("{folder} (new, empty git folder{trusted})")
             } else {
                 folder.clone()
             },
@@ -318,10 +323,19 @@ impl Daemon {
             branch,
             options,
         } = cast;
+        let program = self
+            .spells
+            .get(&spell)
+            .and_then(|s| s.program())
+            .map(str::to_owned);
         let cwd = tokio::task::spawn_blocking(move || -> anyhow::Result<PathBuf> {
             if create {
                 std::fs::create_dir_all(&folder)?;
                 repo::init(&folder)?;
+                // hex made it and it's empty: spare the "trust this folder?" prompt.
+                if let Err(e) = crate::trust::grant(program.as_deref(), &folder) {
+                    tracing::warn!("couldn't mark {} as trusted: {e:#}", folder.display());
+                }
             }
             match branch {
                 Some((branch, new)) => repo::create_worktree(&folder, &branch, new),
