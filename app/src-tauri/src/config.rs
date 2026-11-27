@@ -547,10 +547,12 @@ impl Default for Settings {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Gestures {
-    /// Two-finger horizontal swipe switches tabs.
+    /// Two-finger sideways swipe over the grid steps through sessions in
+    /// sidebar order.
+    pub swipe_sessions: bool,
+    /// Three-finger sideways swipe (Linux), or two fingers over the tab bar,
+    /// switches tabs.
     pub swipe_tabs: bool,
-    /// Two-finger vertical swipe over the tab bar switches projects.
-    pub swipe_projects: bool,
     /// Pixels of travel before a swipe fires.
     pub swipe_distance: u32,
 }
@@ -558,8 +560,8 @@ pub struct Gestures {
 impl Default for Gestures {
     fn default() -> Self {
         Self {
+            swipe_sessions: true,
             swipe_tabs: true,
-            swipe_projects: true,
             swipe_distance: 140,
         }
     }
@@ -773,7 +775,7 @@ mod tests {
         let s = read_settings(Some(&path)).settings;
         assert_eq!(s.theme, "tide");
         assert!(!s.gestures.swipe_tabs);
-        assert!(s.gestures.swipe_projects);
+        assert!(s.gestures.swipe_sessions);
         assert_eq!(s.gestures.swipe_distance, 140);
         assert_eq!(s.keys["next_tab"], ["Alt+L"]);
         assert!(s.links.require_modifier);

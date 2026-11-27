@@ -1648,6 +1648,7 @@ dependencies = [
  "anyhow",
  "dirs 6.0.0",
  "futures",
+ "gtk",
  "hex-protocol",
  "notify",
  "parking_lot",

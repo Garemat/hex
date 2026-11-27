@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod gestures;
 mod config;
 mod daemon;
 mod system;
@@ -121,6 +122,9 @@ fn main() {
         .setup(|app| {
             app.manage(DaemonClient::start(app.handle().clone()));
             config::watch(app.handle().clone());
+            if let Some(window) = app.get_webview_window("main") {
+                gestures::install(&window);
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

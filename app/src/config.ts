@@ -39,16 +39,17 @@ export interface ProjectLayout {
 export interface Settings {
   theme: string;
   keys: Record<string, string[]>;
-  gestures: { swipe_tabs: boolean; swipe_projects: boolean; swipe_distance: number };
+  gestures: { swipe_sessions: boolean; swipe_tabs: boolean; swipe_distance: number };
   links: { require_modifier: boolean };
 }
 
 export const isMac = navigator.platform.toLowerCase().includes("mac");
+export const isWindows = navigator.platform.toLowerCase().startsWith("win");
 
 export const DEFAULT_SETTINGS: Settings = {
   theme: "graphite",
   keys: {},
-  gestures: { swipe_tabs: true, swipe_projects: true, swipe_distance: 140 },
+  gestures: { swipe_sessions: true, swipe_tabs: true, swipe_distance: 140 },
   links: { require_modifier: true },
 };
 
