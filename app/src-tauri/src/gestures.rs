@@ -20,7 +20,9 @@ pub fn install(window: &WebviewWindow) {
     /// Travel (GDK touchpad units, roughly px) before the swipe fires.
     const THRESHOLD: f64 = 80.0;
 
-    let Ok(gtk_window) = window.gtk_window() else { return };
+    let Ok(gtk_window) = window.gtk_window() else {
+        return;
+    };
     gtk_window.add_events(EventMask::TOUCHPAD_GESTURE_MASK);
     let handle = window.clone();
     // Travel so far, and whether this gesture already fired.

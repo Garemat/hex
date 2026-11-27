@@ -7,6 +7,7 @@
 //! cmd = "claude"
 //! adapter = "claude-hooks"
 //! env = { ANTHROPIC_BASE_URL = "http://localhost:11434" }
+//! resume = "claude"   # how it comes back after a restart (see `Resume`)
 //! ```
 
 use anyhow::Context;
@@ -26,6 +27,30 @@ pub enum Adapter {
     ClaudeHooks,
 }
 
+/// How a session of this spell comes back when hexd restarts (e.g. after a
+/// reboot).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Resume {
+    /// Claude Code: start with `--session-id <id>`, come back with
+    /// `--resume <id>`. The default for any `cmd` named `claude`.
+    Claude,
+    /// Run the spell again in the same folder. The default otherwise.
+    Rerun,
+    /// Don't bring it back.
+    None,
+}
+
+/// How to start a session's process.
+#[derive(Debug, Clone, Copy)]
+pub enum Launch<'a> {
+    /// A new session; `id` doubles as the agent's own session id where the
+    /// agent lets us choose it.
+    New { id: &'a str },
+    /// Continue the agent's conversation `id`.
+    Resume { id: &'a str },
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct SpellDef {
     /// Program to run; omitted means the user's default shell.
@@ -37,6 +62,8 @@ pub struct SpellDef {
     pub description: Option<String>,
     #[serde(default)]
     pub adapter: Adapter,
+    /// Defaults by `cmd`; see [`Resume`].
+    pub resume: Option<Resume>,
 }
 
 #[derive(Debug, Clone)]
@@ -46,11 +73,51 @@ pub struct Spell {
 }
 
 impl Spell {
-    pub fn command(&self) -> CommandBuilder {
+    fn runs_claude(&self) -> bool {
+        self.def.cmd.as_deref().is_some_and(|cmd| {
+            std::path::Path::new(cmd)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                == Some("claude")
+        })
+    }
+
+    pub fn resume(&self) -> Resume {
+        self.def.resume.unwrap_or(if self.runs_claude() {
+            Resume::Claude
+        } else {
+            Resume::Rerun
+        })
+    }
+
+    /// Extra arguments for `launch`, unless the spell's own args already pick
+    /// a conversation.
+    pub fn launch_args(&self, launch: Launch) -> Vec<String> {
+        if self.resume() != Resume::Claude {
+            return Vec::new();
+        }
+        // Short flags only mean this when it's Claude itself (a wrapper or a
+        // shell may use `-c` for something else).
+        let picks = |a: &String| match a.as_str() {
+            "--session-id" | "--resume" | "--continue" => true,
+            "-r" | "-c" => self.runs_claude(),
+            _ => false,
+        };
+        if self.def.args.iter().any(picks) {
+            return Vec::new();
+        }
+        match launch {
+            Launch::New { id } => vec!["--session-id".into(), id.into()],
+            Launch::Resume { id } => vec!["--resume".into(), id.into()],
+        }
+    }
+
+    pub fn command(&self, launch: Launch) -> CommandBuilder {
         let mut cmd = match &self.def.cmd {
             Some(program) => {
                 let mut cmd = CommandBuilder::new(program);
                 cmd.args(&self.def.args);
+                cmd.args(self.launch_args(launch));
                 cmd
             }
             None => CommandBuilder::new_default_prog(),
@@ -96,6 +163,7 @@ fn defaults() -> Vec<Spell> {
                 env: BTreeMap::new(),
                 description: Some("Claude Code".into()),
                 adapter: Adapter::ClaudeHooks,
+                resume: None,
             },
         },
         Spell {
@@ -106,6 +174,7 @@ fn defaults() -> Vec<Spell> {
                 env: BTreeMap::new(),
                 description: Some("Your default shell".into()),
                 adapter: Adapter::None,
+                resume: None,
             },
         },
     ]
@@ -158,5 +227,35 @@ mod tests {
         assert_eq!(spells.get("claude").unwrap().def.args, ["--model", "opus"]);
         assert_eq!(spells.get("aider").unwrap().def.adapter, Adapter::None);
         assert!(spells.get("shell").is_some());
+    }
+
+    #[test]
+    fn claude_spells_pick_their_conversation() {
+        let file: SpellsFile = toml::from_str(
+            r#"
+            [spells.qwen]
+            cmd = "/opt/bin/claude"
+            [spells.pinned]
+            cmd = "claude"
+            args = ["--continue"]
+            [spells.wrapped]
+            cmd = "my-wrapper"
+            args = ["-c", "x"]
+            resume = "claude"
+            "#,
+        )
+        .unwrap();
+        let spells = merge(defaults(), file);
+        let args = |name: &str, launch| spells.get(name).unwrap().launch_args(launch);
+        let new = Launch::New { id: "u1" };
+        assert_eq!(args("claude", new), ["--session-id", "u1"]);
+        assert_eq!(
+            args("qwen", Launch::Resume { id: "u2" }),
+            ["--resume", "u2"]
+        );
+        assert_eq!(args("wrapped", new), ["--session-id", "u1"]);
+        assert!(args("pinned", new).is_empty());
+        assert!(args("shell", new).is_empty());
+        assert_eq!(spells.get("shell").unwrap().resume(), Resume::Rerun);
     }
 }

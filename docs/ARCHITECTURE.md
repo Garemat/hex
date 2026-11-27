@@ -116,7 +116,7 @@ by plan and over time.
 - [x] Settings: themes as TOML files (UI + state + ANSI colours, live
       reload), rebindable shortcuts, gestures, link behaviour
 - [ ] CLAUDE.md / AGENTS.md panel (driven by `InstructionsLoaded`/`CwdChanged`)
-- [ ] Session manifests + restore after reboot (`claude --resume <id>`)
+- [x] Session manifests + restore after reboot (`claude --resume <id>`)
 - [ ] `alacritty_terminal`-backed scrollback
 - [x] `hex-hook install` writes the Claude settings for you
 - [ ] CI on macOS / Linux / Windows

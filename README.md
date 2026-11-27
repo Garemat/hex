@@ -121,7 +121,26 @@ env = { ANTHROPIC_BASE_URL = "http://localhost:11434" }
 
 [spells.aider]
 cmd = "aider"
+resume = "rerun"            # claude | rerun | none
 ```
+
+### Restarts and reboots
+
+Sessions live in `hexd`, so closing the window doesn't end them. If `hexd`
+itself stops (a reboot, or restarting it), it brings every session back
+next time it starts, under the same ids, so your tabs and grids are just as
+you left them:
+
+- **Claude Code** sessions continue their conversation (`claude --resume`).
+  hex starts each one with `--session-id`, so it knows which conversation
+  is whose; after `/clear` it follows the new one, unless another session
+  shares the folder.
+- **Other spells** start again in the same folder (`resume = "rerun"`), or
+  stay closed with `resume = "none"`.
+
+A session that ends on its own (you typed `exit`) isn't brought back.
+`hexd` keeps the list in `sessions.json` beside `workspace.json`
+(`~/.local/share/hex` on Linux).
 
 ## Casting a session
 

@@ -1,7 +1,7 @@
 use crate::{
     hooks, osc, repo,
     scrollback::Scrollback,
-    spells::{Adapter, Spell},
+    spells::{Adapter, Launch, Spell},
 };
 use bytes::Bytes;
 use hex_protocol::{
@@ -37,14 +37,31 @@ pub struct Session {
     events: broadcast::Sender<DaemonMsg>,
 }
 
+/// Which session a spawn creates: a new one, or one coming back after a
+/// restart (same id, maybe continuing the agent's conversation).
+pub struct Start {
+    pub id: SessionId,
+    pub resume: Option<String>,
+}
+
+impl Start {
+    pub fn new() -> Self {
+        Self {
+            id: SessionId::new(),
+            resume: None,
+        }
+    }
+}
+
 impl Session {
     pub fn spawn(
         spell: &Spell,
         req: SpawnRequest,
+        start: Start,
         socket_addr: &str,
         events: broadcast::Sender<DaemonMsg>,
     ) -> anyhow::Result<Arc<Self>> {
-        let id = SessionId::new();
+        let id = start.id;
         let pty = native_pty_system().openpty(PtySize {
             rows: req.rows.max(1),
             cols: req.cols.max(1),
@@ -52,7 +69,15 @@ impl Session {
             pixel_height: 0,
         })?;
 
-        let mut cmd = spell.command();
+        let id_text = id.to_string();
+        let launch = match &start.resume {
+            Some(conversation) => Launch::Resume { id: conversation },
+            None => Launch::New { id: &id_text },
+        };
+        // When we pick the agent's conversation id, we know it from the start.
+        let agent_session_id = (!spell.launch_args(launch).is_empty())
+            .then(|| start.resume.clone().unwrap_or_else(|| id_text.clone()));
+        let mut cmd = spell.command(launch);
         let cwd = req.cwd.clone().or_else(dirs::home_dir);
         if let Some(cwd) = &cwd {
             cmd.cwd(cwd);
@@ -84,7 +109,7 @@ impl Session {
             state,
             state_since_ms: now,
             last_activity_ms: None,
-            agent_session_id: None,
+            agent_session_id,
             created_ms: now,
             repo,
         };
@@ -192,6 +217,15 @@ impl Session {
 
     pub fn info(&self) -> SessionInfo {
         self.info.lock().clone()
+    }
+
+    /// Current terminal size (cols, rows).
+    pub fn size(&self) -> (u16, u16) {
+        self.master
+            .lock()
+            .get_size()
+            .map(|s| (s.cols, s.rows))
+            .unwrap_or((80, 24))
     }
 
     pub fn is_exited(&self) -> bool {

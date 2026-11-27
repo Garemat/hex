@@ -8,6 +8,7 @@ mod hooks;
 mod login_env;
 mod osc;
 mod repo;
+mod restore;
 mod scrollback;
 mod session;
 mod spells;

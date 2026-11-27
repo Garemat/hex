@@ -1,8 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod gestures;
 mod config;
 mod daemon;
+mod gestures;
 mod system;
 
 use daemon::DaemonClient;
