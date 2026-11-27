@@ -31,6 +31,16 @@ export interface SessionInfo {
   usage?: Usage | null;
 }
 
+export interface ModelUsage {
+  model: string;
+  requests: number;
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_tokens: number;
+  cache_write_5m_tokens: number;
+  cache_write_1h_tokens: number;
+}
+
 export interface Usage {
   model: string | null;
   /** Prompt size of the last request: how big the conversation is now. */
@@ -40,6 +50,8 @@ export interface Usage {
   cache_read_tokens: number;
   cache_write_tokens: number;
   requests: number;
+  /** The same totals by model, for pricing. */
+  by_model?: ModelUsage[];
   last_request_ms: number;
   cache_ttl_ms: number;
 }

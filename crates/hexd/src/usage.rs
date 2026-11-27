@@ -9,7 +9,7 @@
 //!
 //! The file only grows, so we read it incrementally from where we stopped.
 
-use hex_protocol::Usage;
+use hex_protocol::{ModelUsage, Usage};
 use serde_json::Value;
 use std::{
     collections::HashMap,
@@ -28,6 +28,8 @@ struct Request {
     output: u64,
     cache_read: u64,
     cache_write: u64,
+    /// The part of `cache_write` that went to the 1 hour cache.
+    cache_write_1h: u64,
     finished_ms: u64,
     ttl_ms: u64,
 }
@@ -123,6 +125,13 @@ impl Tracker {
             .or_else(|| v["uuid"].as_str())
             .unwrap_or_default()
             .to_owned();
+        let write = n(&usage["cache_creation_input_tokens"]);
+        let write_1h = match creation["ephemeral_1h_input_tokens"].as_u64() {
+            Some(t) => t,
+            // No breakdown: it went wherever this request's cache lives.
+            None if ttl_ms.unwrap_or(self.ttl_ms) == ONE_HOUR => write,
+            None => 0,
+        };
         let order = self
             .requests
             .get(&key)
@@ -135,7 +144,8 @@ impl Tracker {
                 input: n(&usage["input_tokens"]),
                 output: n(&usage["output_tokens"]),
                 cache_read: n(&usage["cache_read_input_tokens"]),
-                cache_write: n(&usage["cache_creation_input_tokens"]),
+                cache_write: write,
+                cache_write_1h: write_1h.min(write),
                 finished_ms: v["timestamp"].as_str().and_then(parse_time_ms).unwrap_or(0),
                 ttl_ms: ttl_ms.unwrap_or(self.ttl_ms),
             },
@@ -161,11 +171,31 @@ impl Tracker {
             },
             ..Usage::default()
         };
-        for r in self.requests.values() {
+        let mut requests: Vec<&Request> = self.requests.values().collect();
+        requests.sort_by_key(|r| r.order);
+        for r in requests {
             u.input_tokens += r.input;
             u.output_tokens += r.output;
             u.cache_read_tokens += r.cache_read;
             u.cache_write_tokens += r.cache_write;
+            let model = r.model.clone().unwrap_or_default();
+            let i = match u.by_model.iter().position(|m| m.model == model) {
+                Some(i) => i,
+                None => {
+                    u.by_model.push(ModelUsage {
+                        model,
+                        ..ModelUsage::default()
+                    });
+                    u.by_model.len() - 1
+                }
+            };
+            let m = &mut u.by_model[i];
+            m.requests += 1;
+            m.input_tokens += r.input;
+            m.output_tokens += r.output;
+            m.cache_read_tokens += r.cache_read;
+            m.cache_write_1h_tokens += r.cache_write_1h;
+            m.cache_write_5m_tokens += r.cache_write - r.cache_write_1h;
         }
         Some(u)
     }
@@ -273,6 +303,16 @@ mod tests {
             parse_time_ms("2026-11-27T10:02:00.000Z").unwrap()
         );
         assert_eq!(u.model.as_deref(), Some("claude-opus-5-5"));
+        // r1 wrote to the 1h cache, r2 to the 5m one (no breakdown in these lines).
+        assert_eq!(u.by_model.len(), 1);
+        assert_eq!(
+            (
+                u.by_model[0].cache_write_1h_tokens,
+                u.by_model[0].cache_write_5m_tokens
+            ),
+            (5000, 300)
+        );
+        assert_eq!(u.by_model[0].requests, 2);
 
         // Another file starts over.
         let other = dir.path().join("d.jsonl");
@@ -280,4 +320,3 @@ mod tests {
         assert_eq!(t.poll(&other), None);
     }
 }
-

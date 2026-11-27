@@ -531,6 +531,7 @@ pub struct Settings {
     pub keys: BTreeMap<String, Vec<String>>,
     pub gestures: Gestures,
     pub links: Links,
+    pub usage: UsageSettings,
 }
 
 impl Default for Settings {
@@ -540,8 +541,42 @@ impl Default for Settings {
             keys: BTreeMap::new(),
             gestures: Gestures::default(),
             links: Links::default(),
+            usage: UsageSettings::default(),
         }
     }
+}
+
+/// What the sidebar's usage line adds up across sessions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum UsageFooter {
+    /// Token totals (suits subscription plans).
+    #[default]
+    Tokens,
+    /// Cost at API prices (suits API keys).
+    Cost,
+    Off,
+}
+
+/// Dollars per million tokens. Cache prices default from `input` when left out.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Price {
+    pub input: f64,
+    pub output: f64,
+    pub cache_read: Option<f64>,
+    pub cache_write_5m: Option<f64>,
+    pub cache_write_1h: Option<f64>,
+}
+
+/// Token and cost display. The model tables add to (and override) hex's
+/// built-in ones, matched by model id prefix.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct UsageSettings {
+    pub footer: UsageFooter,
+    /// Context window per model, in tokens.
+    pub context_windows: BTreeMap<String, u64>,
+    pub prices: BTreeMap<String, Price>,
 }
 
 /// What a swipe steps through. "Next" is down the sidebar or right along the tabs.
@@ -825,6 +860,20 @@ mod tests {
     }
 
     #[test]
+    fn usage_tables_parse() {
+        let s: Settings = toml::from_str(
+            "[usage]\nfooter = \"cost\"\n[usage.context_windows]\n\"claude-haiku-5-5\" = 200000\n[usage.prices.\"my-local\"]\ninput = 0.0\noutput = 0.0\n",
+        )
+        .unwrap();
+        assert_eq!(s.usage.footer, UsageFooter::Cost);
+        assert_eq!(s.usage.context_windows["claude-haiku-5-5"], 200_000);
+        assert_eq!(s.usage.prices["my-local"].cache_read, None);
+        // And it survives a save.
+        let back: Settings = toml::from_str(&toml::to_string_pretty(&s).unwrap()).unwrap();
+        assert_eq!(back, s);
+    }
+
+    #[test]
     fn settings_round_trip_with_defaults() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.toml");
@@ -842,6 +891,7 @@ mod tests {
         assert_eq!(s.gestures.swipe_distance, 140);
         assert!(!toml::to_string(&s).unwrap().contains("swipe_tabs"));
         assert_eq!(s.keys["next_tab"], ["Alt+L"]);
+        assert_eq!(s.usage.footer, UsageFooter::Tokens);
         assert!(s.links.require_modifier);
 
         std::fs::write(&path, "theme = 3").unwrap();

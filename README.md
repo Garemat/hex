@@ -81,14 +81,34 @@ reads the reports from the session's output, so state works for every
 session, with or without a window attached, and for any other agent that
 speaks the protocol.
 
-### Prompt cache and tokens
+### Prompt cache, model and tokens
 
-For Claude sessions hex also reads the conversation's transcript. The
-hexagon timer counts down the real prompt cache: from the last request, for
-the hour or five minutes that request's cache lasts. The pane header shows
-how big the conversation is (`273k ctx`), and hovering either one shows the
-model, the totals for the conversation (requests, input, output, cache reads
-and writes) and the cache length.
+For Claude sessions hex also reads the conversation's transcript:
+
+- The hexagon timer counts down the real prompt cache: from the last
+  request, for the hour or five minutes that request's cache lasts.
+- The pane header shows the model (`Opus 5.5`, as of the last reply) and
+  how full the context window is (`87k` and a bar). Hover for the totals.
+- The sidebar's usage line adds up every open conversation: token totals,
+  or (Settings → Usage) cost at API prices for API-key users.
+
+hex knows Claude's context windows and API prices. For other models or your
+own rates, add them to `settings.toml`, matched by model id prefix:
+
+```toml
+[usage]
+footer = "tokens"            # tokens | cost | off
+
+[usage.context_windows]
+"my-local-model" = 32000
+
+[usage.prices."my-local-model"]   # $ per million tokens
+input = 0
+output = 0
+```
+
+The 5-hour and weekly plan limits aren't shown: Claude only reports them to
+its status line.
 
 ### Optional: Claude Code hooks
 
