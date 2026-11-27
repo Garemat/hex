@@ -88,6 +88,7 @@ impl Daemon {
         daemon.restore(&saved);
         daemon.save_manifest();
         tokio::spawn(daemon.clone().keep_manifest());
+        tokio::spawn(daemon.clone().track_usage());
         daemon
     }
 
@@ -105,7 +106,7 @@ impl Daemon {
             let resume = match spell.resume() {
                 Resume::None => continue,
                 Resume::Rerun => None,
-                Resume::Claude => restore::claude_conversation(s, saved),
+                Resume::Claude => restore::claude_conversation(s),
             };
             let req = SpawnRequest {
                 spell: s.spell.clone(),
@@ -142,6 +143,29 @@ impl Daemon {
             .map(|(info, size)| Saved::of(info, *size))
             .collect();
         self.manifest.save(&saved);
+    }
+
+    /// Every couple of seconds, read new usage from Claude sessions'
+    /// transcripts and publish what changed.
+    async fn track_usage(self: Arc<Self>) {
+        loop {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            let daemon = self.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                let sessions: Vec<Arc<Session>> =
+                    daemon.sessions.lock().values().cloned().collect();
+                for s in sessions {
+                    let claude = daemon
+                        .spells
+                        .get(&s.info().spell)
+                        .is_some_and(|spell| spell.resume() == Resume::Claude);
+                    if claude && s.refresh_usage() {
+                        daemon.publish(DaemonMsg::SessionUpdated { session: s.info() });
+                    }
+                }
+            })
+            .await;
+        }
     }
 
     /// Save the manifest shortly after every session event, and every few

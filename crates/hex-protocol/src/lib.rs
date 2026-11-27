@@ -82,6 +82,28 @@ pub struct SessionInfo {
     /// The git repository the session runs in, if any.
     #[serde(default)]
     pub repo: Option<RepoInfo>,
+    /// Token use, read from the agent's transcript (Claude Code only).
+    #[serde(default)]
+    pub usage: Option<Usage>,
+}
+
+/// What a conversation has used so far, from its transcript.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Usage {
+    /// Model of the last request.
+    pub model: Option<String>,
+    /// Prompt size of the last request: how big the conversation is now.
+    pub context_tokens: u64,
+    /// Totals over the conversation's requests.
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cache_write_tokens: u64,
+    pub requests: u32,
+    /// When the last request finished (Unix ms)...
+    pub last_request_ms: u64,
+    /// ...and how long its prompt cache lives (5 minutes or an hour).
+    pub cache_ttl_ms: u64,
 }
 
 /// Where a session sits in git. Worktrees of one repo share `root`, so the
@@ -414,6 +436,11 @@ mod tests {
                 name: "hex".into(),
                 worktree: "/r/feat-x".into(),
                 branch: Some("feat/x".into()),
+            }),
+            usage: Some(Usage {
+                context_tokens: 1200,
+                cache_ttl_ms: 3_600_000,
+                ..Usage::default()
             }),
         }
     }

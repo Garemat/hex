@@ -27,6 +27,21 @@ export interface SessionInfo {
   agent_session_id: string | null;
   created_ms: number;
   repo?: RepoInfo | null;
+  /** Token use from the agent's transcript (Claude Code only). */
+  usage?: Usage | null;
+}
+
+export interface Usage {
+  model: string | null;
+  /** Prompt size of the last request: how big the conversation is now. */
+  context_tokens: number;
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_tokens: number;
+  cache_write_tokens: number;
+  requests: number;
+  last_request_ms: number;
+  cache_ttl_ms: number;
 }
 
 export interface ProjectInfo {

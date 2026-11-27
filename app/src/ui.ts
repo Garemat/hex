@@ -1,8 +1,9 @@
 // Small DOM and formatting helpers shared by the views.
 
 import type { SessionInfo } from "./protocol";
+import { fmtTokens, usageSummary } from "./tokens";
 
-// Until we read the real TTL from transcripts (5m vs 1h buckets), assume 5m.
+/** Without a transcript to read, assume Claude's default 5 minute cache. */
 export const CACHE_TTL_MS = 5 * 60 * 1000;
 
 const HEX = "12,2 20.66,7 20.66,17 12,22 3.34,17 3.34,7";
@@ -115,9 +116,15 @@ export interface Cache {
   text: string;
 }
 export function cacheOf(s: SessionInfo, now = Date.now()): Cache | null {
-  if (s.last_activity_ms === null || s.state.kind === "exited") return null;
-  const left = s.last_activity_ms + CACHE_TTL_MS - now;
-  const frac = Math.max(0, Math.min(1, left / CACHE_TTL_MS));
+  if (s.state.kind === "exited") return null;
+  // The transcript knows the last request and its cache lifetime; otherwise
+  // fall back to the last activity hex saw and a 5 minute cache.
+  const u = s.usage;
+  const from = u && u.last_request_ms > 0 ? u.last_request_ms : s.last_activity_ms;
+  const ttl = u && u.last_request_ms > 0 ? u.cache_ttl_ms : CACHE_TTL_MS;
+  if (from === null) return null;
+  const left = from + ttl - now;
+  const frac = Math.max(0, Math.min(1, left / ttl));
   let text = "cold";
   if (left > 0) {
     text =
@@ -132,11 +139,20 @@ export function cacheOf(s: SessionInfo, now = Date.now()): Cache | null {
 const cacheColor = (frac: number) =>
   `color-mix(in oklch, var(--cache-fresh) ${Math.round(frac * 100)}%, var(--cache-late))`;
 
+/** How big the conversation is, e.g. "273k". Null until there's usage. */
+export function contextChip(s: SessionInfo): HTMLElement | null {
+  if (!s.usage || s.state.kind === "exited") return null;
+  return h("span.ctx", { title: usageSummary(s.usage) }, fmtTokens(s.usage.context_tokens), h("span.u", {}, " ctx"));
+}
+
 /** The hexagon cache timer. Kept up to date by `updateCache`. */
 export function cacheRing(s: SessionInfo): HTMLElement | null {
   const c = cacheOf(s);
   if (!c) return null;
-  const el = h("span.cache", { "data-cache": s.id, title: "Prompt cache (assumes a 5 minute TTL)" });
+  const title = s.usage
+    ? `Prompt cache time left\n\n${usageSummary(s.usage)}`
+    : "Prompt cache time left (assumes a 5 minute cache until the transcript is read)";
+  const el = h("span.cache", { "data-cache": s.id, title });
   el.append(svg("ring", ["track"], ["fill", { pathLength: 100 }]), h("span.t"));
   updateCache(el, c);
   return el;

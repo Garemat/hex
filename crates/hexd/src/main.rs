@@ -13,6 +13,7 @@ mod restore;
 mod scrollback;
 mod session;
 mod spells;
+mod usage;
 mod workspace;
 
 use anyhow::Context;

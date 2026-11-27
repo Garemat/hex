@@ -90,6 +90,7 @@ mod tests {
             agent_session_id: None,
             created_ms: 0,
             repo: None,
+            usage: None,
         }
     }
 
