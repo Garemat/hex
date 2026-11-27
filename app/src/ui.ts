@@ -158,6 +158,8 @@ export function updateCache(el: HTMLElement, c: Cache) {
 
 export interface MenuItem {
   label: string;
+  /** Shortcut shown on the right. */
+  hint?: string;
   run: () => void;
   danger?: boolean;
   disabled?: boolean;
@@ -184,7 +186,12 @@ export function openMenu(at: { x: number; y: number } | HTMLElement, items: (Men
       menu.append(item);
       continue;
     }
-    const b = h(`button.menu-item${item.danger ? ".danger" : ""}`, { type: "button", role: "menuitem", disabled: item.disabled }, item.label);
+    const b = h(
+      `button.menu-item${item.danger ? ".danger" : ""}`,
+      { type: "button", role: "menuitem", disabled: item.disabled },
+      h("span", {}, item.label),
+      item.hint ? h("kbd", {}, item.hint) : null,
+    );
     b.addEventListener("click", () => {
       closeMenu();
       item.run();

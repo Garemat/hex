@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod daemon;
+mod system;
 
 use daemon::DaemonClient;
 use hex_protocol::{ProjectInfo, RepoDetails, SessionId, SessionInfo, SpawnRequest, Workspace};
@@ -113,7 +114,9 @@ fn kill_session(client: State<'_, DaemonClient>, session: SessionId) -> CmdResul
 
 fn main() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             app.manage(DaemonClient::start(app.handle().clone()));
             Ok(())
@@ -131,6 +134,12 @@ fn main() {
             list_projects,
             get_repo,
             create_worktree,
+            system::open_url,
+            system::open_path,
+            system::reveal_path,
+            system::clipboard_read,
+            system::clipboard_write,
+            system::resolve_paths,
         ])
         .run(tauri::generate_context!())
         .expect("error while running hex");

@@ -7,12 +7,16 @@ import { FitAddon } from "@xterm/addon-fit";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { Terminal, type ITheme } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
+import { type LinkTarget, MOD_LABEL, installLinks, openTarget, revealTarget } from "./termlinks";
+import { type MenuItem, openMenu, toast } from "./ui";
 
 export interface View {
   term: Terminal;
   fit: FitAddon;
   /** Host element the grid places inside a pane body. */
   el: HTMLElement;
+  /** The link under the mouse, for the right-click menu. */
+  link: LinkTarget | null;
 }
 
 /** Terminal colours from the theme tokens (hex values in style.css). */
@@ -38,7 +42,11 @@ export class Terminals {
     }
   });
 
-  constructor(private onError: (message: string) => void) {}
+  constructor(
+    private onError: (message: string) => void,
+    /** A session's folder, for resolving relative paths in its output. */
+    private cwdOf: (id: string) => string | null,
+  ) {}
 
   has(id: string) {
     return this.views.has(id);
@@ -75,7 +83,12 @@ export class Terminals {
     term.onResize(({ cols, rows }) => void invoke("resize_session", { session: id, cols, rows }).catch(() => {}));
     this.observer.observe(el);
 
-    const view = { term, fit, el };
+    const view: View = { term, fit, el, link: null };
+    installLinks(term, { cwd: () => this.cwdOf(id), hovered: (t) => (view.link = t) });
+    el.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      this.contextMenu(id, view, e);
+    });
     this.views.set(id, view);
     this.attach(id, view);
     return view;
@@ -133,6 +146,48 @@ export class Terminals {
         view.term.focus();
       }
     });
+  }
+
+  /** Copy the selection; returns false if there was nothing selected. */
+  async copy(id: string): Promise<boolean> {
+    const text = this.views.get(id)?.term.getSelection();
+    if (!text) return false;
+    await invoke("clipboard_write", { text }).catch((e) => toast(`Couldn't copy: ${e}`));
+    return true;
+  }
+
+  /** Paste the clipboard (bracketed, so shells and agents see it as a paste). */
+  async paste(id: string) {
+    const view = this.views.get(id);
+    if (!view) return;
+    try {
+      const text = await invoke<string>("clipboard_read");
+      if (text) view.term.paste(text);
+    } catch (e) {
+      toast(`Couldn't paste: ${e}`);
+    }
+  }
+
+  private contextMenu(id: string, view: View, e: MouseEvent) {
+    const { term, link } = view;
+    const items: MenuItem[] = [];
+    if (link) {
+      const noun = link.kind === "url" ? "link" : "file";
+      items.push({ label: `Open ${noun}`, run: () => openTarget(link) });
+      if (link.kind === "path") items.push({ label: "Reveal in file manager", run: () => revealTarget(link) });
+      items.push({
+        label: `Copy ${link.kind === "url" ? "link" : "path"}`,
+        run: () => void invoke("clipboard_write", { text: link.target }).catch((err) => toast(String(err))),
+      });
+    }
+    const keys = MOD_LABEL === "Cmd" ? ["Cmd C", "Cmd V"] : ["Ctrl ⇧ C", "Ctrl ⇧ V"];
+    items.push(
+      { label: "Copy", hint: keys[0], run: () => void this.copy(id), disabled: !term.hasSelection() },
+      { label: "Paste", hint: keys[1], run: () => void this.paste(id) },
+      { label: "Select all", run: () => term.selectAll() },
+      { label: "Clear scrollback", run: () => term.clear() },
+    );
+    openMenu({ x: e.clientX, y: e.clientY }, items);
   }
 
   retheme() {
