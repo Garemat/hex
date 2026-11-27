@@ -81,6 +81,19 @@ fn which_cmd() -> bool {
         && dirs.iter().any(|d| d.join("claude.cmd").exists())
 }
 
+/// This hexd's binary, for `hexd mcp`. Once the file is replaced (a
+/// rebuild or an update), Linux reports the running one as
+/// "<path> (deleted)"; the new binary at the path speaks the same tools.
+fn hexd_exe() -> std::io::Result<PathBuf> {
+    let exe = std::env::current_exe()?;
+    Ok(
+        match exe.to_str().and_then(|s| s.strip_suffix(" (deleted)")) {
+            Some(path) => PathBuf::from(path),
+            None => exe,
+        },
+    )
+}
+
 fn spawn_error(e: &std::io::Error) -> String {
     if e.kind() == std::io::ErrorKind::NotFound {
         "Claude Code isn't installed where hexd can find it (no `claude` on its PATH). Install it, or pick another provider in Settings.".into()
@@ -91,7 +104,7 @@ fn spawn_error(e: &std::io::Error) -> String {
 
 impl Process {
     fn start(model: &str, system: &str, socket: &str) -> Result<Self, String> {
-        let hexd = std::env::current_exe().map_err(|e| e.to_string())?;
+        let hexd = hexd_exe().map_err(|e| e.to_string())?;
         let mcp = json!({"mcpServers": {"hex": {
             "type": "stdio",
             "command": hexd,
@@ -201,6 +214,21 @@ fn parse(line: &str, sessions: &[SessionInfo]) -> Vec<Line> {
                 _ => Line::Nothing,
             })
             .collect(),
+        // Without hex's tools Claude would answer blind; stop instead.
+        "system" if v["subtype"] == "init" => {
+            let hex = v["mcp_servers"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|s| s["name"] == "hex");
+            match hex.and_then(|s| s["status"].as_str()) {
+                Some("connected" | "pending") => vec![],
+                status => vec![Line::Result(Err(format!(
+                    "Claude Code couldn't start hex's tools ({}). Restart hexd and try again.",
+                    status.unwrap_or("not loaded")
+                )))],
+            }
+        }
         "result" => {
             let ok = v["is_error"] != true && v["subtype"] == "success";
             vec![Line::Result(if ok {
@@ -385,5 +413,16 @@ mod tests {
         let whole = r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Two"}]}}"#;
         assert_eq!(parse(whole, &[]), vec![Line::Nothing]);
         assert!(parse("not json", &[]).is_empty());
+
+        let init = |status: &str| {
+            format!(
+                r#"{{"type":"system","subtype":"init","mcp_servers":[{{"name":"hex","status":"{status}"}}]}}"#
+            )
+        };
+        assert!(parse(&init("connected"), &[]).is_empty());
+        assert!(matches!(
+            parse(&init("failed"), &[])[..],
+            [Line::Result(Err(_))]
+        ));
     }
 }

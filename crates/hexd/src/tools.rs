@@ -19,7 +19,14 @@ use std::{
 
 /// Longest message `read_session` returns whole; longer ones keep their
 /// start and end.
-const READ_MESSAGE_CHARS: usize = 6000;
+const READ_MESSAGE_CHARS: usize = 2500;
+/// Most text one read returns. Past it, the oldest messages (or lines) are
+/// left out and the model is told how to page.
+const READ_BUDGET: usize = 16_000;
+/// Messages shown either side of each match of a conversation query.
+const AROUND: usize = 1;
+/// Matches a conversation query returns at most.
+const QUERY_MATCHES: usize = 6;
 
 /// Matches for `query` in `sessions` (all of them when `only` is empty),
 /// newest first within each session, at most `limit`.
@@ -212,67 +219,232 @@ pub fn run(name: &str, input: &Value, sessions: &[Arc<Session>]) -> Result<Strin
                 .iter()
                 .find(|s| s.info().id == info.id)
                 .ok_or("that session just closed")?;
-            let (what, count) = if name == "read_conversation" {
-                (ReadWhat::Conversation, num("last", 20, MAX_MESSAGES))
-            } else {
-                (ReadWhat::Terminal, num("lines", 80, MAX_LINES))
-            };
-            let (total, entries) =
-                read_session(session, what, count as usize, skip).map_err(|e| e.to_string())?;
-            let end = (total as usize).saturating_sub(skip);
-            let start = end.saturating_sub(entries.len());
-            let mut out = String::new();
-            match what {
-                ReadWhat::Conversation => {
-                    if total == 0 {
-                        return Ok(format!("{} has no messages yet.", label(&info)));
-                    }
-                    let more = if start > 0 {
-                        "; skip more to read earlier ones"
-                    } else {
-                        ""
-                    };
-                    let _ = writeln!(
-                        out,
-                        "Messages {}–{end} of {total} in {} (oldest first{more}):",
-                        start + 1,
-                        label(&info),
-                    );
-                    for e in entries {
-                        let when = e
-                            .time_ms
-                            .map(|t| format!(", {}", ago(now, t)))
-                            .unwrap_or_default();
-                        let _ = write!(
-                            out,
-                            "\n[{}{when}]\n{}\n",
-                            source_name(e.source),
-                            e.text.trim()
-                        );
-                    }
-                }
-                ReadWhat::Terminal => {
-                    let _ = writeln!(
-                        out,
-                        "Lines {}–{end} of {total} in {}'s terminal:\n",
-                        start + 1,
-                        label(&info)
-                    );
-                    for e in entries {
-                        out.push_str(e.text.trim_end());
-                        out.push('\n');
-                    }
-                }
+            if name == "read_terminal" {
+                return terminal(session, &info, num("lines", 80, MAX_LINES) as usize, skip);
             }
-            Ok(out)
+            let query = input["query"]
+                .as_str()
+                .map(str::trim)
+                .filter(|q| !q.is_empty());
+            conversation(
+                session,
+                &info,
+                query,
+                num("last", 10, MAX_MESSAGES) as usize,
+                skip,
+                now,
+            )
         }
         other => Err(format!("there is no tool called {other}")),
     }
 }
 
+/// Part of a session's conversation for the model: the newest `last`
+/// messages ending `skip` from the end, or, with `query`, the newest
+/// messages containing it with one either side. Kept within
+/// [`READ_BUDGET`], numbered so the model can page.
+fn conversation(
+    session: &Session,
+    info: &SessionInfo,
+    query: Option<&str>,
+    last: usize,
+    skip: usize,
+    now: u64,
+) -> Result<String, String> {
+    let (_, all) =
+        read_session(session, ReadWhat::Conversation, usize::MAX, 0).map_err(|e| e.to_string())?;
+    Ok(conversation_text(
+        &all,
+        &label(info),
+        query,
+        last,
+        skip,
+        now,
+    ))
+}
+
+fn conversation_text(
+    all: &[TextEntry],
+    name: &str,
+    query: Option<&str>,
+    last: usize,
+    skip: usize,
+    now: u64,
+) -> String {
+    let total = all.len();
+    if total == 0 {
+        return format!("{name} has no messages yet.");
+    }
+    // Which messages to show, newest first.
+    let picked: Vec<usize> = match query {
+        Some(q) => {
+            let needle = q.to_lowercase();
+            let mut picked = Vec::new();
+            let matches = (0..total.saturating_sub(skip))
+                .rev()
+                .filter(|&i| all[i].text.to_lowercase().contains(&needle))
+                .take(QUERY_MATCHES);
+            for i in matches {
+                for j in (i.saturating_sub(AROUND)..=(i + AROUND).min(total - 1)).rev() {
+                    if !picked.contains(&j) {
+                        picked.push(j);
+                    }
+                }
+            }
+            if picked.is_empty() {
+                return format!("No messages in {name} contain “{q}”.");
+            }
+            picked.sort_unstable_by(|a, b| b.cmp(a));
+            picked
+        }
+        None => (0..total.saturating_sub(skip)).rev().take(last).collect(),
+    };
+    let mut shown = Vec::new();
+    let mut used = 0;
+    for &i in &picked {
+        let cost = all[i].text.len() + 40;
+        if used + cost > READ_BUDGET && !shown.is_empty() {
+            break;
+        }
+        used += cost;
+        shown.push(i);
+    }
+    shown.reverse();
+    let (first, newest) = (shown[0], *shown.last().unwrap_or(&0));
+    let mut out = String::new();
+    match query {
+        Some(q) => {
+            let _ = writeln!(
+                out,
+                "Messages in {name} matching “{q}”, with their neighbours (of {total}; #1 is the oldest){}:",
+                if shown.len() < picked.len() {
+                    "; more matched than fit, so ask more narrowly or use skip"
+                } else {
+                    ""
+                }
+            );
+        }
+        None => {
+            let _ = writeln!(
+                out,
+                "Messages #{}–#{} of {total} in {name} (oldest first){}:",
+                first + 1,
+                newest + 1,
+                if first > 0 {
+                    format!("; for earlier ones use skip={}", total - first)
+                } else {
+                    String::new()
+                }
+            );
+        }
+    }
+    let mut prev: Option<usize> = None;
+    for i in shown {
+        if prev.is_some_and(|p| i > p + 1) {
+            out.push_str("\n…\n");
+        }
+        prev = Some(i);
+        let e = &all[i];
+        let when = e
+            .time_ms
+            .map(|t| format!(", {}", ago(now, t)))
+            .unwrap_or_default();
+        let _ = write!(
+            out,
+            "\n#{} [{}{when}]\n{}\n",
+            i + 1,
+            source_name(e.source),
+            e.text.trim()
+        );
+    }
+    out
+}
+
+/// The bottom `lines` of a session's terminal ending `skip` lines up, kept
+/// within [`READ_BUDGET`].
+fn terminal(
+    session: &Session,
+    info: &SessionInfo,
+    lines: usize,
+    skip: usize,
+) -> Result<String, String> {
+    let (total, entries) =
+        read_session(session, ReadWhat::Terminal, lines, skip).map_err(|e| e.to_string())?;
+    let mut used = 0;
+    let keep = entries
+        .iter()
+        .rev()
+        .take_while(|e| {
+            used += e.text.len() + 1;
+            used <= READ_BUDGET
+        })
+        .count();
+    let end = (total as usize).saturating_sub(skip);
+    let start = end - keep;
+    let mut out = format!(
+        "Lines {}–{end} of {total} in {}'s terminal:\n\n",
+        start + 1,
+        label(info)
+    );
+    for e in &entries[entries.len() - keep..] {
+        out.push_str(e.text.trim_end());
+        out.push('\n');
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn msg(n: usize, text: &str) -> TextEntry {
+        TextEntry {
+            source: if n.is_multiple_of(2) {
+                HitSource::You
+            } else {
+                HitSource::Agent
+            },
+            text: text.to_owned(),
+            time_ms: None,
+        }
+    }
+
+    #[test]
+    fn conversation_reads_are_small_and_pageable() {
+        let all: Vec<TextEntry> = (0..30).map(|n| msg(n, &format!("message {n}"))).collect();
+        let newest = conversation_text(&all, "hex · main", None, 3, 0, 0);
+        assert!(
+            newest.starts_with(
+                "Messages #28–#30 of 30 in hex · main (oldest first); for earlier ones use skip=3"
+            ),
+            "{newest}"
+        );
+        assert!(
+            newest.contains("#30 [agent]\nmessage 29") && !newest.contains("message 26"),
+            "{newest}"
+        );
+
+        let mut with = all.clone();
+        with[10].text = "Fixed the Lunachron sync crash".into();
+        let found = conversation_text(&with, "x", Some("lunachron"), 10, 0, 0);
+        assert!(
+            found.contains("#10 [agent]")
+                && found.contains("#11 [user]")
+                && found.contains("#12 [agent]"),
+            "{found}"
+        );
+        assert!(!found.contains("#13 "), "only the neighbours: {found}");
+        assert_eq!(
+            conversation_text(&with, "x", Some("zebra"), 10, 0, 0),
+            "No messages in x contain “zebra”."
+        );
+
+        // A huge conversation is cut to the budget, newest kept.
+        let big: Vec<TextEntry> = (0..40).map(|n| msg(n, &"y".repeat(2400))).collect();
+        let out = conversation_text(&big, "x", None, 40, 0, 0);
+        assert!(out.len() < READ_BUDGET + 2000, "{}", out.len());
+        assert!(out.contains("#40 ["));
+    }
 
     #[test]
     fn long_messages_keep_both_ends() {

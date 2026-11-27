@@ -13,7 +13,7 @@ use std::fmt::Write;
 const ID_LEN: usize = 8;
 /// Upper bounds on what one call returns, to keep the context small.
 pub const MAX_SEARCH: u64 = 80;
-pub const MAX_MESSAGES: u64 = 60;
+pub const MAX_MESSAGES: u64 = 40;
 pub const MAX_LINES: u64 = 400;
 
 /// A tool the model may call.
@@ -33,7 +33,7 @@ pub fn specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "search",
-            description: "Find text across sessions (case-insensitive substring, not semantic). Searches the user's prompts and the agent's replies in Claude Code conversations, and terminal output. Returns matching lines grouped by session, newest first. Use short distinctive keywords; try variants if nothing matches.",
+            description: "Find text across all sessions at once (case-insensitive substring, not semantic); the cheapest way to locate where something was discussed before reading anything. Searches the user's prompts and the agent's replies in Claude Code conversations, and terminal output. Returns matching lines grouped by session, newest first. Use short distinctive keywords; try variants if nothing matches.",
             schema: json!({
                 "type": "object",
                 "properties": {
@@ -51,12 +51,13 @@ pub fn specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "read_conversation",
-            description: "Read a Claude Code session's conversation: the user's prompts and the agent's replies (tool calls left out), oldest first. Returns the newest messages by default; use skip to page further back. The best way to learn what a session worked on and how far it got.",
+            description: "Read a Claude Code session's conversation: the user's prompts and the agent's replies (tool calls left out), oldest first, numbered. Without query: the newest messages (skip pages further back). With query: only messages containing that text, each with its neighbours, which is the cheap way to find what was said about something. Long messages are shortened.",
             schema: json!({
                 "type": "object",
                 "properties": {
                     "session": {"type": "string", "description": "Session id."},
-                    "last": {"type": "integer", "description": "How many messages (default 20, max 60)."},
+                    "query": {"type": "string", "description": "Only messages containing this text (case-insensitive), with one message either side."},
+                    "last": {"type": "integer", "description": "How many of the newest messages (default 10, max 40)."},
                     "skip": {"type": "integer", "description": "Skip this many of the newest messages first (default 0)."},
                 },
                 "required": ["session"],
@@ -89,7 +90,10 @@ pub fn describe(name: &str, input: &Value, sessions: &[SessionInfo]) -> String {
     match name {
         "list_sessions" => "Listed sessions".into(),
         "search" => format!("Searched “{}”", input["query"].as_str().unwrap_or_default()),
-        "read_conversation" => format!("Read the conversation in {}", session()),
+        "read_conversation" => match input["query"].as_str() {
+            Some(q) => format!("Looked for “{q}” in {}", session()),
+            None => format!("Read the conversation in {}", session()),
+        },
         "read_terminal" => format!("Read the terminal of {}", session()),
         other => format!("Used {other}"),
     }
