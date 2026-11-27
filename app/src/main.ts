@@ -23,6 +23,7 @@ import { config, type GestureId, loadConfig, onConfigChange, watchConfig } from 
 import { GLOBAL_ACTIONS, actionFor } from "./keys";
 import { initInstructions, instructionsFocusChanged, toggleInstructions } from "./instructions";
 import { openSettings } from "./settings";
+import { renderUsageFoot } from "./usagefoot";
 import { cacheOf, fmtDuration, h, hexmark, setHome, stateText, toast, updateCache } from "./ui";
 
 /** Identifies this window's workspace writes so it can ignore their echo. */
@@ -65,6 +66,7 @@ function renderSummary() {
 
 function renderChrome() {
   renderSummary();
+  renderUsageFoot($<HTMLElement>("#usageFoot"), sessions.values());
   renderTabs(tabsEl, app);
   renderSidebar(sidebarEl, app);
 }

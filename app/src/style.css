@@ -105,7 +105,18 @@ body.resizing-y, body.resizing-y * { cursor: row-resize !important; user-select:
 .ring .fill { fill: none; stroke: var(--cache-fresh); stroke-width: 2.4; stroke-linecap: round; stroke-dasharray: 100; transition: stroke-dashoffset 1s linear, stroke 1s linear; }
 .cache.cold { color: var(--faint); }
 .ctx { font: 500 11px var(--mono); color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ctx { display: inline-flex; align-items: center; gap: 6px; }
 .ctx .u { color: var(--faint); }
+.ctx .bar { width: 34px; height: 4px; border-radius: 2px; background: var(--line); overflow: hidden; flex: none; }
+.ctx .fill { display: block; height: 100%; border-radius: 2px; }
+.model { font: 500 11px var(--mono); color: var(--muted); white-space: nowrap; flex: none; }
+.usage-foot {
+  padding: 7px 14px; border-top: 1px solid var(--line);
+  display: flex; flex-direction: column; gap: 2px;
+  font: 400 11px var(--mono); color: var(--muted); font-variant-numeric: tabular-nums;
+}
+.usage-foot b { color: var(--fg); font-weight: 500; }
+.usage-foot .sub { color: var(--faint); }
 .cache.cold .track { stroke-dasharray: 3 3; }
 
 /* ---------- sidebar ---------- */
@@ -231,6 +242,7 @@ body.resizing-y, body.resizing-y * { cursor: row-resize !important; user-select:
 .pane-head > .icon-btn, .pane-head > .cache { flex: none; }
 .pane-head > .chip { flex: 0 1 auto; min-width: 0; overflow: hidden; }
 .pane-head > .chip > span { overflow: hidden; text-overflow: ellipsis; }
+@container pane-head (max-width: 560px) { .model { display: none; } }
 @container pane-head (max-width: 470px) { .ctx { display: none; } }
 @container pane-head (max-width: 300px) { .pane-head .cache .t { display: none; } }
 .pane-head .proj { font-weight: 600; }

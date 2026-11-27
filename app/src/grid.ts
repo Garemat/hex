@@ -4,7 +4,7 @@
 import type { App } from "./app";
 import { activeTab, resizeAt, sizesOf } from "./layout";
 import type { Layout, PaneNode, SessionInfo, SplitNode } from "./protocol";
-import { cacheRing, contextChip, h, hexmark, openMenu, projectName, sessionLabel, stateKey, stateText } from "./ui";
+import { cacheRing, contextChip, h, modelChip, hexmark, openMenu, projectName, sessionLabel, stateKey, stateText } from "./ui";
 
 export function renderGrid(stage: HTMLElement, app: App, slide = 0) {
   const tab = activeTab(app.ws);
@@ -101,6 +101,7 @@ export function paneHeader(app: App, node: PaneNode, s: SessionInfo): HTMLElemen
     h("div.title", {}, h("span.proj", {}, projectName(s)), h("span.br", {}, sessionLabel(s))),
     h("div.spacer"),
     chip,
+    modelChip(s),
     contextChip(s),
     cacheRing(s),
     close,

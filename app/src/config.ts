@@ -4,6 +4,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { type Bindings, effective } from "./keys";
+import { type Price, overrides as usageOverrides } from "./models";
 import { setLinksRequireModifier } from "./termlinks";
 import { setTerminalColors } from "./terminals";
 
@@ -52,6 +53,12 @@ export interface Settings {
   keys: Record<string, string[]>;
   gestures: Gestures;
   links: { require_modifier: boolean };
+  usage: {
+    /** What the sidebar's usage line adds up: tokens, cost at API prices, or nothing. */
+    footer: "tokens" | "cost" | "off";
+    context_windows: Record<string, number>;
+    prices: Record<string, Price>;
+  };
 }
 
 export const isMac = navigator.platform.toLowerCase().includes("mac");
@@ -73,6 +80,7 @@ export const DEFAULT_SETTINGS: Settings = {
     swipe_distance: 140,
   },
   links: { require_modifier: true },
+  usage: { footer: "tokens", context_windows: {}, prices: {} },
 };
 
 export const config = {
@@ -99,6 +107,8 @@ export function currentTheme(): Theme | undefined {
 function apply() {
   config.bindings = effective(config.settings.keys, isMac);
   setLinksRequireModifier(config.settings.links.require_modifier);
+  usageOverrides.windows = config.settings.usage.context_windows;
+  usageOverrides.prices = config.settings.usage.prices;
   const theme = currentTheme();
   if (theme) {
     const root = document.documentElement;
@@ -119,7 +129,16 @@ export async function loadConfig() {
   config.layoutsDir = layouts.dir;
   config.themes = themes.themes;
   config.themesDir = themes.dir;
-  config.settings = loaded.settings;
+  // Fill any section missing from an older backend with defaults.
+  const d = structuredClone(DEFAULT_SETTINGS);
+  const got = loaded.settings as Partial<Settings>;
+  config.settings = {
+    ...d,
+    ...got,
+    gestures: { ...d.gestures, ...got.gestures },
+    links: { ...d.links, ...got.links },
+    usage: { ...d.usage, ...got.usage },
+  };
   config.settingsPath = loaded.path;
   config.problems = [...(loaded.problem ? [loaded.problem] : []), ...themes.problems, ...layouts.problems];
   apply();

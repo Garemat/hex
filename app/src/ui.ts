@@ -1,6 +1,7 @@
 // Small DOM and formatting helpers shared by the views.
 
 import type { SessionInfo } from "./protocol";
+import { contextWindow, modelLabel } from "./models";
 import { fmtTokens, usageSummary } from "./tokens";
 
 /** Without a transcript to read, assume Claude's default 5 minute cache. */
@@ -139,10 +140,25 @@ export function cacheOf(s: SessionInfo, now = Date.now()): Cache | null {
 const cacheColor = (frac: number) =>
   `color-mix(in oklch, var(--cache-fresh) ${Math.round(frac * 100)}%, var(--cache-late))`;
 
-/** How big the conversation is, e.g. "273k". Null until there's usage. */
+/** The model the conversation last used, e.g. "Opus 5.5". */
+export function modelChip(s: SessionInfo): HTMLElement | null {
+  const model = s.usage?.model;
+  if (!model || s.state.kind === "exited") return null;
+  return h("span.model", { title: `${model} (as of the last reply)` }, modelLabel(model));
+}
+
+/** How full the conversation's context window is: "273k" and a small bar. */
 export function contextChip(s: SessionInfo): HTMLElement | null {
   if (!s.usage || s.state.kind === "exited") return null;
-  return h("span.ctx", { title: usageSummary(s.usage) }, fmtTokens(s.usage.context_tokens), h("span.u", {}, " ctx"));
+  const used = s.usage.context_tokens;
+  const window = contextWindow(s.usage.model);
+  const frac = Math.min(1, used / window);
+  const pct = Math.round(frac * 100);
+  const fill = h("span.fill");
+  fill.style.width = `${Math.max(2, pct)}%`;
+  fill.style.background = cacheColor(1 - frac);
+  const title = `${used.toLocaleString("en-US")} of ${window.toLocaleString("en-US")} tokens (${pct}%)\n\n${usageSummary(s.usage)}`;
+  return h("span.ctx", { title, role: "meter", "aria-valuenow": pct, "aria-valuemin": 0, "aria-valuemax": 100, "aria-label": "Context used" }, fmtTokens(used), h("span.bar", {}, fill), h("span.u", {}, `${pct}%`));
 }
 
 /** The hexagon cache timer. Kept up to date by `updateCache`. */

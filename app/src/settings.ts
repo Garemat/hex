@@ -6,7 +6,7 @@ import { config, type GestureId, isLinux, isMac, type Nav, onConfigChange, updat
 import { ACTIONS, type Action, comboOf, conflicts, defaults, pretty } from "./keys";
 import { h, tilde, toast } from "./ui";
 
-type Section = "appearance" | "keys" | "gestures" | "layouts";
+type Section = "appearance" | "keys" | "gestures" | "layouts" | "usage";
 let section: Section = "appearance";
 /** The action waiting for a key press, if any. */
 let capturing: Action | null = null;
@@ -39,6 +39,7 @@ export function openSettings() {
           ["keys", "Keyboard"],
           ["gestures", "Gestures & links"],
           ["layouts", "Project layouts"],
+          ["usage", "Usage"],
         ] as [Section, string][]
       ).map(([id, label]) => {
         const b = h("button", { type: "button", "aria-current": section === id ? "true" : "false" }, label);
@@ -53,7 +54,7 @@ export function openSettings() {
     const problems = config.problems.length
       ? h("div.problems", { role: "alert" }, h("b", {}, "Problems in your config files"), ...config.problems.map((p) => h("div", {}, p)))
       : null;
-    body.replaceChildren(...[problems, ...(section === "appearance" ? appearance() : section === "keys" ? keyboard() : section === "layouts" ? layouts() : gestures())].filter((x): x is HTMLElement => !!x));
+    body.replaceChildren(...[problems, ...(section === "appearance" ? appearance() : section === "keys" ? keyboard() : section === "layouts" ? layouts() : section === "usage" ? usage() : gestures())].filter((x): x is HTMLElement => !!x));
   };
   rerender = render;
 
@@ -263,6 +264,47 @@ function gestureRow(row: (typeof GESTURES)[number]): HTMLElement {
     h("td", {}, select(unavailable ? "off" : g[row.id], NAVS, row.label, (v) => save((s) => (s.gestures[row.id] = v)), unavailable)),
     h("td.acts", {}, h("label.rev", {}, reverse, "Reverse")),
   );
+}
+
+function usage(): HTMLElement[] {
+  const u = config.settings.usage;
+  const footer = select(
+    u.footer,
+    [
+      ["tokens", "Token totals"],
+      ["cost", "Cost at API prices"],
+      ["off", "Off"],
+    ],
+    "Sidebar usage line",
+    (v) => save((s) => (s.usage.footer = v)),
+  );
+  const custom = Object.keys(u.context_windows).length + Object.keys(u.prices).length;
+  return [
+    h(
+      "fieldset",
+      {},
+      h("legend", {}, "Usage"),
+      h(
+        "label.setrow",
+        {},
+        h("span", {}, h("span", {}, "Sidebar usage line"), h("span.sub.block", {}, "Adds up every Claude conversation open in hex. Token totals suit a subscription; cost suits an API key.")),
+        footer,
+      ),
+      h(
+        "div.preview",
+        {},
+        "Each session's header shows its model and how full its context window is. hex knows Claude's context windows and API prices; for other models or your own rates, add them to settings.toml",
+        custom ? ` (you have ${custom})` : "",
+        ":",
+      ),
+      h(
+        "pre.ins-text",
+        {},
+        '[usage.context_windows]\n"my-local-model" = 32000\n\n[usage.prices."claude-opus-5-5"]   # $ per million tokens\ninput = 4\noutput = 20\ncache_read = 0.2            # optional; writes default to 1.25x / 2x input',
+      ),
+      h("div.preview", {}, "The 5 hour and weekly plan limits aren't shown yet: Claude only reports them to its status line."),
+    ),
+  ];
 }
 
 function gestures(): HTMLElement[] {

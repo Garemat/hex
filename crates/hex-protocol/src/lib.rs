@@ -87,6 +87,19 @@ pub struct SessionInfo {
     pub usage: Option<Usage>,
 }
 
+/// One model's share of a conversation's usage.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelUsage {
+    pub model: String,
+    pub requests: u32,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_tokens: u64,
+    /// Cache writes for the 5 minute and the 1 hour cache (priced differently).
+    pub cache_write_5m_tokens: u64,
+    pub cache_write_1h_tokens: u64,
+}
+
 /// What a conversation has used so far, from its transcript.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Usage {
@@ -100,6 +113,10 @@ pub struct Usage {
     pub cache_read_tokens: u64,
     pub cache_write_tokens: u64,
     pub requests: u32,
+    /// The same totals split by model (a conversation can switch models),
+    /// for pricing.
+    #[serde(default)]
+    pub by_model: Vec<ModelUsage>,
     /// When the last request finished (Unix ms)...
     pub last_request_ms: u64,
     /// ...and how long its prompt cache lives (5 minutes or an hour).
