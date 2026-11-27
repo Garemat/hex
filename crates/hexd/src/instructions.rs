@@ -256,7 +256,14 @@ mod tests {
             .iter()
             .map(|f| {
                 (
-                    f.path.strip_prefix(&root).unwrap().display().to_string(),
+                    // Joined with `/` on every platform.
+                    f.path
+                        .strip_prefix(&root)
+                        .unwrap()
+                        .iter()
+                        .map(|c| c.to_string_lossy())
+                        .collect::<Vec<_>>()
+                        .join("/"),
                     f.scope,
                     f.depth,
                 )

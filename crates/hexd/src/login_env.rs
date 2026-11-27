@@ -17,6 +17,7 @@ const PREFER_SHELL: &[&str] = &["PATH", "MANPATH", "INFOPATH"];
 const SKIP: &[&str] = &["PWD", "OLDPWD", "SHLVL", "_", "TERM", "COLUMNS", "LINES"];
 
 /// Set to `0` to skip this (used by tests).
+#[cfg(unix)]
 pub const ENV_LOGIN_ENV: &str = "HEX_LOGIN_ENV";
 
 #[cfg(unix)]
