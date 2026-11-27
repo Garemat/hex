@@ -1,5 +1,6 @@
 // Small DOM and formatting helpers shared by the views.
 
+import { invoke } from "@tauri-apps/api/core";
 import type { SessionInfo } from "./protocol";
 import { contextWindow, modelLabel } from "./models";
 import { fmtTokens, usageSummary } from "./tokens";
@@ -243,14 +244,42 @@ export function openMenu(at: { x: number; y: number } | HTMLElement, items: (Men
 /* ---------- toast ---------- */
 
 let toastTimer: number | undefined;
+/**
+ * A short message at the bottom. Longer ones (errors, mostly) stay longer,
+ * can be selected, and have Copy and close buttons; hovering keeps any open.
+ */
 export function toast(message: string) {
   let el = document.getElementById("toast");
   if (!el) {
     el = h("div.toast", { id: "toast", role: "status" });
+    el.addEventListener("pointerenter", () => clearTimeout(toastTimer));
+    el.addEventListener("pointerleave", () => hideSoon(4000));
     document.body.append(el);
   }
-  el.textContent = message;
+  const long = message.length > 60;
+  const text = h("span.toast-text", {}, message);
+  if (long) {
+    const copy = h("button.toast-btn", { type: "button" }, "Copy");
+    copy.addEventListener("click", () => {
+      void invoke("clipboard_write", { text: message }).then(
+        () => (copy.textContent = "Copied"),
+        () => (copy.textContent = "Couldn't copy"),
+      );
+    });
+    const close = h("button.toast-btn", { type: "button", "aria-label": "Dismiss" }, "×");
+    close.addEventListener("click", () => (el!.hidden = true));
+    el.replaceChildren(text, copy, close);
+  } else {
+    el.replaceChildren(text);
+  }
   el.hidden = false;
+  hideSoon(long ? 12000 : 2600);
+}
+
+function hideSoon(ms: number) {
   clearTimeout(toastTimer);
-  toastTimer = window.setTimeout(() => (el!.hidden = true), 2600);
+  toastTimer = window.setTimeout(() => {
+    const el = document.getElementById("toast");
+    if (el) el.hidden = true;
+  }, ms);
 }

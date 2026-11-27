@@ -330,9 +330,17 @@ dialog.ask .cast-foot { justify-content: flex-end; }
 .shape rect { fill: var(--hover-2); stroke: currentColor; stroke-width: 1; }
 .toast {
   position: fixed; z-index: 60; left: 50%; bottom: 24px; transform: translateX(-50%);
-  max-width: calc(100% - 32px); padding: 7px 14px; border-radius: 6px;
+  max-width: min(720px, calc(100% - 32px)); padding: 7px 14px; border-radius: 6px;
   background: var(--fg); color: var(--win); font-weight: 500;
+  display: flex; align-items: center; gap: 10px;
+  user-select: text; -webkit-user-select: text; cursor: text;
 }
+.toast-text { overflow-wrap: anywhere; }
+.toast-btn {
+  flex: none; border: 1px solid color-mix(in oklch, var(--win) 35%, transparent); background: none;
+  color: var(--win); border-radius: 4px; padding: 1px 8px; font: 600 12px var(--ui); cursor: pointer;
+}
+.toast-btn:hover { background: color-mix(in oklch, var(--win) 12%, transparent); }
 
 /* ---------- settings ---------- */
 .btn.icon { padding: 4px 9px; font-size: 15px; line-height: 1; }

@@ -5,14 +5,28 @@
 
 use std::path::{Path, PathBuf};
 
-/// Where revisions of `folder`'s plan are kept, under `state`.
-fn revisions_dir(state: &Path, folder: &Path) -> PathBuf {
-    let key: String = folder
+fn key(folder: &Path) -> String {
+    folder
         .to_string_lossy()
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-        .collect();
-    state.join("plans").join(key)
+        .collect()
+}
+
+/// Where revisions of `folder`'s plan are kept, under `state`: keyed by
+/// the folder's real path, so `/home/me/x` and `/var/home/me/x` (a link,
+/// as on Fedora Atomic) are the same plan. Revisions kept under another
+/// spelling of the path, by older builds, are moved over.
+fn revisions_dir(state: &Path, folder: &Path) -> PathBuf {
+    let real = dunce::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf());
+    let dir = state.join("plans").join(key(&real));
+    if !dir.exists() && real != folder {
+        let old = state.join("plans").join(key(folder));
+        if old.is_dir() && std::fs::rename(&old, &dir).is_err() {
+            return old;
+        }
+    }
+    dir
 }
 
 /// The newest saved revision of `folder`'s plan: (number, text).
@@ -162,6 +176,13 @@ mod tests {
             latest_in(state.path(), folder.path()).unwrap(),
             (2, "# Plan\n\nv2\n".into())
         );
+        // Another spelling of the same folder finds the same plan.
+        let link = state.path().join("link");
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(folder.path(), &link).unwrap();
+            assert_eq!(latest_in(state.path(), &link).unwrap().0, 2);
+        }
         let list = revisions_in(state.path(), folder.path());
         assert_eq!(list.iter().map(|r| r.n).collect::<Vec<_>>(), [1, 2]);
         assert_eq!(list[0].title, "Plan");
