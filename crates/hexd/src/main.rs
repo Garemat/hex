@@ -6,6 +6,7 @@
 mod daemon;
 mod hooks;
 mod login_env;
+mod osc;
 mod repo;
 mod scrollback;
 mod session;

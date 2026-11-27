@@ -14,6 +14,11 @@ const SPELLS: &str = r#"
 [spells.echo]
 cmd = "/bin/sh"
 args = ["-c", "read line; echo got-$line; exec cat"]
+
+# Speaks OSC 7501 like Claude Code: probe, wait for the 10-byte answer, report.
+[spells.osc]
+cmd = "/bin/sh"
+args = ["-c", "stty raw -echo; printf '\\033]7501;?\\007'; head -c 10 >/dev/null; printf '\\033]7501;state=blocked:app=t:kind=permission:msg=QmFzaA==\\033\\\\'; exec cat"]
 "#;
 
 struct Daemon {
@@ -264,4 +269,43 @@ async fn workspace_is_shared_and_persisted() {
     })
     .await;
     assert_eq!(back, ws);
+}
+
+#[tokio::test]
+async fn program_status_osc_drives_state() {
+    let d = start().await;
+    let (mut r, mut w) = transport::connect_to(&d.addr).await.unwrap();
+    send(
+        &mut w,
+        ClientMsg::Spawn {
+            req: 1,
+            spawn: SpawnRequest {
+                spell: "osc".into(),
+                cwd: None,
+                cols: 80,
+                rows: 24,
+            },
+        },
+    )
+    .await;
+    let id = expect(&mut r, |m| match m {
+        DaemonMsg::Spawned { req: 1, session } => Some(session.id),
+        DaemonMsg::Error { message, .. } => panic!("{message}"),
+        _ => None,
+    })
+    .await;
+    // Only reached if hexd answered the probe (head -c 10 waits for it).
+    let state = expect(&mut r, |m| match m {
+        DaemonMsg::SessionUpdated { session } if session.id == id => {
+            matches!(session.state, AgentState::NeedsAttention { .. }).then_some(session.state)
+        }
+        _ => None,
+    })
+    .await;
+    assert_eq!(
+        state,
+        AgentState::NeedsAttention {
+            reason: Some("Bash".into())
+        }
+    );
 }

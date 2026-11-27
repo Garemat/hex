@@ -101,7 +101,8 @@ by plan and over time.
 - [x] Spells (`spells.toml`), Claude hooks adapter via `hex-hook`
 - [x] Minimal GUI: session list with state and cache countdown, swipe and
       keyboard switching, dock badge
-- [ ] OSC 7501 parsing in the daemon, plus the heuristic adapter
+- [x] OSC 7501 program status in the daemon (answers the probe, parses reports)
+- [ ] Heuristic adapter for agents without hooks or OSC 7501
 - [ ] Real cache TTL from transcripts
 - [x] Projects: sidebar groups sessions by repo (worktrees under their main
       clone), "Needs you" queue

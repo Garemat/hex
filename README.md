@@ -72,10 +72,19 @@ to turn this off. Daemon logs go to
 `~/.local/share/hex/hexd.log` (platform equivalent elsewhere) and
 `RUST_LOG=hexd=debug` raises verbosity.
 
-## Tracking Claude Code sessions
+## Tracking agent state
 
-Without hooks, Claude sessions stay at "Starting…" and never reach the
-"Needs you" queue. After a build, register the hook bridge once:
+Nothing to set up. Claude Code reports what it's doing (working, blocked on
+you, done, error) through the OSC 7501 "program status" escape sequence, once
+the terminal says it understands it. `hexd` answers that question itself and
+reads the reports from the session's output, so state works for every
+session, with or without a window attached, and for any other agent that
+speaks the protocol.
+
+### Optional: Claude Code hooks
+
+Hooks add a few things OSC 7501 doesn't carry, like Claude's own session id
+(for resuming later). To register them:
 
 ```sh
 target/debug/hex-hook install     # or: cargo run -p hex-hook -- install
@@ -86,8 +95,7 @@ Windows) and adds it to `~/.claude/settings.json` for `SessionStart`,
 `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PermissionRequest`,
 `Notification` and `Stop`. Your other hooks and settings are kept, the
 original file is backed up once as `settings.json.hex-backup`, and running it
-again is harmless. `hex-hook uninstall` removes only hex's entries. Sessions
-started after installing report their state.
+again is harmless. `hex-hook uninstall` removes only hex's entries.
 
 `hex-hook` does nothing outside a hex session, so it is safe to install
 globally. It never prints, never fails and gives up after 500ms.

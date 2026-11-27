@@ -1,5 +1,5 @@
 use crate::{
-    hooks, repo,
+    hooks, osc, repo,
     scrollback::Scrollback,
     spells::{Adapter, Spell},
 };
@@ -122,10 +122,16 @@ impl Session {
 
     fn read_loop(&self, mut reader: Box<dyn Read + Send>) {
         let mut buf = vec![0u8; 16 * 1024];
+        let mut scanner = osc::Scanner::default();
         loop {
             match reader.read(&mut buf) {
                 Ok(0) => break,
                 Ok(n) => {
+                    // Before the GUI sees it: our probe answer must beat the
+                    // attached terminal's reply to the probe's DA1 sentinel.
+                    for event in scanner.feed(&buf[..n]) {
+                        self.on_program_status(event);
+                    }
                     let chunk = Bytes::copy_from_slice(&buf[..n]);
                     // Hold the scrollback lock while broadcasting so `subscribe`
                     // sees each chunk exactly once (in the snapshot or the stream).
@@ -136,6 +142,44 @@ impl Session {
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                 Err(_) => break,
             }
+        }
+    }
+
+    fn on_program_status(&self, event: osc::Event) {
+        let status = match event {
+            osc::Event::Probe => {
+                if let Err(e) = self.write(osc::PROBE_REPLY) {
+                    tracing::debug!("answering OSC 7501 probe: {e}");
+                }
+                return;
+            }
+            osc::Event::Status(status) => status,
+        };
+        let changed = {
+            let mut info = self.info.lock();
+            if matches!(info.state, AgentState::Exited { .. }) {
+                return;
+            }
+            let before = info.clone();
+            let now = now_ms();
+            if status.is_activity() {
+                info.last_activity_ms = Some(now);
+            }
+            if let Some(title) = &status.title {
+                info.title.clone_from(title);
+            }
+            if let Some(state) = status.agent_state()
+                && info.state != state
+            {
+                info.state = state;
+                info.state_since_ms = now;
+            }
+            *info != before
+        };
+        if changed {
+            let _ = self.events.send(DaemonMsg::SessionUpdated {
+                session: self.info(),
+            });
         }
     }
 
