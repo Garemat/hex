@@ -170,6 +170,35 @@ async fn write_doc(client: State<'_, DaemonClient>, path: PathBuf, text: String)
     Ok(Doc { text, revision })
 }
 
+/// The saved revisions of the plan in `folder`.
+#[tauri::command]
+async fn plan_revisions(
+    client: State<'_, DaemonClient>,
+    folder: PathBuf,
+) -> CmdResult<Vec<hex_protocol::PlanRevision>> {
+    client.plan_revisions(folder).await
+}
+
+#[tauri::command]
+async fn read_plan(
+    client: State<'_, DaemonClient>,
+    folder: PathBuf,
+    revision: u32,
+) -> CmdResult<String> {
+    client.read_plan(folder, revision).await
+}
+
+/// Start a builder from a plan revision (the latest when absent).
+#[tauri::command]
+async fn build_from_plan(
+    client: State<'_, DaemonClient>,
+    folder: PathBuf,
+    revision: Option<u32>,
+    spell: Option<String>,
+) -> CmdResult<SessionInfo> {
+    client.build_from_plan(folder, revision, spell).await
+}
+
 /// Type a message into a session as the user (its agent must be waiting).
 #[tauri::command]
 async fn send_text(
@@ -250,6 +279,9 @@ fn main() {
             read_doc,
             write_doc,
             send_text,
+            plan_revisions,
+            read_plan,
+            build_from_plan,
             restart_daemon,
             assistant::assistant_ask,
             assistant::assistant_stop,

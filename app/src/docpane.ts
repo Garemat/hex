@@ -7,8 +7,8 @@ import { invoke } from "@tauri-apps/api/core";
 import type { App } from "./app";
 import { describeEdit } from "./diff";
 import { renderMarkdown } from "./markdown";
-import type { PaneNode } from "./protocol";
-import { basename, h, sessionLabel, tilde, toast } from "./ui";
+import type { PaneNode, PlanRevision, SessionInfo } from "./protocol";
+import { basename, fmtDuration, h, sessionLabel, tilde, toast } from "./ui";
 
 interface DocState {
   path: string;
@@ -24,7 +24,13 @@ interface DocState {
   /** Changed on disk while the user had unsaved edits. */
   stale: boolean;
   busy: boolean;
+  /** For a plan: its saved revisions, and an older one being looked at. */
+  revisions: PlanRevision[];
+  viewing: { n: number; text: string } | null;
 }
+
+const isPlan = (path: string) => basename(path) === "PLAN.md";
+const folderOf = (path: string) => path.slice(0, -basename(path).length - 1);
 
 const docs = new Map<string, DocState>();
 /** Section open/closed choices, per document. */
@@ -34,7 +40,7 @@ let rerender: (path: string) => void = () => {};
 function state(path: string): DocState {
   let st = docs.get(path);
   if (!st) {
-    st = { path, text: "", baseline: "", draft: null, revision: null, loaded: false, error: null, stale: false, busy: false };
+    st = { path, text: "", baseline: "", draft: null, revision: null, loaded: false, error: null, stale: false, busy: false, revisions: [], viewing: null };
     docs.set(path, st);
     void load(st, true);
   }
@@ -50,10 +56,47 @@ async function load(st: DocState, fresh: boolean) {
     st.loaded = true;
     st.error = null;
     st.stale = false;
+    if (isPlan(st.path)) st.revisions = await invoke<PlanRevision[]>("plan_revisions", { folder: folderOf(st.path) }).catch(() => []);
   } catch (e) {
     st.error = String(e);
   }
   rerender(st.path);
+}
+
+async function view(st: DocState, n: number) {
+  const latest = st.revisions[st.revisions.length - 1]?.n;
+  if (n === latest) st.viewing = null;
+  else {
+    try {
+      st.viewing = { n, text: await invoke<string>("read_plan", { folder: folderOf(st.path), revision: n }) };
+    } catch (e) {
+      toast(String(e));
+    }
+  }
+  rerender(st.path);
+}
+
+/** Start a builder from the plan revision on screen, below this pane. */
+async function build(app: App, st: DocState, pane: string, planSession: SessionInfo | undefined) {
+  const revision = st.viewing?.n ?? st.revision;
+  st.busy = true;
+  rerender(st.path);
+  try {
+    const s = await invoke<SessionInfo>("build_from_plan", {
+      folder: folderOf(st.path),
+      revision,
+      spell: planSession?.spell ?? null,
+    });
+    app.sessions.set(s.id, s);
+    app.place(s.id, pane, "bottom");
+    st.viewing = null;
+    toast(`Building from revision ${revision ?? "latest"}`);
+  } catch (e) {
+    toast(`Couldn't start the build: ${e}`);
+  } finally {
+    st.busy = false;
+    rerender(st.path);
+  }
 }
 
 /** A document changed on disk: reload it, unless the user is mid-edit. */
@@ -147,7 +190,30 @@ export function buildDocPane(app: App, node: PaneNode, focused: boolean): HTMLEl
   close.addEventListener("click", () => app.closePane(node.id));
 
   const actions: HTMLElement[] = [];
-  if (editing) {
+  if (isPlan(doc.path) && st.revisions.length > 1 && !editing) {
+    const latest = st.revisions[st.revisions.length - 1].n;
+    const pickRev = h(
+      "select.setsel.doc-rev",
+      { "aria-label": "Plan revision", title: "Look at an earlier revision" },
+      ...[...st.revisions].reverse().map((r) =>
+        h(
+          "option",
+          { value: String(r.n) },
+          `rev ${r.n}${r.n === latest ? " (latest)" : ""}${r.reviewed ? " · reviewed" : ""} · ${fmtDuration(Date.now() - r.saved_ms).replace(/ \d+s$/, "")} ago`,
+        ),
+      ),
+    ) as HTMLSelectElement;
+    pickRev.value = String(st.viewing?.n ?? latest);
+    pickRev.addEventListener("change", () => void view(st, Number(pickRev.value)));
+    actions.push(pickRev);
+  }
+  if (isPlan(doc.path) && !editing && st.loaded) {
+    const which = st.viewing ? `revision ${st.viewing.n}` : "this plan";
+    actions.push(btn(st.viewing ? `Build rev ${st.viewing.n}` : "Build", () => void build(app, st, node.id, session), !unsent(st), `Start a builder session from ${which}, below this pane`));
+  }
+  if (st.viewing) {
+    // Looking at an older revision: read-only.
+  } else if (editing) {
     actions.push(
       btn("Done", () => {
         if (!dirty(st)) st.draft = null;
@@ -172,7 +238,7 @@ export function buildDocPane(app: App, node: PaneNode, focused: boolean): HTMLEl
       "div.title",
       {},
       h("span.proj", {}, basename(doc.path)),
-      h("span.br", {}, [st.revision ? `revision ${st.revision}` : "", tilde(doc.path.slice(0, -basename(doc.path).length - 1))].filter(Boolean).join(" · ")),
+      h("span.br", {}, [st.revision && st.revisions.length < 2 ? `revision ${st.revision}` : "", tilde(folderOf(doc.path))].filter(Boolean).join(" · ")),
     ),
     h("div.spacer"),
     ...actions,
@@ -187,6 +253,11 @@ export function buildDocPane(app: App, node: PaneNode, focused: boolean): HTMLEl
       void load(st, true);
     });
     body.append(h("div.doc-note", { role: "status" }, "The agent changed this file while you were editing. Saving keeps your version.", reload));
+  }
+  if (st.viewing) {
+    const back = h("button.btn.small", { type: "button" }, "Back to the latest");
+    back.addEventListener("click", () => ((st.viewing = null), rerender(st.path)));
+    body.append(h("div.doc-note.old", { role: "status" }, `You're looking at revision ${st.viewing.n}. Building from it restores it as PLAN.md first.`, back));
   }
   if (st.error) {
     body.append(h("p.ins-empty", {}, `Couldn't open ${basename(doc.path)}: ${st.error}`));
@@ -218,7 +289,7 @@ export function buildDocPane(app: App, node: PaneNode, focused: boolean): HTMLEl
       h(
         "div.doc-view",
         {},
-        renderMarkdown(st.text, memory, (url) => {
+        renderMarkdown(st.viewing?.text ?? st.text, memory, (url) => {
           if (!url.startsWith("#")) void invoke("open_url", { url }).catch((e) => toast(String(e)));
         }),
       ),

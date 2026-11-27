@@ -4,8 +4,9 @@ Design notes for the assistant's write tools and for starting work with
 the right models: a planning session that keeps its main context clean,
 a handoff from plan to build, and choosing models without locking into
 one vendor. Status: steps 1 (approvals and the action tools), 2 (teams
-and `save_plan`, on Claude Code and Codex) and 3 (the second pass) are
-built; the rest is planned for v0.2.
+and `save_plan`, on Claude Code and Codex), 3 (the second pass) and 4
+(work folders, plans and reviews in the grid, building from a chosen plan
+revision) are built; step 5 (routing rules) is next.
 
 The second pass has two runners, `codex` (`codex exec -s read-only
 --ephemeral --json -o <file>`) and `claude` (`claude -p --tools

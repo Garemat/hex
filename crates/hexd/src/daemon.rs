@@ -1,5 +1,5 @@
 use crate::{
-    approvals, claude_code, docs, instructions, repo,
+    approvals, claude_code, docs, instructions, plans, repo,
     restore::{self, Saved},
     session::{self, Session, Start},
     spells::{Resume, Spells},
@@ -614,6 +614,47 @@ impl Daemon {
                         text,
                         revision,
                     })
+                });
+            }
+            ClientMsg::PlanRevisions { req, folder } => blocking(tx, req, move || {
+                Ok(DaemonMsg::PlanRevisions {
+                    req,
+                    revisions: plans::revisions(&folder),
+                })
+            }),
+            ClientMsg::ReadPlan {
+                req,
+                folder,
+                revision,
+            } => blocking(tx, req, move || {
+                let text = plans::revision(&folder, revision)
+                    .with_context(|| format!("there's no revision {revision} of that plan"))?;
+                Ok(DaemonMsg::Doc {
+                    req,
+                    path: folder.join("PLAN.md"),
+                    text,
+                    revision: Some(revision),
+                })
+            }),
+            ClientMsg::BuildFromPlan {
+                req,
+                folder,
+                revision,
+                spell,
+                team,
+            } => {
+                let daemon = self.clone();
+                let tx = tx.clone();
+                tokio::spawn(async move {
+                    let _ = tx.send(
+                        match daemon.build_from_plan(folder, revision, spell, team).await {
+                            Ok(session) => DaemonMsg::Spawned { req, session },
+                            Err(message) => DaemonMsg::Error {
+                                req: Some(req),
+                                message,
+                            },
+                        },
+                    );
                 });
             }
             ClientMsg::SendText { req, session, text } => {

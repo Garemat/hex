@@ -365,6 +365,17 @@ pub struct DocRef {
     pub session: Option<SessionId>,
 }
 
+/// A saved revision of a plan.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanRevision {
+    pub n: u32,
+    pub saved_ms: u64,
+    /// Its first heading or line.
+    pub title: String,
+    /// It had a second opinion.
+    pub reviewed: bool,
+}
+
 /// Work hex is doing in the background (a second opinion), for a card.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskInfo {
@@ -519,6 +530,30 @@ pub enum ClientMsg {
         path: PathBuf,
         text: String,
     },
+    /// The saved revisions of the plan in `folder`. Replies `PlanRevisions`.
+    PlanRevisions {
+        req: u64,
+        folder: PathBuf,
+    },
+    /// One revision of the plan in `folder`. Replies `Doc`.
+    ReadPlan {
+        req: u64,
+        folder: PathBuf,
+        revision: u32,
+    },
+    /// Start a builder in `folder` from plan `revision` (the latest when
+    /// absent), restoring it as PLAN.md if it isn't the current one.
+    /// Replies `Spawned`.
+    BuildFromPlan {
+        req: u64,
+        folder: PathBuf,
+        #[serde(default)]
+        revision: Option<u32>,
+        #[serde(default)]
+        spell: Option<String>,
+        #[serde(default)]
+        team: Option<String>,
+    },
     /// Type `text` into a session as the user (one paste, then Enter), if
     /// its agent is waiting for a prompt. Replies `Done`.
     SendText {
@@ -665,6 +700,10 @@ pub enum DaemonMsg {
     Done {
         req: u64,
     },
+    PlanRevisions {
+        req: u64,
+        revisions: Vec<PlanRevision>,
+    },
     /// A document changed: a plan saved, a review written, an edit.
     /// `kind` is "plan", "review" or "edit".
     DocUpdated {
@@ -718,6 +757,7 @@ impl DaemonMsg {
             | DaemonMsg::ClaudeDone { req, .. }
             | DaemonMsg::Doc { req, .. }
             | DaemonMsg::Done { req, .. }
+            | DaemonMsg::PlanRevisions { req, .. }
             | DaemonMsg::Created { req, .. }
             | DaemonMsg::WorktreeReady { req, .. } => Some(*req),
             DaemonMsg::Error { req, .. } => *req,

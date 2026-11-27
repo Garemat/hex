@@ -686,3 +686,10 @@ dialog.consent p.consent-note { font-size: 12px; color: var(--faint); }
 .appr-choice { display: flex; align-items: center; gap: 8px; font-size: 12.5px; cursor: pointer; }
 .appr-choice input { accent-color: var(--accent); width: 15px; height: 15px; }
 fieldset .appr-choice { margin-top: 8px; }
+.doc-rev { max-width: 190px; font-size: 12px; padding: 2px 4px; flex: none; }
+.doc-head .title { min-width: 0; overflow: hidden; }
+.doc-head .title .br { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.doc-note.old {
+  background: color-mix(in oklch, var(--working) 10%, transparent);
+  border-bottom-color: color-mix(in oklch, var(--working) 35%, transparent);
+}

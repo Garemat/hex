@@ -327,8 +327,125 @@ impl Daemon {
                     second::for_lead(&outcome.text)
                 ))
             }
+            "build_from_plan" => {
+                let folder = if let Some(id) = text("session") {
+                    resolve(id, &infos)?
+                        .cwd
+                        .ok_or("that session has no folder")?
+                } else if let Some(folder) = text("folder") {
+                    expand(folder)
+                } else if let Some(project) = text("project") {
+                    infos
+                        .iter()
+                        .filter_map(|s| s.repo.as_ref())
+                        .find(|r| r.name.eq_ignore_ascii_case(project))
+                        .map(|r| r.root.clone())
+                        .ok_or_else(|| format!("no project called {project} is open in hex"))?
+                } else {
+                    return Err(
+                        "say which plan: session (the planning session), folder or project".into(),
+                    );
+                };
+                let revision = input["revision"].as_u64().map(|n| n as u32);
+                let (n, plan) = Self::plan_for_build(&folder, revision)?;
+                let spell = text("spell").unwrap_or("claude").to_owned();
+                let team = text("team").map(str::to_owned).or_else(|| {
+                    let program = self.spells.get(&spell).and_then(|s| s.program());
+                    crate::teams::supports(program).then(|| "build".to_owned())
+                });
+                let title_line = plan
+                    .lines()
+                    .map(|l| l.trim_start_matches('#').trim())
+                    .find(|l| !l.is_empty())
+                    .unwrap_or("the plan")
+                    .to_owned();
+                let mut details = vec![
+                    ("Plan".into(), format!("PLAN.md revision {n}: {title_line}")),
+                    ("Folder".into(), tilde(&folder)),
+                    ("Runs".into(), spell.clone()),
+                ];
+                if let Some(t) = &team {
+                    details.push(("Team".into(), t.clone()));
+                }
+                details.push(("First message".into(), build_brief(n, "")));
+                self.approve(
+                    caller,
+                    format!("Start building from the plan in {}", tilde(&folder)),
+                    details,
+                    gone,
+                )
+                .await?;
+                let info = self
+                    .build_from_plan(folder, Some(n), Some(spell), team)
+                    .await?;
+                self.publish(DaemonMsg::ShowSession { session: info.id });
+                Ok(format!(
+                    "Started the builder {} ({}) from revision {n}.",
+                    label(&info),
+                    short(info.id)
+                ))
+            }
             other => Err(format!("there is no tool called {other}")),
         }
+    }
+
+    /// The plan revision to build from (the latest when `None`): (n, text).
+    fn plan_for_build(folder: &Path, revision: Option<u32>) -> Result<(u32, String), String> {
+        let latest =
+            plans::latest(folder).ok_or_else(|| format!("{} has no saved plan", tilde(folder)))?;
+        match revision {
+            None => Ok(latest),
+            Some(n) => plans::revision(folder, n)
+                .map(|text| (n, text))
+                .ok_or_else(|| {
+                    format!(
+                        "there's no revision {n} of the plan (the latest is {})",
+                        latest.0
+                    )
+                }),
+        }
+    }
+
+    /// Start a builder in `folder` from plan `revision`. An older revision is
+    /// restored as PLAN.md first, so the builder reads exactly that plan.
+    pub(crate) async fn build_from_plan(
+        &self,
+        folder: PathBuf,
+        revision: Option<u32>,
+        spell: Option<String>,
+        team: Option<String>,
+    ) -> Result<SessionInfo, String> {
+        let (n, text) = Self::plan_for_build(&folder, revision)?;
+        let current = std::fs::read_to_string(folder.join("PLAN.md")).unwrap_or_default();
+        let (built_from, note) = if current.trim_end() == text.trim_end() {
+            (n, String::new())
+        } else {
+            let (f, t) = (folder.clone(), text.clone());
+            let restored = tokio::task::spawn_blocking(move || plans::save(&f, &t))
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| format!("couldn't restore revision {n}: {e:#}"))?;
+            self.publish(DaemonMsg::DocUpdated {
+                path: folder.join("PLAN.md"),
+                session: None,
+                kind: "edit".into(),
+            });
+            (restored, format!(", restored from revision {n}"))
+        };
+        let spell = spell.unwrap_or_else(|| "claude".into());
+        let team = team.or_else(|| {
+            let program = self.spells.get(&spell).and_then(|s| s.program());
+            crate::teams::supports(program).then(|| "build".to_owned())
+        });
+        self.spawn_session(SpawnRequest {
+            spell,
+            cwd: Some(folder),
+            cols: COLS,
+            rows: ROWS,
+            prompt: Some(build_brief(built_from, &note)),
+            team,
+            ..SpawnRequest::default()
+        })
     }
 
     /// Type `text` into a session for the user (a doc pane sending edits),
@@ -596,6 +713,17 @@ impl Daemon {
             second_opinion,
         })
     }
+}
+
+/// The builder's first message: build from revision `n`, keep to its
+/// decisions, ask before deciding open questions.
+fn build_brief(n: u32, note: &str) -> String {
+    format!(
+        "Build what PLAN.md (revision {n}{note}) in this folder describes. Read it first, then work through \
+         its steps in order, keeping to its decisions. Where it leaves an open question that changes what \
+         you build, ask me before deciding. Commit as you finish each step. At the end, say what's built, \
+         what's left, and anything you did differently from the plan and why."
+    )
 }
 
 /// Type `message` into an agent's prompt and press Enter: as one paste

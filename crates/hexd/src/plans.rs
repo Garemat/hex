@@ -39,6 +39,60 @@ fn latest_in(state: &Path, folder: &Path) -> Option<(u32, String)> {
     ))
 }
 
+/// Every saved revision of `folder`'s plan, oldest first.
+pub fn revisions(folder: &Path) -> Vec<hex_protocol::PlanRevision> {
+    crate::workspace::state_dir()
+        .map(|s| revisions_in(&s, folder))
+        .unwrap_or_default()
+}
+
+fn revisions_in(state: &Path, folder: &Path) -> Vec<hex_protocol::PlanRevision> {
+    let dir = revisions_dir(state, folder);
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let mut out: Vec<hex_protocol::PlanRevision> = entries
+        .flatten()
+        .filter_map(|e| {
+            let n = e
+                .file_name()
+                .to_str()?
+                .strip_suffix(".md")?
+                .parse::<u32>()
+                .ok()?;
+            let saved_ms = e
+                .metadata()
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_millis() as u64);
+            let text = std::fs::read_to_string(e.path()).unwrap_or_default();
+            let title = text
+                .lines()
+                .map(|l| l.trim_start_matches('#').trim())
+                .find(|l| !l.is_empty())
+                .unwrap_or("")
+                .chars()
+                .take(80)
+                .collect();
+            Some(hex_protocol::PlanRevision {
+                n,
+                saved_ms,
+                title,
+                reviewed: dir.join(format!("review-{n}.txt")).exists(),
+            })
+        })
+        .collect();
+    out.sort_by_key(|r| r.n);
+    out
+}
+
+/// The text of revision `n`.
+pub fn revision(folder: &Path, n: u32) -> Option<String> {
+    let dir = revisions_dir(&crate::workspace::state_dir()?, folder);
+    std::fs::read_to_string(dir.join(format!("{n}.md"))).ok()
+}
+
 /// The second opinion already given on revision `n`, if any (one per revision).
 pub fn review(folder: &Path, n: u32) -> Option<String> {
     let dir = revisions_dir(&crate::workspace::state_dir()?, folder);
@@ -108,6 +162,10 @@ mod tests {
             latest_in(state.path(), folder.path()).unwrap(),
             (2, "# Plan\n\nv2\n".into())
         );
+        let list = revisions_in(state.path(), folder.path());
+        assert_eq!(list.iter().map(|r| r.n).collect::<Vec<_>>(), [1, 2]);
+        assert_eq!(list[0].title, "Plan");
+        assert!(!list[0].reviewed);
         assert!(
             std::fs::read_to_string(dir.join("1.md"))
                 .unwrap()

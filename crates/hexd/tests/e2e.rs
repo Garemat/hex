@@ -1203,3 +1203,102 @@ async fn second_opinion_is_chosen_when_the_team_starts() {
     assert!(!root.join("bin/codex-calls").exists(), "Codex never ran");
     let _ = mcp.kill().await;
 }
+
+/// Building from an older plan revision restores it as PLAN.md, then starts
+/// a builder (the build team) told to build from it.
+#[tokio::test]
+async fn builds_from_a_chosen_plan_revision() {
+    let d = start().await;
+    let (mut r, mut w) = transport::connect_to(&d.addr).await.unwrap();
+    let folder = d.dir.as_ref().unwrap().path().join("work");
+    std::fs::create_dir_all(&folder).unwrap();
+    for (req, text) in [(1, "# Plan A\n\nUse git.\n"), (2, "# Plan B\n\nUse jj.\n")] {
+        send(
+            &mut w,
+            ClientMsg::WriteDoc {
+                req,
+                path: folder.join("PLAN.md"),
+                text: text.into(),
+            },
+        )
+        .await;
+        expect(&mut r, |m| match m {
+            DaemonMsg::Doc { req: q, .. } if q == req => Some(()),
+            DaemonMsg::Error { message, .. } => panic!("{message}"),
+            _ => None,
+        })
+        .await;
+    }
+    send(
+        &mut w,
+        ClientMsg::PlanRevisions {
+            req: 3,
+            folder: folder.clone(),
+        },
+    )
+    .await;
+    let revisions = expect(&mut r, |m| match m {
+        DaemonMsg::PlanRevisions { req: 3, revisions } => Some(revisions),
+        _ => None,
+    })
+    .await;
+    assert_eq!(
+        revisions
+            .iter()
+            .map(|r| r.title.as_str())
+            .collect::<Vec<_>>(),
+        ["Plan A", "Plan B"]
+    );
+
+    send(
+        &mut w,
+        ClientMsg::BuildFromPlan {
+            req: 4,
+            folder: folder.clone(),
+            revision: Some(1),
+            spell: Some("fakeclaude".into()),
+            team: None,
+        },
+    )
+    .await;
+    let id = expect(&mut r, |m| match m {
+        DaemonMsg::Spawned { req: 4, session } => Some(session.id),
+        DaemonMsg::Error { message, .. } => panic!("{message}"),
+        _ => None,
+    })
+    .await;
+    assert_eq!(
+        std::fs::read_to_string(folder.join("PLAN.md")).unwrap(),
+        "# Plan A\n\nUse git.\n",
+        "revision 1 restored"
+    );
+    send(&mut w, ClientMsg::Attach { session: id }).await;
+    expect_output(&mut r, id, "restored from revision 1").await;
+    send(
+        &mut w,
+        ClientMsg::ReadSession {
+            req: 5,
+            session: id,
+            what: hex_protocol::ReadWhat::Terminal,
+            limit: 50,
+            skip: 0,
+        },
+    )
+    .await;
+    let args = expect(&mut r, |m| match m {
+        DaemonMsg::SessionText {
+            req: 5, entries, ..
+        } => Some(entries.into_iter().map(|e| e.text).collect::<String>()),
+        _ => None,
+    })
+    .await;
+    assert!(
+        args.contains("PLAN.md (revision 3, restored from revision 1)"),
+        "{args}"
+    );
+    assert!(
+        args.contains("[--model][sonnet]"),
+        "the build team's builder: {args}"
+    );
+    assert!(folder.join(".claude/agents/hex-planner.md").exists());
+}

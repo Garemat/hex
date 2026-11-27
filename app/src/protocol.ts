@@ -139,6 +139,14 @@ export interface DocRef {
   session?: string | null;
 }
 
+/** A saved revision of a plan. */
+export interface PlanRevision {
+  n: number;
+  saved_ms: number;
+  title: string;
+  reviewed: boolean;
+}
+
 /** Background work (a second opinion), for a card. */
 export interface TaskInfo {
   id: number;

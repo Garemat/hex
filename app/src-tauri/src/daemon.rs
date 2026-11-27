@@ -251,6 +251,57 @@ impl DaemonClient {
         }
     }
 
+    pub async fn plan_revisions(
+        &self,
+        folder: PathBuf,
+    ) -> Result<Vec<hex_protocol::PlanRevision>, String> {
+        match self
+            .request(Duration::from_secs(10), |req| ClientMsg::PlanRevisions {
+                req,
+                folder,
+            })
+            .await?
+        {
+            DaemonMsg::PlanRevisions { revisions, .. } => Ok(revisions),
+            other => Err(unexpected(&other)),
+        }
+    }
+
+    pub async fn read_plan(&self, folder: PathBuf, revision: u32) -> Result<String, String> {
+        match self
+            .request(Duration::from_secs(10), |req| ClientMsg::ReadPlan {
+                req,
+                folder,
+                revision,
+            })
+            .await?
+        {
+            DaemonMsg::Doc { text, .. } => Ok(text),
+            other => Err(unexpected(&other)),
+        }
+    }
+
+    pub async fn build_from_plan(
+        &self,
+        folder: PathBuf,
+        revision: Option<u32>,
+        spell: Option<String>,
+    ) -> Result<SessionInfo, String> {
+        match self
+            .request(Duration::from_secs(30), |req| ClientMsg::BuildFromPlan {
+                req,
+                folder,
+                revision,
+                spell,
+                team: None,
+            })
+            .await?
+        {
+            DaemonMsg::Spawned { session, .. } => Ok(session),
+            other => Err(unexpected(&other)),
+        }
+    }
+
     /// Type `text` into a session for the user.
     pub async fn send_text(&self, session: SessionId, text: String) -> Result<(), String> {
         match self

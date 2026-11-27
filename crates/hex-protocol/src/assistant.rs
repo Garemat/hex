@@ -17,7 +17,7 @@ pub const MAX_MESSAGES: u64 = 40;
 pub const MAX_LINES: u64 = 400;
 
 /// Tools that change something; they wait for the user's approval.
-pub const WRITE_TOOLS: &[&str] = &["cast_session", "send_prompt"];
+pub const WRITE_TOOLS: &[&str] = &["cast_session", "send_prompt", "build_from_plan"];
 
 /// Whether `name` changes something (and so needs approval).
 pub fn is_write(name: &str) -> bool {
@@ -149,6 +149,21 @@ pub fn specs() -> Vec<ToolSpec> {
             }),
         },
         ToolSpec {
+            name: "build_from_plan",
+            description: "Start a builder from a saved plan (PLAN.md): a fresh session in the plan's folder, as the 'build' team when the agent supports it, told to build from that revision, keep to its decisions and ask before settling open questions. The user sees it first and may refuse. Use when the user is happy with a plan and wants it built.",
+            schema: json!({
+                "type": "object",
+                "properties": {
+                    "session": {"type": "string", "description": "The planning session's id (its folder holds the plan)."},
+                    "folder": {"type": "string", "description": "Instead of session: the plan's folder."},
+                    "project": {"type": "string", "description": "Instead: a project open in hex (its main clone)."},
+                    "revision": {"type": "integer", "description": "Plan revision to build from (default: the latest)."},
+                    "spell": {"type": "string", "description": "What runs the build (default 'claude')."},
+                    "team": {"type": "string", "description": "Team for the builder (default 'build' for Claude Code and Codex)."},
+                },
+            }),
+        },
+        ToolSpec {
             name: "send_prompt",
             description: "Send a message to an agent session that is waiting for its next prompt, as if the user typed it and pressed Enter. The user sees the exact text first and may refuse. Only works on sessions whose agent reports its state (Claude Code) and is idle.",
             schema: json!({
@@ -190,6 +205,7 @@ pub fn describe(name: &str, input: &Value, sessions: &[SessionInfo]) -> String {
         }
         "send_prompt" => format!("Asked to send a message to {}", session()),
         "save_plan" => "Saved the plan".into(),
+        "build_from_plan" => "Asked to start building from the plan".into(),
         "second_opinion" => "Asked for a second opinion on the plan".into(),
         other => format!("Used {other}"),
     }

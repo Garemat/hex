@@ -387,6 +387,13 @@ and sends your edits to the agent: a small edit as a diff, so it sees
 exactly what you changed, and a rewrite as the new text in full. hex only
 sends when the agent is waiting for a prompt.
 
+A plan pane lists the plan's revisions (marking ones that had a second
+opinion); pick one to look back at it. **Build** starts a builder below
+the plan: a fresh session in the same folder, as the `build` team, told
+to build from that revision, keep to its decisions, and ask before
+settling its open questions. Building from an older revision restores it
+as `PLAN.md` first. The assistant can do the same ("build the SCM plan").
+
 Markdown files you Ctrl+click in a terminal open the same way, in a pane
 beside that session (right-click → **Open in its app** for your editor).
 

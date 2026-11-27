@@ -219,6 +219,7 @@ mod tests {
                 "read_terminal",
                 "show_session",
                 "cast_session",
+                "build_from_plan",
                 "send_prompt"
             ]
         );
