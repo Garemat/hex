@@ -8,13 +8,14 @@
 use anyhow::Context;
 use futures::{SinkExt, StreamExt};
 use hex_protocol::{
-    AgentState, ClientMsg, DaemonMsg, PROTOCOL_VERSION, SessionId, SessionInfo, SpawnRequest,
-    Workspace, transport,
+    AgentState, ClientMsg, DaemonMsg, PROTOCOL_VERSION, ProjectInfo, RepoDetails, SessionId,
+    SessionInfo, SpawnRequest, Workspace, transport,
 };
 use parking_lot::Mutex;
 use serde_json::json;
 use std::{
     collections::HashMap,
+    path::PathBuf,
     process::{Command, Stdio},
     sync::{
         Arc,
@@ -41,7 +42,8 @@ const BACKOFF_MAX: Duration = Duration::from_secs(3);
 /// Don't start another hexd more often than this while it's coming up.
 const SPAWN_COOLDOWN: Duration = Duration::from_secs(5);
 
-type Pending = oneshot::Sender<Result<SessionInfo, String>>;
+/// A request awaiting its reply (or its `Error`).
+type Pending = oneshot::Sender<Result<DaemonMsg, String>>;
 
 #[derive(Default)]
 struct Shared {
@@ -97,21 +99,85 @@ impl DaemonClient {
         self.send(ClientMsg::SetWorkspace { workspace, origin })
     }
 
-    pub async fn spawn(&self, spawn: SpawnRequest) -> Result<SessionInfo, String> {
+    /// Send a request built around a fresh `req` id and wait for its reply.
+    async fn request(
+        &self,
+        timeout: Duration,
+        build: impl FnOnce(u64) -> ClientMsg,
+    ) -> Result<DaemonMsg, String> {
         let req = self.next_req.fetch_add(1, Ordering::Relaxed);
         let (done, wait) = oneshot::channel();
         self.shared.pending.lock().insert(req, done);
-        if let Err(e) = self.send(ClientMsg::Spawn { req, spawn }) {
+        if let Err(e) = self.send(build(req)) {
             self.shared.pending.lock().remove(&req);
             return Err(e);
         }
-        match tokio::time::timeout(Duration::from_secs(10), wait).await {
+        match tokio::time::timeout(timeout, wait).await {
             Ok(Ok(result)) => result,
             Ok(Err(_)) => Err("daemon disconnected".into()),
             Err(_) => {
                 self.shared.pending.lock().remove(&req);
                 Err("timed out waiting for the daemon".into())
             }
+        }
+    }
+
+    pub async fn spawn(&self, spawn: SpawnRequest) -> Result<SessionInfo, String> {
+        match self
+            .request(Duration::from_secs(10), |req| ClientMsg::Spawn {
+                req,
+                spawn,
+            })
+            .await?
+        {
+            DaemonMsg::Spawned { session, .. } => Ok(session),
+            other => Err(unexpected(&other)),
+        }
+    }
+
+    pub async fn list_projects(&self, extra: Vec<PathBuf>) -> Result<Vec<ProjectInfo>, String> {
+        match self
+            .request(Duration::from_secs(30), |req| ClientMsg::ListProjects {
+                req,
+                extra,
+            })
+            .await?
+        {
+            DaemonMsg::Projects { projects, .. } => Ok(projects),
+            other => Err(unexpected(&other)),
+        }
+    }
+
+    pub async fn get_repo(&self, path: PathBuf) -> Result<RepoDetails, String> {
+        match self
+            .request(Duration::from_secs(10), |req| ClientMsg::GetRepo {
+                req,
+                path,
+            })
+            .await?
+        {
+            DaemonMsg::Repo { repo, .. } => Ok(repo),
+            other => Err(unexpected(&other)),
+        }
+    }
+
+    pub async fn create_worktree(
+        &self,
+        repo: PathBuf,
+        branch: String,
+        new_branch: bool,
+    ) -> Result<PathBuf, String> {
+        let msg = self
+            .request(Duration::from_secs(60), |req| ClientMsg::CreateWorktree {
+                req,
+                repo,
+                branch,
+                new_branch,
+            })
+            .await?;
+        match msg {
+            DaemonMsg::WorktreeReady { path, .. } => Ok(path),
+            other => Err(unexpected(&other)),
         }
     }
 
@@ -251,17 +317,17 @@ impl Shared {
                     let _ = channel.send(InvokeResponseBody::Raw(data));
                 }
             }
-            DaemonMsg::Spawned { req, session } => {
+            reply
+                if reply
+                    .req()
+                    .is_some_and(|r| self.pending.lock().contains_key(&r)) =>
+            {
+                let req = reply.req().unwrap_or_default();
                 if let Some(done) = self.pending.lock().remove(&req) {
-                    let _ = done.send(Ok(session));
-                }
-            }
-            DaemonMsg::Error {
-                req: Some(req),
-                message,
-            } => {
-                if let Some(done) = self.pending.lock().remove(&req) {
-                    let _ = done.send(Err(message));
+                    let _ = done.send(match reply {
+                        DaemonMsg::Error { message, .. } => Err(message),
+                        ok => Ok(ok),
+                    });
                 }
             }
             other => {
@@ -356,4 +422,8 @@ fn spawn_daemon() -> anyhow::Result<()> {
         let _ = child.wait();
     });
     Ok(())
+}
+
+fn unexpected(msg: &DaemonMsg) -> String {
+    format!("unexpected reply from the daemon: {msg:?}")
 }

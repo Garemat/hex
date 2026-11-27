@@ -123,6 +123,21 @@ env = { ANTHROPIC_BASE_URL = "http://localhost:11434" }
 cmd = "aider"
 ```
 
+## Casting a session
+
+`Ctrl+Shift+T` (or **Cast**) opens the cast dialog:
+
+- **Where:** your three most recent projects are one click; search covers
+  the git projects hexd finds up to three folders below your home folder;
+  **Browse…** picks any folder.
+- **Branch:** a *new worktree* creates the branch from the main clone's HEAD
+  in a folder next to the main clone (`~/hex/hex` + `feat/cast` →
+  `~/hex/feat-cast`); an *existing branch* opens its worktree, or creates
+  one; *no worktree* runs in the main clone or the chosen folder.
+- **Spell** and **runtime** (Docker sandboxes come later).
+
+The new session opens in the focused pane if it's empty, otherwise beside it.
+
 ## Tabs and the grid
 
 The sidebar always lists every session, grouped by project (all worktrees

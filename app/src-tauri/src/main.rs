@@ -3,7 +3,8 @@
 mod daemon;
 
 use daemon::DaemonClient;
-use hex_protocol::{SessionId, SessionInfo, SpawnRequest, Workspace};
+use hex_protocol::{ProjectInfo, RepoDetails, SessionId, SessionInfo, SpawnRequest, Workspace};
+use std::path::PathBuf;
 use tauri::{
     Manager, State,
     ipc::{Channel, InvokeResponseBody},
@@ -80,6 +81,31 @@ fn set_workspace(
     client.set_workspace(workspace, origin)
 }
 
+/// Git projects for the cast dialog (scanned, plus the repos of `extra` folders).
+#[tauri::command]
+async fn list_projects(
+    client: State<'_, DaemonClient>,
+    extra: Vec<PathBuf>,
+) -> CmdResult<Vec<ProjectInfo>> {
+    client.list_projects(extra).await
+}
+
+#[tauri::command]
+async fn get_repo(client: State<'_, DaemonClient>, path: PathBuf) -> CmdResult<RepoDetails> {
+    client.get_repo(path).await
+}
+
+/// Create (or find) the worktree for `branch`; returns its folder.
+#[tauri::command]
+async fn create_worktree(
+    client: State<'_, DaemonClient>,
+    repo: PathBuf,
+    branch: String,
+    new_branch: bool,
+) -> CmdResult<PathBuf> {
+    client.create_worktree(repo, branch, new_branch).await
+}
+
 #[tauri::command]
 fn kill_session(client: State<'_, DaemonClient>, session: SessionId) -> CmdResult<()> {
     client.kill(session)
@@ -87,6 +113,7 @@ fn kill_session(client: State<'_, DaemonClient>, session: SessionId) -> CmdResul
 
 fn main() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             app.manage(DaemonClient::start(app.handle().clone()));
             Ok(())
@@ -101,6 +128,9 @@ fn main() {
             resize_session,
             kill_session,
             set_workspace,
+            list_projects,
+            get_repo,
+            create_worktree,
         ])
         .run(tauri::generate_context!())
         .expect("error while running hex");

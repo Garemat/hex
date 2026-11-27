@@ -29,6 +29,25 @@ export interface SessionInfo {
   repo?: RepoInfo | null;
 }
 
+export interface ProjectInfo {
+  root: string;
+  name: string;
+}
+
+export interface BranchInfo {
+  name: string;
+  /** Where it's checked out (the main clone or a worktree), if anywhere. */
+  worktree: string | null;
+  last_commit_ms: number | null;
+}
+
+export interface RepoDetails {
+  root: string;
+  name: string;
+  head: string | null;
+  branches: BranchInfo[];
+}
+
 export interface SpellInfo {
   name: string;
   description: string | null;

@@ -108,8 +108,8 @@ by plan and over time.
       clone), "Needs you" queue
 - [x] Layout tabs (renamable) holding split grids; drag to split, resizable
       dividers, grid presets; stored in hexd so they survive restarts
-- [ ] Cast dialog: project search, worktree creation, recent folders (partly
-      done: recent folders)
+- [x] Cast dialog: recent projects, project search, folder picker, new
+      worktree / existing branch / main clone
 - [ ] Project layout files (`~/.config/hex/layouts/*.toml`) that cast a
       whole tab
 - [ ] Settings: themes as TOML files (UI + state + ANSI colours), keybinds,
