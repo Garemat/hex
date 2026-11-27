@@ -5,6 +5,13 @@ the right models: a planning session that keeps its main context clean,
 a handoff from plan to build, and choosing models without locking into
 one vendor. Status: planned for v0.2, not built yet.
 
+## Goal
+
+The fewest tokens that still get the right answer. Cutting output
+quality to save tokens costs more later (rework, a second attempt), so
+that's not the aim. Waste is: agents that duplicate each other, context
+that's read and never used, and big models doing small jobs.
+
 ## What we found
 
 **Agent CLIs already do the orchestration.** Claude Code, Codex and
@@ -71,6 +78,59 @@ started with permission-skipping flags.
 
 ### 2. Teams
 
+hex defines its own planning agents and plan format (`PLAN.md` in the
+work folder). It doesn't depend on any one tool's plan mode, so other
+agent CLIs can run the same teams.
+
+**When planning starts.** No phrase-matching hook. Two ways in:
+
+- The lead's own judgment: the planner's description tells the lead to
+  use it when you ask to plan, or when the conversation turns into
+  designing a multi-step change. The model reads the whole context, which
+  beats matching phrases like "let's plan this out".
+- Explicitly: a Plan team in the cast dialog, or the assistant starting
+  one (step 4).
+
+**Keeping it efficient.** These rules are built into the team and the
+lead's brief:
+
+- A small fixed roster: one planner, a researcher for specific lookups,
+  and an optional second pass. No open-ended fan-out.
+- Scale effort to the task (as Anthropic's research system does): a
+  small change is planned by the lead alone; only a real multi-step
+  change goes to the planner.
+- Complete briefs: the lead hands the planner the goal, constraints and
+  what's already decided, so it doesn't re-derive them.
+- Results go in files: the planner writes `PLAN.md` and returns a short
+  summary plus the path, so the plan isn't copied into the lead's
+  context.
+- Cheap models for cheap jobs: the researcher runs on the quick model at
+  low effort. Planners get read-only tools plus writing the plan file,
+  and a turn limit.
+
+**Second pass from another provider.** A second planner from a different
+vendor (e.g. GPT alongside Claude) catches gotchas the first one misses.
+It costs a lot of tokens, so it's a setting:
+
+```toml
+[planning.second_pass]
+when = "ask"          # always | ask | never
+mode = "review"       # review: critique PLAN.md (cheaper)
+                      # independent: plan from the same brief, then compare (wider, ~2x)
+runner = "codex"      # codex: `codex exec`, read-only, in the work folder, your Codex login
+                      # api: one of the assistant's providers (OpenAI-compatible, Claude API)
+model = "gpt-5.5"
+```
+
+The lead runs it through a hex MCP tool (`second_opinion`), because
+Claude Code's own subagents only run Claude models. hex starts the other
+provider. With `when = "ask"`, the request appears as a confirmation card
+in hex. The result goes to `REVIEW.md` (or `PLAN-<model>.md`), and the
+lead reconciles it into `PLAN.md`. With the `codex` runner the reviewer
+can read the code; with `api` it gets the plan and the lead's brief.
+
+#### Team definitions
+
 A team is a vendor-neutral definition in settings, translated per agent
 CLI. Roles name models through a role table, so swapping vendors or
 models means changing one table:
@@ -136,10 +196,11 @@ edited.
 1. Confirmation gate, `cast_session`, `send_prompt`, `show_session` (also
    over MCP).
 2. Teams, with the Claude adapter and the built-in `plan` team; Team in
-   the cast dialog.
-3. Work folders and "Build from plan".
-4. Routing rules in the assistant.
-5. Later: Codex and opencode adapters.
+   the cast dialog; team sessions get hex's MCP tools.
+3. Second pass: `second_opinion` with the `codex` and `api` runners.
+4. Work folders and "Build from plan".
+5. Routing rules in the assistant.
+6. Later: Codex and opencode as team leads.
 
 ## Sources
 
