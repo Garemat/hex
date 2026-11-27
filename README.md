@@ -221,8 +221,9 @@ them:
 - **AGENTS.md**: for other agents. It's listed, but Claude reads it only
   when imported.
 
-Each shows its size and a rough token count, and opens to a preview with
-**Edit** and **Show in folder**. If the project has no CLAUDE.md yet, the
+Each shows its size and a rough token count, and opens to a formatted
+preview where every heading folds (top-level sections start open), with
+**Source** for the raw text, **Edit** and **Show in folder**. If the project has no CLAUDE.md yet, the
 panel offers to create one at the top of the checkout. It refreshes every
 few seconds while open, so edits (yours or Claude's) show up.
 

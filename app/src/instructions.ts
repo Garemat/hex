@@ -4,6 +4,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import type { InstructionFile, InstructionScope, Instructions, SessionInfo } from "./protocol";
+import { renderMarkdown } from "./markdown";
 import { fmtTokens, relativeTo, tokens } from "./tokens";
 import { basename, h, sessionLabel, tilde, toast } from "./ui";
 
@@ -30,6 +31,10 @@ interface State {
   shown: string;
   error: string | null;
   expanded: Set<string>;
+  /** Files shown as plain source instead of formatted. */
+  raw: Set<string>;
+  /** Sections the user opened or closed, by `path::heading key`. */
+  sections: Map<string, boolean>;
   timer: number | undefined;
 }
 
@@ -42,7 +47,7 @@ export function initInstructions(el: HTMLElement, focused: () => SessionInfo | n
   } catch {
     /* storage unavailable */
   }
-  st = { el, focused, open, cwd: null, data: null, shown: "", error: null, expanded: new Set(), timer: undefined };
+  st = { el, focused, open, cwd: null, data: null, shown: "", error: null, expanded: new Set(), raw: new Set(), sections: new Map(), timer: undefined };
   window.addEventListener("focus", () => void refresh());
   apply();
 }
@@ -88,6 +93,8 @@ async function refresh() {
     st.data = null;
     st.shown = "";
     st.expanded.clear();
+    st.raw.clear();
+    st.sections.clear();
   }
   if (!cwd) return render(session);
   try {
@@ -102,7 +109,7 @@ async function refresh() {
   } catch (e) {
     st.error = String(e);
   }
-  const key = JSON.stringify([st.data, st.error, [...st.expanded]]);
+  const key = JSON.stringify([st.data, st.error, [...st.expanded], [...st.raw]]);
   if (key !== st.shown) {
     st.shown = key;
     render(session);
@@ -189,6 +196,24 @@ function fileRow(f: InstructionFile, root: string): HTMLElement {
   const reveal = h("button.btn.small", { type: "button" }, "Show in folder");
   reveal.addEventListener("click", () => invoke("reveal_path", { path: f.path }).catch((e) => toast(String(e))));
 
+  const raw = st!.raw.has(f.path);
+  const source = h("button.btn.small", { type: "button", "aria-pressed": String(raw) }, raw ? "Formatted" : "Source");
+  source.addEventListener("click", () => {
+    if (raw) st!.raw.delete(f.path);
+    else st!.raw.add(f.path);
+    void refresh();
+  });
+  const memory = {
+    get: (key: string) => st!.sections.get(`${f.path}::${key}`),
+    set: (key: string, open: boolean) => void st!.sections.set(`${f.path}::${key}`, open),
+  };
+  const openLink = (url: string) => void invoke("open_url", { url }).catch((e) => toast(String(e)));
+  const preview = !f.text.trim()
+    ? h("div.ins-text", {}, "(empty)")
+    : raw || !/\.(md|markdown)$/i.test(f.path)
+      ? h("pre.ins-text", {}, f.text)
+      : h("div.ins-text.ins-md", {}, renderMarkdown(f.text, memory, openLink));
+
   const notes: string[] = [];
   if (f.conditional) notes.push("Loads only when Claude works on files matching its paths:");
   if (f.scope === "agents") notes.push("Not loaded by Claude unless a CLAUDE.md imports it.");
@@ -203,8 +228,8 @@ function fileRow(f: InstructionFile, root: string): HTMLElement {
           "div.ins-open",
           {},
           ...notes.map((n) => h("p.ins-note", {}, n)),
-          h("pre.ins-text", {}, f.text || "(empty)"),
-          h("div.ins-acts", {}, h("span.ins-path", {}, tilde(f.path)), edit, reveal),
+          preview,
+          h("div.ins-acts", {}, h("span.ins-path", {}, tilde(f.path)), source, edit, reveal),
         )
       : "",
   );
