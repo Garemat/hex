@@ -121,7 +121,10 @@ impl Daemon {
             }
             "cast_session" => {
                 let mut cast = self.resolve_cast(input, &infos)?;
-                let (title, details) = self.describe_cast(&cast);
+                let (title, mut details) = self.describe_cast(&cast);
+                if let Some(why) = text("reason") {
+                    details.insert(0, ("Why".into(), why.to_owned()));
+                }
                 // A team's second opinion is decided here, once, rather than
                 // with another card when its plan is ready.
                 let policy = second::Policy::load();

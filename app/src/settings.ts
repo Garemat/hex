@@ -2,7 +2,7 @@
 // saves straight to settings.toml; editing the files by hand works too.
 
 import { invoke } from "@tauri-apps/api/core";
-import { type AssistantSettings, config, type GestureId, isLinux, isMac, type Nav, onConfigChange, type Provider, updateSettings } from "./config";
+import { type AssistantSettings, config, DEFAULT_ROUTES, type Route, type GestureId, isLinux, isMac, type Nav, onConfigChange, type Provider, updateSettings } from "./config";
 import { ACTIONS, type Action, comboOf, conflicts, defaults, pretty } from "./keys";
 import { h, tilde, toast } from "./ui";
 
@@ -304,6 +304,55 @@ function startup(): HTMLElement[] {
   ];
 }
 
+/* ---------- routing ---------- */
+
+/** The routing rules: what to start for which kind of work. */
+function routing(): HTMLElement {
+  const routes = config.settings.assistant.routes;
+  const setRoutes = (change: (r: Route[]) => void) => save((s) => change(s.assistant.routes));
+  const field = (value: string, label: string, placeholder: string, apply: (v: string) => void, list?: string) => {
+    const el = h("input.settext", { type: "text", value, placeholder, "aria-label": label, spellcheck: false, list: list ?? null }) as HTMLInputElement;
+    el.addEventListener("change", () => apply(el.value.trim()));
+    return el;
+  };
+  const rows = routes.map((r, i) => {
+    const remove = h("button.icon-btn", { type: "button", "aria-label": "Remove rule", title: "Remove rule" }, "×");
+    remove.addEventListener("click", () => setRoutes((list) => list.splice(i, 1)));
+    return h(
+      "tr",
+      {},
+      h("td", {}, field(r.when, "Kind of work", "e.g. Fixing a failing test", (v) => setRoutes((list) => (list[i].when = v)))),
+      h("td", {}, field(r.spell, "Agent", "claude", (v) => setRoutes((list) => (list[i].spell = v)), "routeSpells")),
+      h("td", {}, field(r.team, "Team", "none", (v) => setRoutes((list) => (list[i].team = v)), "routeTeams")),
+      h("td", {}, field(r.model, "Model", "default", (v) => setRoutes((list) => (list[i].model = v)))),
+      h("td.acts", {}, remove),
+    );
+  });
+  const add = h("button.btn.small", { type: "button" }, "Add rule");
+  add.addEventListener("click", () => setRoutes((list) => list.push({ when: "", spell: "claude", team: "", model: "" })));
+  const reset = h("button.btn.small", { type: "button" }, "Reset to defaults");
+  reset.addEventListener("click", () => save((s) => (s.assistant.routes = structuredClone(DEFAULT_ROUTES))));
+  return h(
+    "fieldset",
+    {},
+    h("legend", {}, "Routing"),
+    h("div.preview", {}, "When you ask the assistant to start work, it uses the first rule that fits and shows which one on the approval card. A team picks its own models (set in teams.toml); leave the model empty for it."),
+    h("datalist", { id: "routeSpells" }, ...["claude", "codex", "shell"].map((v) => h("option", { value: v }))),
+    h("datalist", { id: "routeTeams" }, ...["plan", "build"].map((v) => h("option", { value: v }))),
+    h(
+      "div.route-wrap",
+      {},
+      h(
+        "table.kb.routes",
+        {},
+        h("thead", {}, h("tr", {}, h("th", {}, "Kind of work"), h("th", {}, "Agent"), h("th", {}, "Team"), h("th", {}, "Model"), h("th", {}, ""))),
+        h("tbody", {}, ...rows),
+      ),
+    ),
+    h("div.route-acts", {}, add, reset),
+  );
+}
+
 /* ---------- assistant ---------- */
 
 const MODELS: Record<Provider, string[]> = {
@@ -442,6 +491,7 @@ function assistant(): HTMLElement[] {
       ),
       row("New projects go in", "Folder for new work the assistant starts. Each project gets its own git folder.", workFolder),
     ),
+    routing(),
     h(
       "fieldset",
       {},

@@ -86,7 +86,24 @@ export interface AssistantSettings {
   confirm: "always" | "never";
   /** Where new projects go; empty for ~/hex/work. hexd reads this. */
   work_folder: string;
+  /** How to start new work: the assistant picks the first rule that fits. */
+  routes: Route[];
 }
+
+/** For work like `when`, start `spell` (as `team`, on `model`); empty fields use the defaults. */
+export interface Route {
+  when: string;
+  spell: string;
+  team: string;
+  model: string;
+}
+
+export const DEFAULT_ROUTES: Route[] = [
+  { when: "Planning: a new project, a large feature, or anything with open design questions", spell: "claude", team: "plan", model: "" },
+  { when: "Building something planned or sizeable (several steps or files)", spell: "claude", team: "build", model: "" },
+  { when: "A small, specific change or fix", spell: "claude", team: "", model: "sonnet" },
+  { when: "A quick question or lookup", spell: "claude", team: "", model: "haiku" },
+];
 
 export const isMac = navigator.platform.toLowerCase().includes("mac");
 export const isWindows = navigator.platform.toLowerCase().startsWith("win");
@@ -108,7 +125,7 @@ export const DEFAULT_SETTINGS: Settings = {
   },
   links: { require_modifier: true },
   usage: { footer: "tokens", context_windows: {}, prices: {} },
-  assistant: { provider: "claude_code", model: "haiku", base_url: "", acknowledged: false, confirm: "always", work_folder: "" },
+  assistant: { provider: "claude_code", model: "haiku", base_url: "", acknowledged: false, confirm: "always", work_folder: "", routes: DEFAULT_ROUTES },
   planning: { second_pass: { when: "ask", mode: "review", runner: "codex", model: "" } },
 };
 

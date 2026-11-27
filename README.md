@@ -374,6 +374,23 @@ role = "quick"
 tools = "research"      # read | research | all
 ```
 
+### Routing
+
+**Settings → Assistant → Routing** says what to start for which kind of
+work. When you ask the assistant to start something, it uses the first
+rule that fits and shows which on the approval card ("Why: planning a new
+project → plan team"). The defaults:
+
+| Kind of work | Starts |
+|---|---|
+| Planning: a new project, a large feature, open design questions | Claude Code as the `plan` team |
+| Building something planned or sizeable | Claude Code as the `build` team |
+| A small, specific change or fix | Claude Code on Sonnet |
+| A quick question or lookup | Claude Code on Haiku |
+
+Edit, add or remove rules there; a rule can name any spell (Codex too),
+team and model.
+
 #### Plans and reviews in the grid
 
 When a team saves a plan, or a second opinion comes back, the document

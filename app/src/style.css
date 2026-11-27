@@ -701,3 +701,10 @@ fieldset .appr-choice { margin-top: 8px; }
   background: color-mix(in oklch, var(--working) 10%, transparent);
   border-bottom-color: color-mix(in oklch, var(--working) 35%, transparent);
 }
+.route-wrap { overflow-x: auto; }
+.routes { width: 100%; }
+.routes td:first-child { width: 52%; }
+.routes td:nth-child(2), .routes td:nth-child(3) { width: 14%; }
+.routes .settext { font-family: var(--ui); }
+.route-acts { display: flex; gap: 8px; margin-top: 8px; }
+.routes th { text-align: left; font-weight: 600; font-size: 12px; color: var(--muted); }

@@ -613,6 +613,49 @@ pub struct AssistantSettings {
     pub confirm: String,
     /// Where new projects go; empty for `~/hex/work`. hexd reads this.
     pub work_folder: String,
+    /// How to start new work: the assistant picks the first rule that fits.
+    pub routes: Vec<Route>,
+}
+
+/// A routing rule: for work like `when`, start `spell` (as `team`, on
+/// `model`). Empty fields are left to the defaults.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Route {
+    pub when: String,
+    pub spell: String,
+    pub team: String,
+    pub model: String,
+}
+
+impl Route {
+    fn new(when: &str, spell: &str, team: &str, model: &str) -> Self {
+        Self {
+            when: when.into(),
+            spell: spell.into(),
+            team: team.into(),
+            model: model.into(),
+        }
+    }
+}
+
+pub fn default_routes() -> Vec<Route> {
+    vec![
+        Route::new(
+            "Planning: a new project, a large feature, or anything with open design questions",
+            "claude",
+            "plan",
+            "",
+        ),
+        Route::new(
+            "Building something planned or sizeable (several steps or files)",
+            "claude",
+            "build",
+            "",
+        ),
+        Route::new("A small, specific change or fix", "claude", "", "sonnet"),
+        Route::new("A quick question or lookup", "claude", "", "haiku"),
+    ]
 }
 
 impl Default for AssistantSettings {
@@ -624,6 +667,7 @@ impl Default for AssistantSettings {
             acknowledged: false,
             confirm: "always".into(),
             work_folder: String::new(),
+            routes: default_routes(),
         }
     }
 }

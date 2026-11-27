@@ -29,6 +29,45 @@ use tokio::sync::{Mutex, Notify};
 /// starting) and `tool_done`.
 pub const EVENT: &str = "hex://assistant";
 
+/// The system prompt: the fixed part, then the user's routing rules.
+fn system_prompt(settings: &AssistantSettings) -> String {
+    let mut out = SYSTEM.to_owned();
+    let rules: Vec<String> = settings
+        .routes
+        .iter()
+        .filter(|r| !r.when.trim().is_empty())
+        .map(|r| {
+            let mut how = vec![format!(
+                "spell '{}'",
+                if r.spell.trim().is_empty() {
+                    "claude"
+                } else {
+                    r.spell.trim()
+                }
+            )];
+            if !r.team.trim().is_empty() {
+                how.push(format!(
+                    "team '{}' (it picks its own model and effort)",
+                    r.team.trim()
+                ));
+            }
+            if !r.model.trim().is_empty() {
+                how.push(format!("model '{}'", r.model.trim()));
+            }
+            format!("- {}: {}", r.when.trim(), how.join(", "))
+        })
+        .collect();
+    if !rules.is_empty() {
+        out.push_str(
+            "\n\nWhen you start new work (cast_session), use the first of the user's routing rules that fits, \
+             and give it as the reason, e.g. 'planning a new project → plan team'. If none fits, choose the \
+             simplest setup that will do the job well, and say so. Rules:\n",
+        );
+        out.push_str(&rules.join("\n"));
+    }
+    out
+}
+
 /// Model turns per question, tool calls included.
 const MAX_STEPS: usize = 14;
 
@@ -55,11 +94,6 @@ is waiting for a prompt (send_prompt), and bring a session into view (show_sessi
 action and may refuse; if they do, don't retry, ask what they want instead. Don't act unprompted. When \
 starting an agent on new work, give it a complete first message (the goal, constraints and what's \
 decided) so it doesn't have to rediscover them. You can't stop or close sessions.
-
-To plan work, start the 'plan' team (cast_session with team 'plan', usually spell 'claude') in the \
-project's folder, or in a new_project for new work; it picks its own models, so leave model and effort \
-out. For building something sizeable, the 'build' team keeps a planner on hand. For small, specific \
-tasks start a plain session.
 
 Be brief and concrete: answer first, then the details that support it. Use short markdown: lists, `code`, \
 no headings for short answers.";
@@ -139,7 +173,7 @@ pub async fn assistant_ask(
             .map_err(|_| "The assistant is still answering.".to_string())?;
         let text = format!("{context}\n\n{}", ask.text);
         return client
-            .claude_ask(settings.model.clone(), SYSTEM.into(), text)
+            .claude_ask(settings.model.clone(), system_prompt(&settings), text)
             .await;
     }
     let llm = llm::Client::new(&settings, key(&settings).await)?;
@@ -161,7 +195,8 @@ pub async fn assistant_ask(
     let before = chat.history.len();
     chat.history.push(llm.user_message(&[context, ask.text]));
 
-    let answer = answer(&app, &llm, &client, &mut chat.history);
+    let system = system_prompt(&settings);
+    let answer = answer(&app, &llm, &client, &system, &mut chat.history);
     let result = tokio::select! {
         r = answer => r,
         () = assistant.stop.notified() => Err("Stopped.".to_string()),
@@ -177,12 +212,13 @@ async fn answer(
     app: &AppHandle,
     llm: &llm::Client,
     client: &DaemonClient,
+    system: &str,
     history: &mut Vec<Value>,
 ) -> Result<&'static str, String> {
     let specs = tools::specs();
     for step in 1..=MAX_STEPS {
         let reply = llm
-            .turn(SYSTEM, &specs, history, |text| {
+            .turn(system, &specs, history, |text| {
                 let _ = app.emit(EVENT, json!({"kind": "text", "text": text}));
             })
             .await?;
@@ -278,4 +314,22 @@ pub async fn assistant_set_key(
     tokio::task::spawn_blocking(move || secret::set(&settings, key.as_deref()))
         .await
         .map_err(|e| e.to_string())?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn routing_rules_reach_the_prompt() {
+        let prompt = system_prompt(&AssistantSettings::default());
+        assert!(prompt.starts_with(SYSTEM));
+        assert!(prompt.contains("- Planning: a new project, a large feature, or anything with open design questions: spell 'claude', team 'plan'"), "{prompt}");
+        assert!(prompt.contains("A quick question or lookup: spell 'claude', model 'haiku'"));
+        let none = AssistantSettings {
+            routes: vec![],
+            ..AssistantSettings::default()
+        };
+        assert_eq!(system_prompt(&none), SYSTEM);
+    }
 }
