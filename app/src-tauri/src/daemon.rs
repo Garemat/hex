@@ -235,6 +235,11 @@ impl DaemonClient {
     pub fn kill(&self, session: SessionId) -> Result<(), String> {
         self.send(ClientMsg::Kill { session })
     }
+
+    /// Ask hexd to exit; the reconnect loop starts a fresh one.
+    pub fn shutdown(&self) -> Result<(), String> {
+        self.send(ClientMsg::Shutdown)
+    }
 }
 
 /// Connect, serve, and reconnect forever.
@@ -397,14 +402,50 @@ impl Shared {
     }
 }
 
-/// Start hexd detached from this process so it outlives the GUI.
-fn spawn_daemon() -> anyhow::Result<()> {
+/// The hexd binary to run: the one shipped beside this executable, else
+/// `hexd` on PATH.
+///
+/// An AppImage's files vanish when the app exits (its mount goes away), but
+/// hexd must outlive the window, so from an AppImage we run a copy kept in
+/// the data folder, one per build.
+pub fn hexd_path() -> PathBuf {
     let exe = if cfg!(windows) { "hexd.exe" } else { "hexd" };
-    let path = std::env::current_exe()
+    let Some(bundled) = std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(|dir| dir.join(exe)))
         .filter(|p| p.exists())
-        .unwrap_or_else(|| exe.into());
+    else {
+        return exe.into();
+    };
+    if std::env::var_os("APPIMAGE").is_none() {
+        return bundled;
+    }
+    let Some(dir) = dirs::data_local_dir().map(|d| d.join("hex/bin").join(hex_protocol::BUILD))
+    else {
+        return bundled;
+    };
+    let copy = dir.join(exe);
+    if copy.exists() {
+        return copy;
+    }
+    // Copy then rename, so a half-written binary is never run.
+    let copied = std::fs::create_dir_all(&dir).and_then(|_| {
+        let tmp = dir.join(format!("{exe}.tmp"));
+        std::fs::copy(&bundled, &tmp)?;
+        std::fs::rename(&tmp, &copy)
+    });
+    match copied {
+        Ok(()) => copy,
+        Err(e) => {
+            eprintln!("hex: couldn't copy hexd out of the AppImage: {e}");
+            bundled
+        }
+    }
+}
+
+/// Start hexd detached from this process so it outlives the GUI.
+pub fn spawn_daemon() -> anyhow::Result<()> {
+    let path = hexd_path();
 
     let log = dirs::data_local_dir()
         .map(|d| d.join("hex"))

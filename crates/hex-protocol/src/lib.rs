@@ -13,6 +13,10 @@ pub mod transport;
 /// Bumped on breaking protocol changes.
 pub const PROTOCOL_VERSION: u32 = 1;
 
+/// Which build this is: version and git commit. hexd reports it in
+/// `Welcome`; a client from a different build should offer to restart hexd.
+pub const BUILD: &str = concat!(env!("CARGO_PKG_VERSION"), "+", env!("HEX_GIT_COMMIT"));
+
 /// Env var set in every session pointing at that session's id.
 pub const ENV_SESSION_ID: &str = "HEX_SESSION_ID";
 /// Env var with the daemon socket address (also overrides the default).
@@ -279,6 +283,9 @@ pub enum ClientMsg {
         client: String,
         version: u32,
     },
+    /// Stop hexd (e.g. to replace it with a newer build). Its sessions end
+    /// and come back, from the manifest, when the next hexd starts.
+    Shutdown,
     ListSessions,
     ListSpells,
     Spawn {
@@ -359,6 +366,9 @@ pub enum DaemonMsg {
     Welcome {
         version: u32,
         daemon_pid: u32,
+        /// The daemon's [`BUILD`]. Empty from hexd older than this field.
+        #[serde(default)]
+        build: String,
     },
     Sessions {
         sessions: Vec<SessionInfo>,

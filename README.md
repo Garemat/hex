@@ -9,9 +9,27 @@ hex wraps the real interactive CLIs (Claude Code, aider, local-model agents,
 plain shells) in PTYs. It is not a headless harness, so you keep every feature
 of the tools you already use.
 
-> **Status:** early scaffold. A daemon with persistent sessions, hook-driven
-> state and a minimal GUI work on Linux. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
-> for the design and roadmap.
+> **Status:** early development, used daily on Linux; CI builds and tests on
+> macOS and Windows too. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for
+> the design and roadmap.
+
+## Install
+
+Download an installer from [Releases](https://github.com/Garemat/hex/releases):
+
+- **Linux:** the AppImage runs anywhere, including immutable distros like
+  Bazzite or Silverblue (`chmod +x hex_*.AppImage`, then run it). There are
+  `.deb` and `.rpm` packages too.
+- **macOS:** the `.dmg` (Apple silicon). Builds aren't signed yet: the first
+  time, right-click the app and choose **Open**.
+- **Windows:** the `.msi` or setup `.exe`. Builds aren't signed yet: if
+  SmartScreen warns, choose **More info → Run anyway**.
+
+hex starts its session daemon (`hexd`) when it opens; closing the window
+leaves your sessions running. To have them back after a reboot without
+opening hex, turn on **Settings → Startup → Start hex sessions at login**.
+When hex is updated while an older `hexd` is still running, the sidebar
+offers **Restart hexd**; your sessions come back after it.
 
 ## Layout
 
@@ -71,6 +89,18 @@ shell, and other variables are only added if missing. Set `HEX_LOGIN_ENV=0`
 to turn this off. Daemon logs go to
 `~/.local/share/hex/hexd.log` (platform equivalent elsewhere) and
 `RUST_LOG=hexd=debug` raises verbosity.
+
+
+### Building installers
+
+```sh
+cd app && npm run bundle
+```
+
+builds `hexd` and `hex-hook` in release mode, bundles them inside the app,
+and writes installers for the current platform to `target/release/bundle/`.
+Pushing a `v*` tag does the same for every platform in GitHub Actions and
+attaches the results to a draft release.
 
 ## Tracking agent state
 
