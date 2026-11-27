@@ -3,6 +3,7 @@
 //! Owns every PTY so sessions outlive the GUI. Clients connect over a local
 //! socket (see `hex_protocol::transport`).
 
+mod activity;
 mod daemon;
 mod hooks;
 mod instructions;

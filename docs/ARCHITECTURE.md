@@ -108,7 +108,9 @@ back to `last_activity_ms` and 5 minutes.
 - [x] Minimal GUI: session list with state and cache countdown, swipe and
       keyboard switching, dock badge
 - [x] OSC 7501 program status in the daemon (answers the probe, parses reports)
-- [ ] Heuristic adapter for agents without hooks or OSC 7501
+- [x] Search across sessions (terminal text + Claude transcripts)
+- [x] Heuristic adapter for agents without hooks or OSC 7501 (`activity`:
+      output = working; quiet + question on screen = needs you)
 - [x] Real cache TTL from transcripts, plus context size and token totals
 - [x] Projects: sidebar groups sessions by repo (worktrees under their main
       clone), "Needs you" queue
@@ -131,8 +133,6 @@ back to `last_activity_ms` and 5 minutes.
 
 **Later**
 
-- Search across sessions (backend: `Search` over terminal text; Claude
-  sessions should search transcripts, since Claude draws full-screen)
 - "hex LLM": ask about running sessions ("how far did we get on X") with a
   configurable model (Claude, local, any API endpoint), opened from the hex
   logo; reads transcripts and terminal text

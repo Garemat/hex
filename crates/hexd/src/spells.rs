@@ -20,11 +20,16 @@ use std::{collections::BTreeMap, path::PathBuf};
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Adapter {
-    /// No state tracking (plain shells).
+    /// No state tracking. The default for a plain shell.
     #[default]
     None,
-    /// Claude Code hooks via `hex-hook`.
+    /// Claude Code: OSC 7501 status (and hooks, if installed). The default
+    /// for any `cmd` named `claude`.
     ClaudeHooks,
+    /// Guess from output: working while it prints, then idle or waiting on
+    /// you (a question at the bottom of the screen). The default for any
+    /// other agent; see `idle_after_ms` and `attention`.
+    Activity,
 }
 
 /// How a session of this spell comes back when hexd restarts (e.g. after a
@@ -60,8 +65,14 @@ pub struct SpellDef {
     #[serde(default)]
     pub env: BTreeMap<String, String>,
     pub description: Option<String>,
-    #[serde(default)]
-    pub adapter: Adapter,
+    /// Defaults by `cmd`; see [`Adapter`].
+    pub adapter: Option<Adapter>,
+    /// `activity`: how long the program must be quiet before deciding it's
+    /// done or waiting on you (default 2500).
+    pub idle_after_ms: Option<u64>,
+    /// `activity`: regexes for "your turn" prompts, matched against the last
+    /// lines on screen (default: y/n prompts, "Allow …?", and the like).
+    pub attention: Option<Vec<String>>,
     /// Defaults by `cmd`; see [`Resume`].
     pub resume: Option<Resume>,
 }
@@ -79,6 +90,24 @@ impl Spell {
                 .file_stem()
                 .and_then(|s| s.to_str())
                 == Some("claude")
+        })
+    }
+
+    pub fn adapter(&self) -> Adapter {
+        self.def.adapter.unwrap_or(match &self.def.cmd {
+            None => Adapter::None,
+            Some(_) if self.runs_claude() => Adapter::ClaudeHooks,
+            Some(_) => Adapter::Activity,
+        })
+    }
+
+    /// The output-based state guesser, for `activity` spells.
+    pub fn heuristic(&self) -> Option<crate::activity::Heuristic> {
+        (self.adapter() == Adapter::Activity).then(|| {
+            crate::activity::Heuristic::new(
+                self.def.idle_after_ms.map(std::time::Duration::from_millis),
+                self.def.attention.as_deref(),
+            )
         })
     }
 
@@ -162,7 +191,9 @@ fn defaults() -> Vec<Spell> {
                 args: vec![],
                 env: BTreeMap::new(),
                 description: Some("Claude Code".into()),
-                adapter: Adapter::ClaudeHooks,
+                adapter: None,
+                idle_after_ms: None,
+                attention: None,
                 resume: None,
             },
         },
@@ -173,7 +204,9 @@ fn defaults() -> Vec<Spell> {
                 args: vec![],
                 env: BTreeMap::new(),
                 description: Some("Your default shell".into()),
-                adapter: Adapter::None,
+                adapter: None,
+                idle_after_ms: None,
+                attention: None,
                 resume: None,
             },
         },
@@ -232,7 +265,13 @@ mod tests {
         .unwrap();
         let spells = merge(defaults(), file);
         assert_eq!(spells.get("claude").unwrap().def.args, ["--model", "opus"]);
-        assert_eq!(spells.get("aider").unwrap().def.adapter, Adapter::None);
+        assert_eq!(
+            spells.get("claude").unwrap().adapter(),
+            Adapter::ClaudeHooks
+        );
+        assert_eq!(spells.get("aider").unwrap().adapter(), Adapter::Activity);
+        assert_eq!(spells.get("shell").unwrap().adapter(), Adapter::None);
+        assert!(spells.get("aider").unwrap().heuristic().is_some());
         assert!(spells.get("shell").is_some());
     }
 

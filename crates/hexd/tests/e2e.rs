@@ -20,6 +20,12 @@ args = ["-c", "read line; echo got-$line; exec cat"]
 cmd = "/bin/sh"
 args = ["-c", "stty raw -echo; printf '\\033]7501;?\\007'; head -c 10 >/dev/null; printf '\\033]7501;state=blocked:app=t:kind=permission:msg=QmFzaA==\\033\\\\'; exec cat"]
 
+# An agent with no state reporting: works, then asks and waits.
+[spells.ask]
+cmd = "/bin/sh"
+args = ["-c", "echo thinking; sleep 0.3; printf 'Apply these changes? (y/n) '; exec cat"]
+idle_after_ms = 400
+
 # Stands in for Claude Code: shows the conversation args hexd passes.
 [spells.argv]
 cmd = "/bin/sh"
@@ -143,7 +149,8 @@ async fn spawn_io_hooks_and_reattach() {
         _ => None,
     })
     .await;
-    assert_eq!(info.state, AgentState::Untracked);
+    // A non-Claude command gets its state guessed from output.
+    assert_eq!(info.state, AgentState::Starting);
     let id = info.id;
 
     // Input reaches the process and its output streams back.
@@ -482,4 +489,26 @@ async fn search_finds_text_across_sessions() {
     };
     assert!(found(a, "got-lunachron-alpha"), "{hits:?}");
     assert!(found(b, "got-Lunachron-beta"), "{hits:?}");
+}
+
+#[tokio::test]
+async fn quiet_agents_are_idle_or_waiting_on_you() {
+    let d = start().await;
+    let dir = d.dir.as_ref().unwrap().path().to_path_buf();
+    let (mut r, mut w) = transport::connect_to(&d.addr).await.unwrap();
+    let id = spawn(&mut r, &mut w, 1, "ask", &dir).await;
+    let mut seen = Vec::new();
+    let reason = expect(&mut r, |m| match m {
+        DaemonMsg::SessionUpdated { session } if session.id == id => {
+            seen.push(session.state.clone());
+            match session.state {
+                AgentState::NeedsAttention { reason } => reason,
+                _ => None,
+            }
+        }
+        _ => None,
+    })
+    .await;
+    assert!(reason.contains("Apply these changes?"), "{reason}");
+    assert!(seen.contains(&AgentState::Working), "{seen:?}");
 }

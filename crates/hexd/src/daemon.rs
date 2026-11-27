@@ -90,6 +90,7 @@ impl Daemon {
         daemon.save_manifest();
         tokio::spawn(daemon.clone().keep_manifest());
         tokio::spawn(daemon.clone().track_usage());
+        tokio::spawn(daemon.clone().settle_activity());
         daemon
     }
 
@@ -144,6 +145,20 @@ impl Daemon {
             .map(|(info, size)| Saved::of(info, *size))
             .collect();
         self.manifest.save(&saved);
+    }
+
+    /// Twice a second, settle guessed sessions that went quiet (idle, or
+    /// waiting on you).
+    async fn settle_activity(self: Arc<Self>) {
+        loop {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            let sessions: Vec<Arc<Session>> = self.sessions.lock().values().cloned().collect();
+            for s in sessions {
+                if s.settle() {
+                    self.publish(DaemonMsg::SessionUpdated { session: s.info() });
+                }
+            }
+        }
     }
 
     /// Every couple of seconds, read new usage from Claude sessions'

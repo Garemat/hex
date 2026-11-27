@@ -1,5 +1,5 @@
 use crate::{
-    hooks, osc, repo, restore,
+    activity, hooks, osc, repo, restore,
     spells::{Adapter, Launch, Spell},
     usage, vt,
 };
@@ -28,6 +28,10 @@ pub struct Session {
     writer: Mutex<Box<dyn Write + Send>>,
     master: Mutex<Box<dyn MasterPty + Send>>,
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
+    /// Guesses state from output, for agents that don't report it.
+    heuristic: Option<activity::Heuristic>,
+    activity: Mutex<activity::Activity>,
+    started: std::time::Instant,
     /// What's on screen and in scrollback, for attach snapshots and search.
     screen: Mutex<vt::Screen>,
     /// The child process (for Claude, its `sessions/<pid>.json`).
@@ -100,9 +104,9 @@ impl Session {
 
         let now = now_ms();
         let repo = cwd.as_deref().and_then(repo::detect);
-        let state = match spell.def.adapter {
+        let state = match spell.adapter() {
             Adapter::None => AgentState::Untracked,
-            Adapter::ClaudeHooks => AgentState::Starting,
+            Adapter::ClaudeHooks | Adapter::Activity => AgentState::Starting,
         };
         let info = SessionInfo {
             id,
@@ -125,6 +129,9 @@ impl Session {
             master: Mutex::new(pty.master),
             killer: Mutex::new(killer),
             screen: Mutex::new(vt::Screen::new(req.cols, req.rows)),
+            heuristic: spell.heuristic(),
+            activity: Mutex::default(),
+            started: std::time::Instant::now(),
             pid,
             usage: Mutex::default(),
             transcript: Mutex::default(),
@@ -167,9 +174,12 @@ impl Session {
                     let chunk = Bytes::copy_from_slice(&buf[..n]);
                     // Hold the screen lock while broadcasting so `subscribe`
                     // sees each chunk exactly once (in the snapshot or the stream).
-                    let mut screen = self.screen.lock();
-                    screen.feed(&chunk);
-                    let _ = self.output.send(chunk);
+                    {
+                        let mut screen = self.screen.lock();
+                        screen.feed(&chunk);
+                        let _ = self.output.send(chunk);
+                    }
+                    self.note_output(n);
                 }
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                 Err(_) => break,
@@ -187,6 +197,8 @@ impl Session {
             }
             osc::Event::Status(status) => status,
         };
+        // It reports its own state: stop guessing.
+        self.activity.lock().reports_itself = true;
         let changed = {
             let mut info = self.info.lock();
             if matches!(info.state, AgentState::Exited { .. }) {
@@ -257,7 +269,78 @@ impl Session {
         }
     }
 
+    /// Output arrived: for guessed sessions, that means working.
+    fn note_output(&self, bytes: usize) {
+        if self.heuristic.is_none()
+            || !self
+                .activity
+                .lock()
+                .output(bytes, std::time::Instant::now())
+        {
+            return;
+        }
+        let changed = {
+            let mut info = self.info.lock();
+            if matches!(info.state, AgentState::Working | AgentState::Exited { .. }) {
+                false
+            } else {
+                info.state = AgentState::Working;
+                info.state_since_ms = now_ms();
+                true
+            }
+        };
+        if changed {
+            let _ = self.events.send(DaemonMsg::SessionUpdated {
+                session: self.info(),
+            });
+        }
+    }
+
+    /// For guessed sessions that went quiet: decide between waiting on you
+    /// (a question at the bottom of the screen) and idle. Returns whether
+    /// the state changed.
+    pub fn settle(&self) -> bool {
+        let Some(h) = &self.heuristic else {
+            return false;
+        };
+        {
+            let activity = self.activity.lock();
+            if activity.reports_itself
+                || !activity.quiet(self.started, h.idle_after, std::time::Instant::now())
+            {
+                return false;
+            }
+        }
+        if !matches!(
+            self.info.lock().state,
+            AgentState::Working | AgentState::Starting
+        ) {
+            return false;
+        }
+        let lines: Vec<String> = self
+            .screen
+            .lock()
+            .lines()
+            .into_iter()
+            .map(|l| l.text)
+            .collect();
+        let state = match h.question(&lines) {
+            Some(question) => AgentState::NeedsAttention {
+                reason: Some(question),
+            },
+            None => AgentState::Idle,
+        };
+        let mut info = self.info.lock();
+        if !matches!(info.state, AgentState::Working | AgentState::Starting) {
+            return false;
+        }
+        info.state = state;
+        info.state_since_ms = now_ms();
+        true
+    }
+
     pub fn write(&self, data: &[u8]) -> io::Result<()> {
+        self.activity.lock().input(std::time::Instant::now());
         let mut w = self.writer.lock();
         w.write_all(data)?;
         w.flush()
@@ -283,6 +366,8 @@ impl Session {
             tracing::debug!("ignoring non-JSON hook payload");
             return hooks::Outcome::default();
         };
+        // Hooks report state: stop guessing.
+        self.activity.lock().reports_itself = true;
         let mut info = self.info.lock();
         if matches!(info.state, AgentState::Exited { .. }) {
             return hooks::Outcome::default();

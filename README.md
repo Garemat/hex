@@ -181,7 +181,17 @@ env = { ANTHROPIC_BASE_URL = "http://localhost:11434" }
 [spells.aider]
 cmd = "aider"
 resume = "rerun"            # claude | rerun | none
+idle_after_ms = 2500        # quiet this long = done or waiting on you
+attention = ['(?i)\(y/n\)', '(?i)^Run .*\?$']   # "your turn" prompts (regex)
 ```
+
+Agents that report their own state (Claude Code, through OSC 7501) need
+nothing else. For any other agent, hex guesses (`adapter = "activity"`, the
+default for anything that isn't `claude` or your shell): **Working** while it
+prints, then, once it has been quiet for `idle_after_ms`, **Needs you** if one
+of the last lines on screen looks like a question (y/n prompts, "Allow …?",
+"Do you want to …?" by default, or your own `attention` patterns), else
+**Idle**. Set `adapter = "none"` to turn tracking off for a spell.
 
 ### Restarts and reboots
 
