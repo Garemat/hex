@@ -282,6 +282,19 @@ grouped by session; pick one (arrows and Enter work) to jump there. Terminal
 matches are scrolled to and highlighted. With text selected in a terminal,
 the search starts from it.
 
+Narrow it with filters at the start (or the chips under the box):
+
+| Filter | Searches |
+|---|---|
+| `me:` | only your prompts to Claude |
+| `claude:` | only Claude's replies |
+| `term:` | only terminal text |
+| `in:lunachron` | only sessions in projects matching `lunachron` |
+| `branch:fix/sync` | only sessions on matching branches |
+
+They combine: `in:lunachron me: calendar` finds what you asked about the
+calendar in lunachron sessions.
+
 ## CLAUDE.md panel
 
 **CLAUDE.md** in the title bar (`Ctrl+Shift+M`) opens a panel listing the

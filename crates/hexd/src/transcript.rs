@@ -22,8 +22,9 @@ pub struct Hit {
 }
 
 /// Messages in the transcript at `path` that contain `query`
-/// (case-insensitive), newest first, at most `limit`.
-pub fn search(path: &Path, query: &str, limit: usize) -> Vec<Hit> {
+/// (case-insensitive), newest first, at most `limit`. `(you, agent)` picks
+/// whose messages to include.
+pub fn search(path: &Path, query: &str, limit: usize, (you, agent): (bool, bool)) -> Vec<Hit> {
     let Ok(bytes) = std::fs::read(path) else {
         return Vec::new();
     };
@@ -49,6 +50,12 @@ pub fn search(path: &Path, query: &str, limit: usize) -> Vec<Hit> {
         let Some((role, text)) = message_text(&v) else {
             continue;
         };
+        if !match role {
+            Role::You => you,
+            Role::Agent => agent,
+        } {
+            continue;
+        }
         let lines: Vec<String> = text.lines().map(str::to_owned).collect();
         // The first matching line of the message.
         if let Some((_, snippet, at)) = vt::find(&lines, query, usize::MAX, 200).pop() {
@@ -104,14 +111,22 @@ mod tests {
         ];
         std::fs::write(&path, lines.join("\n")).unwrap();
 
-        let hits = search(&path, "LUNACHRON", 10);
+        let hits = search(&path, "LUNACHRON", 10, (true, true));
         assert_eq!(hits.len(), 2, "{hits:?}");
         assert_eq!(hits[0].role, Role::Agent);
         assert_eq!(hits[0].text, "The lunachron view now shows weeks.");
         assert_eq!(hits[0].at, 4);
         assert_eq!(hits[1].role, Role::You);
         assert!(hits[1].time_ms.is_some());
-        assert_eq!(search(&path, "lunachron", 1).len(), 1);
-        assert!(search(&dir.path().join("missing.jsonl"), "x", 5).is_empty());
+        assert_eq!(search(&path, "lunachron", 1, (true, true)).len(), 1);
+        // Only your prompts, or only replies.
+        let mine = search(&path, "lunachron", 10, (true, false));
+        assert_eq!(mine.len(), 1);
+        assert_eq!(mine[0].role, Role::You);
+        assert_eq!(
+            search(&path, "lunachron", 10, (false, true))[0].role,
+            Role::Agent
+        );
+        assert!(search(&dir.path().join("missing.jsonl"), "x", 5, (true, true)).is_empty());
     }
 }

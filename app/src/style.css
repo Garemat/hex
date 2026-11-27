@@ -555,3 +555,11 @@ dialog.search::backdrop { background: color-mix(in oklch, var(--win) 60%, transp
 .search-hit .snippet { font: 12px var(--mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--muted); }
 .search-hit mark { background: color-mix(in oklch, var(--attention) 35%, transparent); color: var(--fg); border-radius: 2px; }
 .search-hit .when { font: 11px var(--mono); color: var(--faint); white-space: nowrap; }
+.search-chips { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 14px 0; }
+.search-chip {
+  padding: 2px 10px; border-radius: 99px; border: 1px solid var(--line);
+  background: none; color: var(--muted); font-size: 12px; cursor: pointer;
+}
+.search-chip:hover { border-color: var(--faint); color: var(--fg); }
+.search-chip[aria-pressed="true"] { background: var(--raised); border-color: var(--accent); color: var(--fg); }
+.search-meta code { font: 11.5px var(--mono); color: var(--fg); background: var(--raised); padding: 0 4px; border-radius: 3px; }

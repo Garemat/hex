@@ -107,8 +107,10 @@ async fn search(
     client: State<'_, DaemonClient>,
     query: String,
     limit: u32,
+    sources: Vec<hex_protocol::HitSource>,
+    sessions: Vec<SessionId>,
 ) -> CmdResult<Vec<hex_protocol::SearchHit>> {
-    client.search(query, limit).await
+    client.search(query, limit, sources, sessions).await
 }
 
 /// The CLAUDE.md stack for an agent in `cwd`.

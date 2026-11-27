@@ -434,8 +434,22 @@ impl Daemon {
                     projects: repo::find_projects(&home, PROJECT_SCAN_DEPTH, &extra),
                 })
             }),
-            ClientMsg::Search { req, query, limit } => {
-                let sessions: Vec<Arc<Session>> = self.sessions.lock().values().cloned().collect();
+            ClientMsg::Search {
+                req,
+                query,
+                limit,
+                sources,
+                sessions: only,
+            } => {
+                let sessions: Vec<Arc<Session>> = self
+                    .sessions
+                    .lock()
+                    .iter()
+                    .filter(|(id, _)| only.is_empty() || only.contains(id))
+                    .map(|(_, s)| s.clone())
+                    .collect();
+                let wants =
+                    move |source: HitSource| sources.is_empty() || sources.contains(&source);
                 blocking(tx, req, move || {
                     let limit = limit.clamp(1, 1000) as usize;
                     // Each session's newest matches, a share of the limit each.
@@ -443,8 +457,10 @@ impl Daemon {
                     let mut hits = Vec::new();
                     for s in sessions {
                         let session = s.info().id;
-                        if let Some(path) = s.transcript() {
-                            for h in transcript::search(&path, &query, per_session) {
+                        let conversation = wants(HitSource::You) || wants(HitSource::Agent);
+                        if let Some(path) = s.transcript().filter(|_| conversation) {
+                            let roles = (wants(HitSource::You), wants(HitSource::Agent));
+                            for h in transcript::search(&path, &query, per_session, roles) {
                                 hits.push(SearchHit {
                                     session,
                                     source: match h.role {
@@ -458,7 +474,12 @@ impl Daemon {
                                 });
                             }
                         }
-                        for (lines_ago, text, at) in vt::find(&s.text(), &query, per_session, 200) {
+                        let terminal = if wants(HitSource::Terminal) {
+                            vt::find(&s.text(), &query, per_session, 200)
+                        } else {
+                            Vec::new()
+                        };
+                        for (lines_ago, text, at) in terminal {
                             hits.push(SearchHit {
                                 session,
                                 source: HitSource::Terminal,

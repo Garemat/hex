@@ -8,8 +8,8 @@
 use anyhow::Context;
 use futures::{SinkExt, StreamExt};
 use hex_protocol::{
-    AgentState, ClientMsg, DaemonMsg, Instructions, PROTOCOL_VERSION, ProjectInfo, RepoDetails,
-    SearchHit, SessionId, SessionInfo, SpawnRequest, Workspace, transport,
+    AgentState, ClientMsg, DaemonMsg, HitSource, Instructions, PROTOCOL_VERSION, ProjectInfo,
+    RepoDetails, SearchHit, SessionId, SessionInfo, SpawnRequest, Workspace, transport,
 };
 use parking_lot::Mutex;
 use serde_json::json;
@@ -148,12 +148,20 @@ impl DaemonClient {
         }
     }
 
-    pub async fn search(&self, query: String, limit: u32) -> Result<Vec<SearchHit>, String> {
+    pub async fn search(
+        &self,
+        query: String,
+        limit: u32,
+        sources: Vec<HitSource>,
+        sessions: Vec<SessionId>,
+    ) -> Result<Vec<SearchHit>, String> {
         match self
             .request(Duration::from_secs(10), |req| ClientMsg::Search {
                 req,
                 query,
                 limit,
+                sources,
+                sessions,
             })
             .await?
         {

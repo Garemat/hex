@@ -376,6 +376,12 @@ pub enum ClientMsg {
         req: u64,
         query: String,
         limit: u32,
+        /// Only these kinds of text (empty: all).
+        #[serde(default)]
+        sources: Vec<HitSource>,
+        /// Only these sessions (empty: all).
+        #[serde(default)]
+        sessions: Vec<SessionId>,
     },
     /// The instruction files (CLAUDE.md and friends) for an agent in `cwd`.
     GetInstructions {

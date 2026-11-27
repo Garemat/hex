@@ -7,7 +7,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { App } from "./app";
 import type { SearchHit, SessionInfo } from "./protocol";
-import { group, highlight } from "./searchtext";
+import { formatQuery, group, highlight, parseQuery, type Query, type Source } from "./searchtext";
 import { fmtDuration, h, hexmark, projectName, sessionLabel, stateKey, toast } from "./ui";
 
 const LIMIT = 300;
@@ -31,11 +31,13 @@ export function openSearch(app: App, initial = "") {
   }) as HTMLInputElement;
   input.value = initial;
   const meta = h("div.search-meta", {});
+  const chips = h("div.search-chips", { role: "group", "aria-label": "Filters" });
   const results = h("div.search-results", { role: "listbox", "aria-label": "Results" });
   const dlg = h(
     "dialog.search",
     { "aria-label": "Search" },
     h("div.search-bar", {}, input, h("kbd", {}, "Esc")),
+    chips,
     meta,
     results,
   ) as HTMLDialogElement;
@@ -59,7 +61,14 @@ export function openSearch(app: App, initial = "") {
   const render = (query: string, hits: SearchHit[]) => {
     options = [];
     if (!query.trim()) {
-      meta.textContent = "Finds text in every session's terminal and in Claude conversations.";
+      meta.replaceChildren(
+        "Finds text in every session's terminal and in Claude conversations. Filters go first: ",
+        h("code", {}, "me:"), " your prompts, ",
+        h("code", {}, "claude:"), " Claude's replies, ",
+        h("code", {}, "term:"), " terminal text, ",
+        h("code", {}, "in:project"), ", ",
+        h("code", {}, "branch:name"), ".",
+      );
       results.replaceChildren();
       return;
     }
@@ -110,16 +119,59 @@ export function openSearch(app: App, initial = "") {
     select(0);
   };
 
+  /** Show the filters in `q` as chips that toggle them. */
+  const renderChips = (q: Query) => {
+    const set = (change: (q: Query) => void) => {
+      const next = parseQuery(input.value);
+      change(next);
+      input.value = formatQuery(next) + (next.text ? "" : " ");
+      input.focus();
+      run();
+    };
+    const chip = (label: string, on: boolean, toggle: () => void, title: string) => {
+      const b = h("button.search-chip", { type: "button", "aria-pressed": String(on), title }, label);
+      b.addEventListener("click", toggle);
+      return b;
+    };
+    const kinds: [Source, string, string][] = [
+      ["you", "Me", "Only your prompts (me:)"],
+      ["agent", "Claude", "Only Claude's replies (claude:)"],
+      ["terminal", "Terminal", "Only terminal text (term:)"],
+    ];
+    chips.replaceChildren(
+      chip("All", q.sources.length === 0, () => set((n) => (n.sources = [])), "Everything"),
+      ...kinds.map(([source, label, title]) =>
+        chip(label, q.sources.includes(source), () =>
+          set((n) => (n.sources = n.sources.includes(source) ? n.sources.filter((s) => s !== source) : [...n.sources, source])),
+        title),
+      ),
+      ...(q.project ? [chip(`in: ${q.project} ×`, true, () => set((n) => (n.project = null)), "Remove the project filter")] : []),
+      ...(q.branch ? [chip(`branch: ${q.branch} ×`, true, () => set((n) => (n.branch = null)), "Remove the branch filter")] : []),
+    );
+  };
+
   const run = () => {
-    const query = input.value;
+    const q = parseQuery(input.value);
+    renderChips(q);
     const mine = ++seq;
-    if (query.trim().length < 2) {
-      render(query.trim().length ? "" : query, []);
-      if (query.trim().length === 1) meta.textContent = "Keep typing…";
+    if (q.text.length < 2) {
+      render("", []);
+      if (q.text.length === 1) meta.textContent = "Keep typing…";
       return;
     }
-    invoke<SearchHit[]>("search", { query, limit: LIMIT })
-      .then((hits) => mine === seq && render(query, hits))
+    // Project and branch filters pick sessions here; hexd filters the rest.
+    const has = (v: string | null | undefined, part: string | null) => !part || (v ?? "").toLowerCase().includes(part.toLowerCase());
+    const narrowed = q.project !== null || q.branch !== null;
+    const sessions = narrowed
+      ? [...app.sessions.values()].filter((s) => has(s.repo?.name ?? "no repo", q.project) && has(s.repo?.branch, q.branch)).map((s) => s.id)
+      : [];
+    if (narrowed && sessions.length === 0) {
+      results.replaceChildren();
+      meta.textContent = `No sessions match ${[q.project && `in:${q.project}`, q.branch && `branch:${q.branch}`].filter(Boolean).join(" ")}.`;
+      return;
+    }
+    invoke<SearchHit[]>("search", { query: q.text, limit: LIMIT, sources: q.sources, sessions })
+      .then((hits) => mine === seq && render(q.text, hits))
       .catch((e) => mine === seq && (meta.textContent = `Search failed: ${e}`));
   };
 

@@ -475,6 +475,8 @@ async fn search_finds_text_across_sessions() {
             req: 9,
             query: "LUNACHRON".into(),
             limit: 50,
+            sources: vec![],
+            sessions: vec![],
         },
     )
     .await;
