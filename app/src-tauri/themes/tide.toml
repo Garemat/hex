@@ -1,0 +1,34 @@
+# hex theme. To make your own, copy it into ~/.config/hex/themes/ (any file
+# name) and edit. Colours are hex: #rgb, #rrggbb or #rrggbbaa. Anything you
+# leave out comes from the built-in Graphite theme.
+name = "Tide"
+kind = "dark"  # dark | light
+
+[ui]
+window      = "#131a22"  # app background
+panel       = "#18212b"  # sidebar, tab bar, headers
+raised      = "#202b37"  # buttons, chips
+line        = "#293542"  # borders
+terminal    = "#10161d"  # pane background
+text        = "#e2ecf1"
+muted       = "#93a5b3"
+faint       = "#5d6f7e"
+accent      = "#8fd6d0"  # focus, primary button
+accent_text = "#10221f"  # text on the accent
+selection   = "#8fd6d040"  # terminal selection
+
+[state]
+working        = "#84aee8"
+attention      = "#f0b062"  # needs you
+attention_text = "#2c1c06"
+idle           = "#8cd29a"
+cache_fresh    = "#8cd29a"  # cache timer when full...
+cache_late     = "#e35a4f"  # ...fading to this as it runs out
+
+[terminal]
+# Optional: foreground, background, cursor, selection (default to [ui]).
+# The 16 ANSI colours: black red green yellow blue magenta cyan white, then bright.
+palette = [
+  "#18212b", "#e35a4f", "#8cd29a", "#f0c674", "#84aee8", "#b99be6", "#8fd6d0", "#cfdbe3",
+  "#3d4c5b", "#f07c70", "#a6e0b1", "#f6d796", "#a5c5f0", "#cfb6f0", "#aae3de", "#f2f7fa",
+]

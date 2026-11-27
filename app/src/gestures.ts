@@ -7,8 +7,8 @@
 
 export interface SwipeOptions {
   axis: "x" | "y";
-  /** Accumulated px of travel needed to fire. */
-  threshold: number;
+  /** Accumulated px of travel needed to fire (read on each gesture). */
+  threshold: number | (() => number);
   /** A gap this long (ms) between wheel events ends the gesture. */
   gestureGapMs: number;
   /** Only treat the event as a swipe when this says so (e.g. a modifier is held). */
@@ -46,7 +46,7 @@ export function installSwipe(
       if (fired) return; // swallow the rest of this gesture, incl. momentum
 
       acc += e.deltaMode === WheelEvent.DOM_DELTA_LINE ? d * 16 : d;
-      if (Math.abs(acc) >= threshold) {
+      if (Math.abs(acc) >= (typeof threshold === "function" ? threshold() : threshold)) {
         fired = true;
         onSwipe(acc > 0 ? 1 : -1);
       }

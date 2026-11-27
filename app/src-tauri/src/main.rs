@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod config;
 mod daemon;
 mod system;
 
@@ -119,6 +120,7 @@ fn main() {
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             app.manage(DaemonClient::start(app.handle().clone()));
+            config::watch(app.handle().clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -140,6 +142,11 @@ fn main() {
             system::clipboard_read,
             system::clipboard_write,
             system::resolve_paths,
+            config::list_themes,
+            config::customise_theme,
+            config::ensure_themes_dir,
+            config::get_settings,
+            config::set_settings,
         ])
         .run(tauri::generate_context!())
         .expect("error while running hex");

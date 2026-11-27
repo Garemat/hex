@@ -1,0 +1,34 @@
+# hex theme. To make your own, copy it into ~/.config/hex/themes/ (any file
+# name) and edit. Colours are hex: #rgb, #rrggbb or #rrggbbaa. Anything you
+# leave out comes from the built-in Daylight theme.
+name = "Daylight"
+kind = "light"  # dark | light
+
+[ui]
+window      = "#f7f8fa"  # app background
+panel       = "#eef0f3"  # sidebar, tab bar, headers
+raised      = "#e5e8ec"  # buttons, chips
+line        = "#d6dae0"  # borders
+terminal    = "#fcfcfd"  # pane background
+text        = "#262c36"
+muted       = "#5d6573"
+faint       = "#8a919c"
+accent      = "#1f6f78"  # focus, primary button
+accent_text = "#f5fbfb"  # text on the accent
+selection   = "#1f6f7833"  # terminal selection
+
+[state]
+working        = "#2f62b8"
+attention      = "#c96a1e"  # needs you
+attention_text = "#fffaf5"
+idle           = "#2e8b4e"
+cache_fresh    = "#2e8b4e"  # cache timer when full...
+cache_late     = "#c7352b"  # ...fading to this as it runs out
+
+[terminal]
+# Optional: foreground, background, cursor, selection (default to [ui]).
+# The 16 ANSI colours: black red green yellow blue magenta cyan white, then bright.
+palette = [
+  "#262c36", "#c7352b", "#2e8b4e", "#946500", "#2f62b8", "#8a4bb5", "#1f7f86", "#6b7380",
+  "#8a919c", "#d9443a", "#36a35c", "#a87400", "#3b74d1", "#9d5cc9", "#25959d", "#3d4450",
+]

@@ -1,0 +1,34 @@
+# hex theme. To make your own, copy it into ~/.config/hex/themes/ (any file
+# name) and edit. Colours are hex: #rgb, #rrggbb or #rrggbbaa. Anything you
+# leave out comes from the built-in Graphite theme.
+name = "Ember"
+kind = "dark"  # dark | light
+
+[ui]
+window      = "#1c1915"  # app background
+panel       = "#221f1a"  # sidebar, tab bar, headers
+raised      = "#2c2823"  # buttons, chips
+line        = "#36312b"  # borders
+terminal    = "#181512"  # pane background
+text        = "#ede6da"
+muted       = "#ada393"
+faint       = "#776e60"
+accent      = "#d9bf7a"  # focus, primary button
+accent_text = "#2a2213"  # text on the accent
+selection   = "#d9bf7a40"  # terminal selection
+
+[state]
+working        = "#84a8cc"
+attention      = "#ee9670"  # needs you
+attention_text = "#2e160c"
+idle           = "#8fc29a"
+cache_fresh    = "#8fc29a"  # cache timer when full...
+cache_late     = "#e0584a"  # ...fading to this as it runs out
+
+[terminal]
+# Optional: foreground, background, cursor, selection (default to [ui]).
+# The 16 ANSI colours: black red green yellow blue magenta cyan white, then bright.
+palette = [
+  "#221f1a", "#e0584a", "#8fc29a", "#d9bf7a", "#84a8cc", "#c39bc9", "#7fbcb0", "#d6cfc2",
+  "#4e473d", "#ee7a6c", "#a7d4b0", "#e8d197", "#a2c0dd", "#d5b4da", "#9dd0c6", "#f4eee4",
+]

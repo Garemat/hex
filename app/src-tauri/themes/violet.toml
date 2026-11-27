@@ -1,0 +1,34 @@
+# hex theme. To make your own, copy it into ~/.config/hex/themes/ (any file
+# name) and edit. Colours are hex: #rgb, #rrggbb or #rrggbbaa. Anything you
+# leave out comes from the built-in Graphite theme.
+name = "Violet (v1)"
+kind = "dark"  # dark | light
+
+[ui]
+window      = "#14121a"  # app background
+panel       = "#1a1722"  # sidebar, tab bar, headers
+raised      = "#221e2c"  # buttons, chips
+line        = "#2c2838"  # borders
+terminal    = "#100e15"  # pane background
+text        = "#e6e1ef"
+muted       = "#8d859c"
+faint       = "#5d566b"
+accent      = "#c9a7ff"  # focus, primary button
+accent_text = "#1b1326"  # text on the accent
+selection   = "#c9a7ff40"  # terminal selection
+
+[state]
+working        = "#7cb7ff"
+attention      = "#ff9e64"  # needs you
+attention_text = "#2a1406"
+idle           = "#7ed99b"
+cache_fresh    = "#7ed99b"  # cache timer when full...
+cache_late     = "#ff5a5a"  # ...fading to this as it runs out
+
+[terminal]
+# Optional: foreground, background, cursor, selection (default to [ui]).
+# The 16 ANSI colours: black red green yellow blue magenta cyan white, then bright.
+palette = [
+  "#1a1722", "#ff5a5a", "#7ed99b", "#ffd37a", "#7cb7ff", "#c9a7ff", "#7fe0d8", "#d6d0e0",
+  "#4a4458", "#ff7d7d", "#9be8b3", "#ffe09c", "#9ccaff", "#dbc2ff", "#a0ece6", "#f4f0fa",
+]

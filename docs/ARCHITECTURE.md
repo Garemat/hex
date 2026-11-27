@@ -113,8 +113,8 @@ by plan and over time.
 - [x] Clickable links (URLs, OSC 8, existing file paths) and copy/paste
 - [ ] Project layout files (`~/.config/hex/layouts/*.toml`) that cast a
       whole tab
-- [ ] Settings: themes as TOML files (UI + state + ANSI colours), keybinds,
-      gestures
+- [x] Settings: themes as TOML files (UI + state + ANSI colours, live
+      reload), rebindable shortcuts, gestures, link behaviour
 - [ ] CLAUDE.md / AGENTS.md panel (driven by `InstructionsLoaded`/`CwdChanged`)
 - [ ] Session manifests + restore after reboot (`claude --resume <id>`)
 - [ ] `alacritty_terminal`-backed scrollback
