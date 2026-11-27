@@ -216,23 +216,13 @@ function stepTab(d: 1 | -1) {
   if (n > 1) app.switchTab((app.ws.active + d + n) % n, d);
 }
 
-/** Jump to the next project: its pane in this tab, else the tab that has it, else show it here. */
-function cycleProject(d: 1 | -1) {
+/** Step to the next session in sidebar order, switching tabs if it lives in another one. */
+function stepSession(d: 1 | -1) {
   const order = sidebarOrder(app);
-  const keys = [...new Set(order.map((s) => s.repo?.root ?? ""))];
-  if (keys.length === 0) return;
-  const cur = focusedSession();
-  const curKey = cur ? (sessions.get(cur)?.repo?.root ?? "") : keys[keys.length - 1];
-  const next = keys[(keys.indexOf(curKey) + d + keys.length) % keys.length];
-  const list = order.filter((s) => (s.repo?.root ?? "") === next);
-  const tab = L.activeTab(app.ws);
-  const target =
-    list.find((s) => L.paneShowing(tab.layout, s.id)) ??
-    list.find((s) => L.tabShowing(app.ws, s.id) >= 0) ??
-    list.find((s) => s.state.kind === "needs_attention") ??
-    list[0];
-  app.show(target.id);
-  toast(target.repo?.name ?? "No repo");
+  if (order.length === 0) return;
+  const cur = order.findIndex((s) => s.id === focusedSession());
+  const i = cur < 0 ? (d === 1 ? 0 : order.length - 1) : (cur + d + order.length) % order.length;
+  app.show(order[i].id);
 }
 
 /** App shortcuts (rebindable, see keys.ts). Capture phase, so they win over the terminal. */
@@ -250,11 +240,11 @@ function onKey(e: KeyboardEvent) {
     case "prev_tab":
       stepTab(-1);
       break;
-    case "next_project":
-      cycleProject(1);
+    case "next_session":
+      stepSession(1);
       break;
-    case "prev_project":
-      cycleProject(-1);
+    case "prev_session":
+      stepSession(-1);
       break;
     case "new_tab":
       app.newTab(null);
@@ -361,15 +351,14 @@ $<HTMLButtonElement>("#settingsBtn").addEventListener("click", () => openSetting
 window.addEventListener("keydown", onKey, true);
 const g = () => config.settings.gestures;
 const swipe = { threshold: () => g().swipe_distance };
-installSwipe(stage, stepTab, { ...swipe, when: () => g().swipe_tabs });
+// Two fingers sideways: sessions over the grid, tabs over the tab bar. Vertical
+// two-finger swipes stay with the terminal's scrollback.
+installSwipe(stage, stepSession, { ...swipe, when: () => g().swipe_sessions });
 installSwipe(tabsEl, stepTab, { ...swipe, when: () => g().swipe_tabs });
-// Vertical: fingers up goes to the project above in the sidebar. Over the tab bar
-// or a pane's title bar it always switches; over a terminal only with Alt, since
-// there it scrolls the scrollback.
-const stepProject = (d: 1 | -1) => cycleProject(d === 1 ? -1 : 1);
-const onPaneHead = (e: WheelEvent) => e.target instanceof Element && e.target.closest(".pane-head") !== null;
-installSwipe(tabsEl, stepProject, { ...swipe, axis: "y", when: () => g().swipe_projects });
-installSwipe(stage, stepProject, { ...swipe, axis: "y", when: (e) => g().swipe_projects && (e.altKey || onPaneHead(e)) });
+// Three fingers sideways: tabs, anywhere. Only Linux reports these (see gestures.rs).
+void listen<{ dx: number; dy: number }>("hex://swipe3", ({ payload: { dx, dy } }) => {
+  if (g().swipe_tabs && Math.abs(dx) > Math.abs(dy)) stepTab(dx > 0 ? 1 : -1);
+});
 installDrag(app);
 setInterval(tick, 1000);
 

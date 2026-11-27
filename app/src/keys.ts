@@ -4,8 +4,8 @@
 export type Action =
   | "next_tab"
   | "prev_tab"
-  | "next_project"
-  | "prev_project"
+  | "next_session"
+  | "prev_session"
   | "new_tab"
   | "cast"
   | "copy"
@@ -15,8 +15,8 @@ export type Action =
 export const ACTIONS: { id: Action; label: string }[] = [
   { id: "next_tab", label: "Next tab" },
   { id: "prev_tab", label: "Previous tab" },
-  { id: "next_project", label: "Next project" },
-  { id: "prev_project", label: "Previous project" },
+  { id: "next_session", label: "Next session" },
+  { id: "prev_session", label: "Previous session" },
   { id: "new_tab", label: "New empty tab" },
   { id: "cast", label: "Cast a spell" },
   { id: "copy", label: "Copy" },
@@ -34,8 +34,8 @@ export function defaults(mac: boolean): Bindings {
   return {
     next_tab: ["Ctrl+Tab", "Ctrl+PageDown", "Alt+ArrowRight"],
     prev_tab: ["Ctrl+Shift+Tab", "Ctrl+PageUp", "Alt+ArrowLeft"],
-    next_project: ["Alt+ArrowDown"],
-    prev_project: ["Alt+ArrowUp"],
+    next_session: ["Alt+ArrowDown"],
+    prev_session: ["Alt+ArrowUp"],
     new_tab: [`${cmd}+Shift+N`],
     cast: [`${cmd}+Shift+T`],
     copy: [mac ? "Meta+C" : "Ctrl+Shift+C"],
@@ -129,10 +129,13 @@ export function normalize(combo: string): string | null {
 }
 
 /** Defaults with the user's overrides (per action, replacing that action's list). */
+/** Old action names still honoured in settings.toml. */
+const RENAMED: Partial<Record<Action, string>> = { next_session: "next_project", prev_session: "prev_project" };
+
 export function effective(overrides: Record<string, string[]>, mac: boolean): Bindings {
   const out = defaults(mac);
   for (const a of ACTIONS) {
-    const custom = overrides[a.id];
+    const custom = overrides[a.id] ?? overrides[RENAMED[a.id] ?? ""];
     if (custom) out[a.id] = custom.map(normalize).filter((c): c is string => c !== null);
   }
   return out;

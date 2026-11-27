@@ -209,8 +209,8 @@ theme = "graphite"
 next_tab = ["Alt+L", "Ctrl+Tab"]
 
 [gestures]
-swipe_tabs = true
-swipe_projects = true
+swipe_sessions = true       # two fingers sideways over the grid
+swipe_tabs = true           # three fingers sideways (Linux), or two over the tab bar
 swipe_distance = 140        # px of travel before a swipe fires
 
 [links]
@@ -230,9 +230,9 @@ All rebindable in settings except `Alt+1`…`9`.
 
 | Action | Shortcut |
 |---|---|
-| Next / previous tab | Two-finger horizontal swipe, `Alt+→` / `Alt+←`, `Ctrl+Tab` / `Ctrl+Shift+Tab`, `Ctrl+PgDn` / `Ctrl+PgUp` |
+| Next / previous tab | Three-finger sideways swipe (Linux) or two-finger over the tab bar, `Alt+→` / `Alt+←`, `Ctrl+Tab` / `Ctrl+Shift+Tab`, `Ctrl+PgDn` / `Ctrl+PgUp` |
 | Go to tab 1–9 | `Alt+1` … `Alt+9` |
-| Next / previous project | Two-finger swipe down / up over the tab bar or a session's title bar (anywhere with `Alt` held), `Alt+↓` / `Alt+↑` |
+| Next / previous session (sidebar order) | Two-finger sideways swipe over the grid, `Alt+↓` / `Alt+↑` |
 | Cast a new spell | `Ctrl+Shift+T` |
 | New empty tab | `Ctrl+Shift+N` |
 | Settings | `Ctrl+,` |

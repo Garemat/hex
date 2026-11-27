@@ -2,7 +2,7 @@
 // saves straight to settings.toml; editing the files by hand works too.
 
 import { invoke } from "@tauri-apps/api/core";
-import { config, isMac, onConfigChange, updateSettings } from "./config";
+import { config, isMac, isWindows, onConfigChange, updateSettings } from "./config";
 import { ACTIONS, type Action, comboOf, conflicts, defaults, pretty } from "./keys";
 import { h, tilde, toast } from "./ui";
 
@@ -237,12 +237,19 @@ function gestures(): HTMLElement[] {
       "fieldset",
       {},
       h("legend", {}, "Trackpad"),
-      toggle("Swipe sideways to switch tabs", g.swipe_tabs, (v) => save((s) => (s.gestures.swipe_tabs = v)), "Two fingers, over the grid or the tab bar"),
       toggle(
-        "Swipe up or down to switch projects",
-        g.swipe_projects,
-        (v) => save((s) => (s.gestures.swipe_projects = v)),
-        "Over the tab bar or a session's title bar, or anywhere while holding Alt. Up goes to the project above.",
+        "Two-finger swipe to switch sessions",
+        g.swipe_sessions,
+        (v) => save((s) => (s.gestures.swipe_sessions = v)),
+        "Swipe left or right over the grid to move through sessions in sidebar order, changing tab when needed",
+      ),
+      toggle(
+        "Three-finger swipe to switch tabs",
+        g.swipe_tabs,
+        (v) => save((s) => (s.gestures.swipe_tabs = v)),
+        isMac || isWindows
+          ? "Your system keeps three-finger swipes, so swipe with two fingers over the tab bar instead"
+          : "Swipe left or right anywhere. Two fingers over the tab bar also works, and is the fallback if your desktop uses three-finger swipes",
       ),
       h("label.setrow", {}, h("span", {}, h("span", {}, "Swipe distance "), distanceValue, h("span.sub.block", {}, "How far to swipe before it switches")), distance),
     ),
