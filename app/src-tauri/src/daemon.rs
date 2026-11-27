@@ -84,6 +84,10 @@ impl DaemonClient {
     }
 
     pub fn refresh(&self) -> Result<(), String> {
+        self.send(ClientMsg::Hello {
+            client: "hex-gui".into(),
+            version: PROTOCOL_VERSION,
+        })?;
         self.send(ClientMsg::ListSpells)?;
         self.send(ClientMsg::ListSessions)?;
         self.send(ClientMsg::GetWorkspace)

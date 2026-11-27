@@ -335,7 +335,7 @@ await listen<DaemonEvent>(DAEMON_EVENT, (e) => onDaemon(e.payload));
 // If we connected before the listener existed, ask for the state again.
 // Otherwise the `connected` event (and the lists after it) are still to come.
 if (await invoke<boolean>("is_connected")) {
-  reattachPending = true;
+  onDaemon({ type: "connected" });
   await invoke("refresh").catch(() => {});
 } else {
   onDaemon({ type: "disconnected" });

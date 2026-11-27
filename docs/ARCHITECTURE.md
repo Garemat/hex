@@ -116,7 +116,7 @@ by plan and over time.
 - [ ] CLAUDE.md / AGENTS.md panel (driven by `InstructionsLoaded`/`CwdChanged`)
 - [ ] Session manifests + restore after reboot (`claude --resume <id>`)
 - [ ] `alacritty_terminal`-backed scrollback
-- [ ] `hex install-hooks` to write the Claude settings for you
+- [x] `hex-hook install` writes the Claude settings for you
 - [ ] CI on macOS / Linux / Windows
 
 **Later**

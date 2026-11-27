@@ -84,6 +84,7 @@ function buildPane(app: App, node: PaneNode): HTMLElement {
   const el = h(`section.pane.st-${stateKey(s)}${focused ? ".focused" : ""}`, { "data-pid": node.id, "data-session": s.id });
   const body = h("div.pane-body");
   body.append(app.terminals.get(s.id).el);
+  app.terminals.revealed(s.id);
   el.append(paneHeader(app, node, s), body);
   // Capture: xterm handles the click itself, we only note the focus.
   el.addEventListener("pointerdown", () => app.focusPane(node.id), true);

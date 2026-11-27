@@ -64,7 +64,10 @@ export class Terminals {
     term.loadAddon(fit);
     term.open(el);
     try {
-      term.loadAddon(new WebglAddon());
+      const webgl = new WebglAddon();
+      // The GPU can drop the context (sleep, driver reset); fall back to the DOM renderer.
+      webgl.onContextLoss(() => webgl.dispose());
+      term.loadAddon(webgl);
     } catch (err) {
       console.warn("WebGL renderer unavailable, using DOM renderer", err);
     }
@@ -103,6 +106,22 @@ export class Terminals {
     view.term.dispose();
     view.el.remove();
     this.views.delete(id);
+  }
+
+  /**
+   * Call after a terminal's host is put back into the page (tab switch, layout
+   * change). xterm doesn't repaint content it rendered while detached, so the
+   * pane stays blank until something else triggers a draw.
+   */
+  revealed(id: string) {
+    const view = this.views.get(id);
+    if (!view) return;
+    requestAnimationFrame(() => {
+      if (!view.el.isConnected) return;
+      view.fit.fit();
+      view.term.clearTextureAtlas();
+      view.term.refresh(0, view.term.rows - 1);
+    });
   }
 
   focus(id: string) {

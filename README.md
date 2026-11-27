@@ -74,27 +74,20 @@ to turn this off. Daemon logs go to
 
 ## Tracking Claude Code sessions
 
-Install the hook bridge and register it for the events hex uses:
+Without hooks, Claude sessions stay at "Starting…" and never reach the
+"Needs you" queue. After a build, register the hook bridge once:
 
 ```sh
-cargo install --path crates/hex-hook
+target/debug/hex-hook install     # or: cargo run -p hex-hook -- install
 ```
 
-`~/.claude/settings.json`:
-
-```json
-{
-  "hooks": {
-    "SessionStart":      [{ "hooks": [{ "type": "command", "command": "hex-hook" }] }],
-    "UserPromptSubmit":  [{ "hooks": [{ "type": "command", "command": "hex-hook" }] }],
-    "PreToolUse":        [{ "hooks": [{ "type": "command", "command": "hex-hook" }] }],
-    "PostToolUse":       [{ "hooks": [{ "type": "command", "command": "hex-hook" }] }],
-    "PermissionRequest": [{ "hooks": [{ "type": "command", "command": "hex-hook" }] }],
-    "Notification":      [{ "hooks": [{ "type": "command", "command": "hex-hook" }] }],
-    "Stop":              [{ "hooks": [{ "type": "command", "command": "hex-hook" }] }]
-  }
-}
-```
+This copies `hex-hook` to `~/.local/bin` (`%LOCALAPPDATA%\hex\bin` on
+Windows) and adds it to `~/.claude/settings.json` for `SessionStart`,
+`UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PermissionRequest`,
+`Notification` and `Stop`. Your other hooks and settings are kept, the
+original file is backed up once as `settings.json.hex-backup`, and running it
+again is harmless. `hex-hook uninstall` removes only hex's entries. Sessions
+started after installing report their state.
 
 `hex-hook` does nothing outside a hex session, so it is safe to install
 globally. It never prints, never fails and gives up after 500ms.
