@@ -3,7 +3,9 @@
 #![cfg(unix)]
 
 use futures::{SinkExt, StreamExt};
-use hex_protocol::{AgentState, ClientMsg, DaemonMsg, SessionId, SpawnRequest, transport};
+use hex_protocol::{
+    AgentState, ClientMsg, DaemonMsg, Layout, SessionId, SpawnRequest, Tab, Workspace, transport,
+};
 use std::{process::Stdio, time::Duration};
 use tokio::time::timeout;
 
@@ -17,7 +19,7 @@ args = ["-c", "read line; echo got-$line; exec cat"]
 struct Daemon {
     child: std::process::Child,
     addr: String,
-    _dir: tempfile::TempDir,
+    dir: Option<tempfile::TempDir>,
 }
 
 impl Drop for Daemon {
@@ -27,8 +29,20 @@ impl Drop for Daemon {
     }
 }
 
+impl Daemon {
+    /// Stop hexd and start a fresh one on the same config and state.
+    async fn restart(mut self) -> Daemon {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        start_in(self.dir.take().unwrap()).await
+    }
+}
+
 async fn start() -> Daemon {
-    let dir = tempfile::tempdir().unwrap();
+    start_in(tempfile::tempdir().unwrap()).await
+}
+
+async fn start_in(dir: tempfile::TempDir) -> Daemon {
     std::fs::create_dir_all(dir.path().join("hex")).unwrap();
     std::fs::write(dir.path().join("hex/spells.toml"), SPELLS).unwrap();
     let addr = dir.path().join("hexd.sock").to_string_lossy().into_owned();
@@ -37,6 +51,7 @@ async fn start() -> Daemon {
     let child = std::process::Command::new(env!("CARGO_BIN_EXE_hexd"))
         .env("HEX_SOCKET", &addr)
         .env("XDG_CONFIG_HOME", dir.path())
+        .env("HEX_STATE_DIR", dir.path().join("state"))
         .env("HEX_LOGIN_ENV", "0")
         .stdout(Stdio::null())
         .stderr(if std::env::var_os("HEXD_TEST_LOG").is_some() {
@@ -51,7 +66,7 @@ async fn start() -> Daemon {
             return Daemon {
                 child,
                 addr,
-                _dir: dir,
+                dir: Some(dir),
             };
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -185,4 +200,68 @@ async fn spawn_io_hooks_and_reattach() {
         matches!(m, DaemonMsg::SessionRemoved { .. }).then_some(())
     })
     .await;
+}
+
+#[tokio::test]
+async fn workspace_is_shared_and_persisted() {
+    let d = start().await;
+    let (mut r1, mut w1) = transport::connect_to(&d.addr).await.unwrap();
+    let (mut r2, mut w2) = transport::connect_to(&d.addr).await.unwrap();
+
+    send(&mut w1, ClientMsg::GetWorkspace).await;
+    let empty = expect(&mut r1, |m| match m {
+        DaemonMsg::Workspace {
+            workspace,
+            origin: None,
+        } => Some(workspace),
+        _ => None,
+    })
+    .await;
+    assert_eq!(empty, Workspace::default());
+
+    // Make sure client 2 is subscribed before the change goes out.
+    send(&mut w2, ClientMsg::ListSpells).await;
+    expect(&mut r2, |m| {
+        matches!(m, DaemonMsg::Spells { .. }).then_some(())
+    })
+    .await;
+
+    let ws = Workspace {
+        tabs: vec![Tab {
+            id: "t1".into(),
+            name: "hex + side projects".into(),
+            layout: Some(Layout::Pane {
+                id: "p1".into(),
+                session: None,
+            }),
+            focused: Some("p1".into()),
+        }],
+        active: 0,
+    };
+    send(
+        &mut w1,
+        ClientMsg::SetWorkspace {
+            workspace: ws.clone(),
+            origin: "gui-1".into(),
+        },
+    )
+    .await;
+    let (seen, origin) = expect(&mut r2, |m| match m {
+        DaemonMsg::Workspace { workspace, origin } => Some((workspace, origin)),
+        _ => None,
+    })
+    .await;
+    assert_eq!(seen, ws);
+    assert_eq!(origin.as_deref(), Some("gui-1"));
+
+    drop((r1, w1, r2, w2));
+    let d = d.restart().await;
+    let (mut r, mut w) = transport::connect_to(&d.addr).await.unwrap();
+    send(&mut w, ClientMsg::GetWorkspace).await;
+    let back = expect(&mut r, |m| match m {
+        DaemonMsg::Workspace { workspace, .. } => Some(workspace),
+        _ => None,
+    })
+    .await;
+    assert_eq!(back, ws);
 }

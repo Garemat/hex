@@ -1,5 +1,5 @@
 use crate::{
-    hooks,
+    hooks, repo,
     scrollback::Scrollback,
     spells::{Adapter, Spell},
 };
@@ -71,6 +71,7 @@ impl Session {
         let killer = child.clone_killer();
 
         let now = now_ms();
+        let repo = cwd.as_deref().and_then(repo::detect);
         let state = match spell.def.adapter {
             Adapter::None => AgentState::Untracked,
             Adapter::ClaudeHooks => AgentState::Starting,
@@ -85,6 +86,7 @@ impl Session {
             last_activity_ms: None,
             agent_session_id: None,
             created_ms: now,
+            repo,
         };
 
         let (output, _) = broadcast::channel(1024);
@@ -179,16 +181,31 @@ impl Session {
         self.killer.lock().kill()
     }
 
-    /// Apply a hook payload; returns whether the visible info changed.
-    pub fn apply_hook(&self, payload: &str) -> bool {
+    /// Apply a hook payload.
+    pub fn apply_hook(&self, payload: &str) -> hooks::Outcome {
         let Ok(value) = serde_json::from_str(payload) else {
             tracing::debug!("ignoring non-JSON hook payload");
-            return false;
+            return hooks::Outcome::default();
         };
         let mut info = self.info.lock();
         if matches!(info.state, AgentState::Exited { .. }) {
-            return false;
+            return hooks::Outcome::default();
         }
         hooks::apply(&mut info, &value, now_ms())
+    }
+
+    /// Re-read the git branch/repo for the session's cwd (runs git, so call
+    /// it off the async runtime). Returns whether it changed.
+    pub fn refresh_repo(&self) -> bool {
+        let Some(cwd) = self.info.lock().cwd.clone() else {
+            return false;
+        };
+        let repo = repo::detect(&cwd);
+        let mut info = self.info.lock();
+        if info.repo == repo {
+            return false;
+        }
+        info.repo = repo;
+        true
     }
 }
