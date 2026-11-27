@@ -74,3 +74,43 @@ export function unifiedDiff(before: string, after: string, name = "file", contex
   }
   return lines.join("\n");
 }
+
+/**
+ * Where `after` has text that `before` doesn't, word by word, as [start, end)
+ * offsets into `after`: what the user added or changed since the agent last
+ * saw the file. (Removed text has no place in `after`, so isn't marked.)
+ */
+export function addedRanges(before: string, after: string): [number, number][] {
+  // Only the middle differs: skip the common start and end.
+  let start = 0;
+  const max = Math.min(before.length, after.length);
+  while (start < max && before[start] === after[start]) start++;
+  let end = 0;
+  while (end < max - start && before[before.length - 1 - end] === after[after.length - 1 - end]) end++;
+  // Widen to whole words, so a changed word is marked whole.
+  const word = /\w/;
+  while (start > 0 && word.test(after[start - 1]) && word.test(after[start] ?? "")) start--;
+  while (end > 0 && word.test(after[after.length - end]) && word.test(after[after.length - end - 1] ?? "")) end--;
+  const a = before.slice(start, before.length - end);
+  const b = after.slice(start, after.length - end);
+  if (!b) return [];
+  const tokens = (s: string) => s.match(/\w+|\s+|[^\w\s]/g) ?? [];
+  const ta = tokens(a);
+  const tb = tokens(b);
+  // Too big to compare word by word: mark the whole changed stretch.
+  if (ta.length * tb.length > 4_000_000) return [[start, start + b.length]];
+  const out: [number, number][] = [];
+  let at = start;
+  for (const op of ops(ta, tb)) {
+    if (op.kind === "-") continue;
+    const next = at + op.line.length;
+    // Whitespace on its own isn't worth marking, unless it joins two marks.
+    if (op.kind === "+" && op.line.trim()) {
+      const last = out[out.length - 1];
+      if (last && !after.slice(last[1], at).trim()) last[1] = next;
+      else out.push([at, next]);
+    }
+    at = next;
+  }
+  return out;
+}

@@ -5,7 +5,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import type { App } from "./app";
-import { describeEdit } from "./diff";
+import { addedRanges, describeEdit } from "./diff";
 import { renderMarkdown } from "./markdown";
 import type { PaneNode, PlanRevision, SessionInfo } from "./protocol";
 import { basename, fmtDuration, h, sessionLabel, tilde, toast } from "./ui";
@@ -289,7 +289,31 @@ export function buildDocPane(app: App, node: PaneNode, focused: boolean, opts: D
   } else if (editing) {
     const area = h("textarea.doc-edit", { spellcheck: "true", "aria-label": `Edit ${basename(doc.path)}` }) as HTMLTextAreaElement;
     area.value = st.draft ?? "";
+    // Behind the (see-through) editor, the same text with what you've added
+    // since the agent last saw it in green: easy to see what's answered.
+    const marks = h("div.doc-marks", { "aria-hidden": "true" });
+    let queued = false;
+    const paint = () => {
+      queued = false;
+      const text = area.value;
+      const parts: (string | HTMLElement)[] = [];
+      let at = 0;
+      for (const [from, to] of addedRanges(st.baseline, text)) {
+        parts.push(text.slice(at, from), h("mark.doc-add", {}, text.slice(from, to)));
+        at = to;
+      }
+      // A trailing newline needs something after it to take up its line.
+      parts.push(text.slice(at), "\u200b");
+      marks.replaceChildren(...parts);
+      marks.scrollTop = area.scrollTop;
+    };
+    paint();
+    area.addEventListener("scroll", () => (marks.scrollTop = area.scrollTop));
     area.addEventListener("input", () => {
+      if (!queued) {
+        queued = true;
+        requestAnimationFrame(paint);
+      }
       const was = dirty(st);
       st.draft = area.value;
       // Re-render only when the buttons change, so typing isn't interrupted.
@@ -301,7 +325,7 @@ export function buildDocPane(app: App, node: PaneNode, focused: boolean, opts: D
         void submit(app, st, session?.id);
       }
     });
-    body.append(area);
+    body.append(h("div.doc-edit-wrap", {}, marks, area));
   } else {
     const memory = {
       // Plans and reviews read top to bottom: every section starts open.

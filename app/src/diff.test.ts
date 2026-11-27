@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { describeEdit, unifiedDiff } from "./diff";
+import { addedRanges, describeEdit, unifiedDiff } from "./diff";
 
 describe("describeEdit", () => {
   const plan = Array.from({ length: 30 }, (_, i) => `- step ${i + 1}: do a thing in some detail`).join("\n") + "\n";
@@ -40,5 +40,18 @@ describe("unifiedDiff", () => {
   it("handles adding to an empty file and deleting everything", () => {
     expect(unifiedDiff("", "new\n", "a.md")).toContain("+new");
     expect(unifiedDiff("old\n", "", "a.md")).toContain("-old");
+  });
+});
+
+describe("addedRanges", () => {
+  const marked = (a: string, b: string) => addedRanges(a, b).map(([s, e]) => b.slice(s, e));
+  it("marks added and changed words, not what stayed", () => {
+    expect(marked("Use GitHub for hosting.", "Use GitLab for hosting.")).toEqual(["GitLab"]);
+    expect(marked("Q: which db?\n", "Q: which db?\nA: Postgres, it's what we run.\n")).toEqual(["A: Postgres, it's what we run."]);
+    expect(marked("one two three", "one two three")).toEqual([]);
+    expect(marked("keep this", "keep this and add more words")).toEqual(["and add more words"]);
+  });
+  it("marks nothing for a pure deletion", () => {
+    expect(marked("a b c", "a c")).toEqual([]);
   });
 });

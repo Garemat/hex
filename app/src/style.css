@@ -18,6 +18,8 @@
   --attention: #e8995c;
   --attention-ink: #2a1a0d;
   --idle: #7cc293;
+  /* Text you've added to a document since its agent last saw it. */
+  --added: #8fd6a2;
   --cache-fresh: #7cc293;
   --cache-late: #e2554d;
   --shadow: #0009;
@@ -681,10 +683,20 @@ dialog.consent p.consent-note { font-size: 12px; color: var(--faint); }
 .doc-body { display: flex; flex-direction: column; overflow: hidden; }
 .doc-view { flex: 1; overflow-y: auto; padding: 14px 18px 24px; font: 13.5px/1.6 var(--ui); }
 .doc-view .md { max-width: 78ch; }
-.doc-edit {
-  flex: 1; width: 100%; resize: none; border: none; outline: none; padding: 14px 18px;
-  background: var(--term); color: var(--fg); font: 12.5px/1.6 var(--mono); tab-size: 2;
+.doc-edit-wrap { position: relative; flex: 1; min-height: 0; background: var(--term); }
+/* The editor and its marks: the same box and text metrics, one on the other. */
+.doc-edit, .doc-marks {
+  position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; box-sizing: border-box;
+  border: none; outline: none; padding: 14px 18px; overflow-y: scroll;
+  font: 12.5px/1.6 var(--mono); tab-size: 2; letter-spacing: normal;
+  white-space: pre-wrap; overflow-wrap: break-word; word-break: normal;
 }
+.doc-marks { color: var(--fg); pointer-events: none; scrollbar-color: transparent transparent; }
+.doc-edit {
+  resize: none; background: transparent; color: transparent; caret-color: var(--fg);
+}
+.doc-edit::selection { background: var(--select); color: transparent; }
+.doc-add { color: var(--added); background: color-mix(in oklch, var(--added) 12%, transparent); border-radius: 2px; }
 .doc-edit:focus-visible { box-shadow: inset 0 0 0 1px var(--accent); }
 .doc-note {
   display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
