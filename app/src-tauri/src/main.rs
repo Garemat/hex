@@ -148,6 +148,36 @@ fn kill_session(client: State<'_, DaemonClient>, session: SessionId) -> CmdResul
     client.kill(session)
 }
 
+/// A markdown document for a doc pane, with a plan's revision.
+#[derive(serde::Serialize)]
+struct Doc {
+    text: String,
+    revision: Option<u32>,
+}
+
+#[tauri::command]
+async fn read_doc(client: State<'_, DaemonClient>, path: PathBuf) -> CmdResult<Doc> {
+    let (text, revision) = client.doc(path, None).await?;
+    Ok(Doc { text, revision })
+}
+
+/// Save a document; a PLAN.md becomes a new plan revision.
+#[tauri::command]
+async fn write_doc(client: State<'_, DaemonClient>, path: PathBuf, text: String) -> CmdResult<Doc> {
+    let (text, revision) = client.doc(path, Some(text)).await?;
+    Ok(Doc { text, revision })
+}
+
+/// Type a message into a session as the user (its agent must be waiting).
+#[tauri::command]
+async fn send_text(
+    client: State<'_, DaemonClient>,
+    session: SessionId,
+    text: String,
+) -> CmdResult<()> {
+    client.send_text(session, text).await
+}
+
 /// Allow or refuse an action a model asked for.
 #[tauri::command]
 fn approve(client: State<'_, DaemonClient>, id: u64, allow: bool) -> CmdResult<()> {
@@ -210,6 +240,9 @@ fn main() {
             search,
             app_build,
             approve,
+            read_doc,
+            write_doc,
+            send_text,
             restart_daemon,
             assistant::assistant_ask,
             assistant::assistant_stop,

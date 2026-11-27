@@ -1,5 +1,5 @@
 use crate::{
-    approvals, claude_code, instructions, repo,
+    approvals, claude_code, docs, instructions, repo,
     restore::{self, Saved},
     session::{self, Session, Start},
     spells::{Resume, Spells},
@@ -589,6 +589,45 @@ impl Daemon {
             }
             ClientMsg::ClaudeStop => self.claude.stop(),
             ClientMsg::Approve { id, allow } => self.approvals.answer(id, allow),
+            ClientMsg::ReadDoc { req, path } => blocking(tx, req, move || {
+                let (text, revision) = docs::read(&path)?;
+                Ok(DaemonMsg::Doc {
+                    req,
+                    path,
+                    text,
+                    revision,
+                })
+            }),
+            ClientMsg::WriteDoc { req, path, text } => {
+                let events = self.events.clone();
+                blocking(tx, req, move || {
+                    let revision = docs::write(&path, &text)?;
+                    let _ = events.send(DaemonMsg::DocUpdated {
+                        path: path.clone(),
+                        session: None,
+                        kind: "edit".into(),
+                    });
+                    Ok(DaemonMsg::Doc {
+                        req,
+                        path,
+                        text,
+                        revision,
+                    })
+                });
+            }
+            ClientMsg::SendText { req, session, text } => {
+                let daemon = self.clone();
+                let tx = tx.clone();
+                tokio::spawn(async move {
+                    let _ = tx.send(match daemon.send_text(session, &text).await {
+                        Ok(()) => DaemonMsg::Done { req },
+                        Err(message) => DaemonMsg::Error {
+                            req: Some(req),
+                            message,
+                        },
+                    });
+                });
+            }
             ClientMsg::RunTool {
                 req,
                 name,

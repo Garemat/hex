@@ -169,10 +169,16 @@ impl Daemon {
                 if plan.is_empty() {
                     return Err("the plan is empty".into());
                 }
+                let path = folder.join("PLAN.md");
                 let revision = tokio::task::spawn_blocking(move || plans::save(&folder, &plan))
                     .await
                     .map_err(|e| e.to_string())?
                     .map_err(|e| format!("couldn't save the plan: {e:#}"))?;
+                self.publish(DaemonMsg::DocUpdated {
+                    path,
+                    session: Some(from),
+                    kind: "plan".into(),
+                });
                 Ok(format!(
                     "Saved as PLAN.md (revision {revision}) in {}. Refer to PLAN.md rather than repeating it.",
                     info.cwd.as_deref().map(tilde).unwrap_or_default()
@@ -234,8 +240,36 @@ impl Daemon {
                         .await?;
                 }
                 let prompt = second::prompt(&policy, &plan, &brief, &files);
-                let outcome = second::run(&self.spells, &policy, &folder, &prompt).await?;
                 let file = policy.file_name();
+                let task = |state: &str, detail: String| DaemonMsg::Task {
+                    task: hex_protocol::TaskInfo {
+                        id: revision as u64 ^ (from.0.as_u128() as u64),
+                        title: format!(
+                            "{} is giving a second opinion on {}",
+                            policy.who(),
+                            label(&info)
+                        ),
+                        detail,
+                        state: state.into(),
+                        path: (state == "done").then(|| folder.join(&file)),
+                        session: Some(from),
+                    },
+                };
+                self.publish(task(
+                    "running",
+                    format!("{mode} of PLAN.md revision {revision}, read-only"),
+                ));
+                let outcome = match second::run(&self.spells, &policy, &folder, &prompt).await {
+                    Ok(o) => o,
+                    Err(e) => {
+                        self.publish(task("failed", e.clone()));
+                        return Err(e);
+                    }
+                };
+                let detail = match &outcome.usage {
+                    Some(u) => format!("Done: {u}. Saved to {file}."),
+                    None => format!("Done. Saved to {file}."),
+                };
                 let saved = {
                     let (folder, file, text) = (folder.clone(), file.clone(), outcome.text.clone());
                     tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
@@ -248,6 +282,12 @@ impl Daemon {
                 if let Err(e) = saved {
                     tracing::warn!("couldn't save the second opinion: {e:#}");
                 }
+                self.publish(task("done", detail));
+                self.publish(DaemonMsg::DocUpdated {
+                    path: folder.join(&file),
+                    session: Some(from),
+                    kind: "review".into(),
+                });
                 let used = outcome
                     .usage
                     .map(|u| format!(", using {u}"))
@@ -262,6 +302,14 @@ impl Daemon {
             }
             other => Err(format!("there is no tool called {other}")),
         }
+    }
+
+    /// Type `text` into a session for the user (a doc pane sending edits),
+    /// if its agent is waiting for a prompt.
+    pub(crate) async fn send_text(&self, id: SessionId, text: &str) -> Result<(), String> {
+        let session = self.session(&id).ok_or("that session has closed")?;
+        self.waiting_for_prompt(&session.info())?;
+        type_message(&session, text.trim_end()).await
     }
 
     /// Wait for the user to allow it, if settings say to ask.

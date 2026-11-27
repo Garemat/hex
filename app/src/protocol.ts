@@ -128,6 +128,25 @@ export interface PaneNode {
   type: "pane";
   id: string;
   session: string | null;
+  /** A document shown instead of a session. */
+  doc?: DocRef | null;
+}
+
+/** A document in a pane: a plan or review an agent wrote. */
+export interface DocRef {
+  path: string;
+  /** The session it belongs to (edits can be sent back to it). */
+  session?: string | null;
+}
+
+/** Background work (a second opinion), for a card. */
+export interface TaskInfo {
+  id: number;
+  title: string;
+  detail: string;
+  state: "running" | "done" | "failed";
+  path: string | null;
+  session: string | null;
 }
 
 export interface SplitNode {
@@ -163,6 +182,8 @@ export type DaemonEvent =
   | { type: "approval_request"; approval: Approval }
   | { type: "approval_resolved"; id: number; allowed: boolean }
   | { type: "show_session"; session: string }
+  | { type: "doc_updated"; path: string; session: string | null; kind: "plan" | "review" | "edit" }
+  | { type: "task"; task: TaskInfo }
   | { type: "connected" }
   | { type: "disconnected" };
 

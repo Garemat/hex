@@ -156,6 +156,10 @@ back to `last_activity_ms` and 5 minutes.
 - Assistant that acts, with confirmation: cast sessions, send prompts, and
   route requests ("plan a big new app" → a fresh session in a new folder on
   a planning model)
+- Documents agents produce, in the grid: plans and reviews today (render,
+  edit, send edits back as a diff); next, reviewing an agent's code
+  changes as a diff and replying to it. hex stays a workspace for
+  steering agents, not a code editor.
 - Fall back across subscriptions: when Claude reports its plan limit (5h /
   weekly), offer to continue the work on Codex (or another configured
   agent), using the same teams, `PLAN.md` handoff and agent-agnostic tools

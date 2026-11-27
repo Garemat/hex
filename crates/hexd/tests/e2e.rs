@@ -302,6 +302,7 @@ async fn workspace_is_shared_and_persisted() {
             layout: Some(Layout::Pane {
                 id: "p1".into(),
                 session: None,
+                doc: None,
             }),
             focused: Some("p1".into()),
         }],
@@ -1053,5 +1054,58 @@ async fn second_opinion_reviews_the_plan_once_per_revision() {
         1,
         "one run per revision"
     );
+    // The GUI heard about it: a progress card, then the review to open.
+    let mut states = Vec::new();
+    let reviewed = expect(&mut r, |m| match m {
+        DaemonMsg::Task { task } => {
+            states.push(task.state.clone());
+            None
+        }
+        DaemonMsg::DocUpdated { path, kind, .. } if kind == "review" => Some(path),
+        _ => None,
+    })
+    .await;
+    assert_eq!(reviewed, folder.join("REVIEW.md"));
+    assert_eq!(states, ["running", "done"]);
+
+    // Editing the plan in a pane makes a new revision.
+    send(
+        &mut w,
+        ClientMsg::WriteDoc {
+            req: 7,
+            path: folder.join("PLAN.md"),
+            text: "# Plan\n\nShip it, with rollback.\n".into(),
+        },
+    )
+    .await;
+    let revision = expect(&mut r, |m| match m {
+        DaemonMsg::Doc {
+            req: 7, revision, ..
+        } => Some(revision),
+        DaemonMsg::Error { message, .. } => panic!("{message}"),
+        _ => None,
+    })
+    .await;
+    assert_eq!(revision, Some(2));
+    // Sending it to a session that doesn't report its state is refused.
+    send(
+        &mut w,
+        ClientMsg::SendText {
+            req: 8,
+            session: id,
+            text: "diff".into(),
+        },
+    )
+    .await;
+    let refused = expect(&mut r, |m| match m {
+        DaemonMsg::Error {
+            req: Some(8),
+            message,
+        } => Some(message),
+        DaemonMsg::Done { req: 8 } => panic!("typed into a session that isn't waiting"),
+        _ => None,
+    })
+    .await;
+    assert!(refused.contains("doesn't report"), "{refused}");
     let _ = mcp.kill().await;
 }

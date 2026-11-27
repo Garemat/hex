@@ -22,12 +22,13 @@ import { Terminals } from "./terminals";
 import { config, type GestureId, loadConfig, onConfigChange, watchConfig } from "./config";
 import { GLOBAL_ACTIONS, actionFor } from "./keys";
 import { initInstructions, instructionsFocusChanged, toggleInstructions } from "./instructions";
-import { clearApprovals, resolveApproval, showApproval } from "./approvals";
+import { clearApprovals, resolveApproval, showApproval, showTask } from "./approvals";
+import { docChanged, initDocPanes, refreshDocPanes } from "./docpane";
 import { initAssistant, toggleAssistant } from "./assistant";
 import { openSearch } from "./search";
 import { openSettings } from "./settings";
 import { renderUsageFoot } from "./usagefoot";
-import { cacheOf, fmtDuration, h, hexmark, setHome, stateText, toast, updateCache } from "./ui";
+import { cacheOf, fmtDuration, h, hexmark, sessionLabel, setHome, stateText, toast, updateCache } from "./ui";
 
 /** Identifies this window's workspace writes so it can ignore their echo. */
 const CLIENT_ID = L.newId("gui");
@@ -375,6 +376,32 @@ function onDaemon(ev: DaemonEvent) {
     case "show_session":
       if (sessions.has(ev.session)) app.show(ev.session);
       break;
+    case "doc_updated":
+      // A new plan or review opens beside its session when that's on
+      // screen (else a card offers it); edits just refresh open panes.
+      if (ev.kind !== "edit") {
+        if (ev.session && L.tabShowing(app.ws, ev.session) >= 0) openDocument(ev.path, ev.session);
+        else if (!L.paneShowingDoc(app.ws, ev.path)) {
+          const s = ev.session ? sessions.get(ev.session) : undefined;
+          const name = ev.path.split(/[\\/]/).pop() ?? ev.path;
+          showTask(
+            {
+              id: [...ev.path].reduce((a, c) => (a * 31 + c.charCodeAt(0)) >>> 0, 7),
+              title: `${s ? sessionLabel(s) : "A session"} wrote ${name}`,
+              detail: ev.kind === "plan" ? "A new plan revision." : "A second opinion on the plan.",
+              state: "done",
+              path: ev.path,
+              session: ev.session,
+            },
+            openDocument,
+          );
+        }
+      }
+      docChanged(ev.path, ev.kind);
+      break;
+    case "task":
+      showTask(ev.task, openDocument);
+      break;
     case "connected":
       clearApprovals();
       // The session list follows; reattach once we know which sessions survived.
@@ -418,6 +445,20 @@ $<HTMLButtonElement>("#settingsBtn").addEventListener("click", () => openSetting
 $<HTMLButtonElement>("#instrBtn").addEventListener("click", () => toggleInstructions());
 $<HTMLButtonElement>("#searchBtn").addEventListener("click", () => openSearch(app));
 $<HTMLButtonElement>("#askBtn").addEventListener("click", () => toggleAssistant());
+initDocPanes((path) =>
+  refreshDocPanes(
+    stage,
+    app,
+    path,
+    (pid) => L.findPane(L.activeTab(app.ws).layout, pid),
+    (pid) => L.activeTab(app.ws).focused === pid,
+  ),
+);
+
+/** Show a document in a pane beside its session (once). */
+function openDocument(path: string, session: string | null) {
+  if (L.openDoc(app.ws, { path, session })) app.layoutChanged();
+}
 initInstructions($<HTMLElement>("#instructions"), () => {
   const id = focusedSession();
   return (id && sessions.get(id)) || null;

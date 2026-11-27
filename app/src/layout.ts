@@ -4,7 +4,7 @@
 // (layout.test.ts) and shared with nothing DOM-related. Layout functions
 // return new trees; workspace functions mutate the workspace in place.
 
-import type { Layout, PaneNode, SplitDir, SplitNode, Tab, Workspace } from "./protocol";
+import type { DocRef, Layout, PaneNode, SplitDir, SplitNode, Tab, Workspace } from "./protocol";
 
 export type Zone = "left" | "right" | "top" | "bottom" | "center";
 
@@ -86,14 +86,14 @@ export function removePane(node: Layout | null, id: string): Layout | null {
 }
 
 export function setSession(node: Layout | null, id: string, session: string | null): Layout | null {
-  return node && map(node, (p) => (p.id === id ? { ...p, session } : p));
+  return node && map(node, (p) => (p.id === id ? { ...p, session, doc: null } : p));
 }
 
 /** Put `incoming` at `zone` of pane `target`: the centre replaces its session, an edge splits it. */
 export function insertAt(node: Layout, target: string, zone: Zone, incoming: PaneNode): Layout {
   const out = map(node, (p) => {
     if (p.id !== target) return p;
-    if (zone === "center") return { ...p, session: incoming.session };
+    if (zone === "center") return { ...p, session: incoming.session, doc: incoming.doc ?? null };
     const dir: SplitDir = zone === "left" || zone === "right" ? "row" : "col";
     return zone === "left" || zone === "top" ? split(dir, incoming, p) : split(dir, p, incoming);
   });
@@ -204,6 +204,35 @@ export function show(ws: Workspace, session: string): boolean {
   const tab = activeTab(ws);
   place(ws, session, tab.focused, "center");
   return false;
+}
+
+/** The pane showing document `path`, and its tab. */
+export function paneShowingDoc(ws: Workspace, path: string): { tab: number; pane: PaneNode } | null {
+  for (const [i, t] of ws.tabs.entries()) {
+    const p = panes(t.layout).find((q) => q.doc?.path === path);
+    if (p) return { tab: i, pane: p };
+  }
+  return null;
+}
+
+/**
+ * Open `doc` in a pane: beside its session's pane (in that session's tab),
+ * else beside the focused pane of the active tab. Focus stays where it is.
+ * Returns false when it was already open.
+ */
+export function openDoc(ws: Workspace, doc: DocRef): boolean {
+  if (paneShowingDoc(ws, doc.path)) return false;
+  const incoming: PaneNode = { type: "pane", id: newId("p"), session: null, doc };
+  const home = doc.session ? tabShowing(ws, doc.session) : -1;
+  const tab = home >= 0 ? ws.tabs[home] : activeTab(ws);
+  const beside = (doc.session && paneShowing(tab.layout, doc.session)) || findPane(tab.layout, tab.focused ?? "") || panes(tab.layout)[0];
+  if (!tab.layout || !beside) {
+    tab.layout = incoming;
+    tab.focused = incoming.id;
+  } else {
+    tab.layout = insertAt(tab.layout, beside.id, "right", incoming);
+  }
+  return true;
 }
 
 /** Remove every pane showing `session` (it was killed and removed). */

@@ -136,3 +136,22 @@ describe("workspace", () => {
     expect(sanitize(undefined).tabs).toHaveLength(1);
   });
 });
+
+describe("openDoc", () => {
+  it("opens a document beside its session, without moving focus, once", async () => {
+    const { openDoc, paneShowingDoc, sanitize, pane } = await import("./layout");
+    const s = pane("s1");
+    const other = pane("s2");
+    const ws = sanitize({ tabs: [{ id: "t1", name: "a", layout: other, focused: other.id }, { id: "t2", name: "b", layout: s, focused: s.id }], active: 0 });
+    expect(openDoc(ws, { path: "/w/PLAN.md", session: "s1" })).toBe(true);
+    const found = paneShowingDoc(ws, "/w/PLAN.md")!;
+    expect(found.tab).toBe(1);
+    expect(ws.tabs[1].layout).toMatchObject({ type: "split", dir: "row", children: [{ session: "s1" }, { doc: { path: "/w/PLAN.md" } }] });
+    expect(ws.tabs[1].focused).toBe(s.id);
+    expect(ws.active).toBe(0);
+    expect(openDoc(ws, { path: "/w/PLAN.md", session: "s1" })).toBe(false);
+    // No session shown anywhere: beside the focused pane of the active tab.
+    openDoc(ws, { path: "/w/REVIEW.md", session: "gone" });
+    expect(paneShowingDoc(ws, "/w/REVIEW.md")!.tab).toBe(0);
+  });
+});

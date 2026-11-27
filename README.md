@@ -374,6 +374,19 @@ role = "quick"
 tools = "research"      # read | research | all
 ```
 
+#### Plans and reviews in the grid
+
+When a team saves a plan, or a second opinion comes back, the document
+opens in a pane beside its session (or, if that session isn't on screen,
+a card offers to open it). A second opinion shows a card while it runs,
+and what it used when it's done.
+
+Read the document rendered, or **Edit** it in place (`Ctrl+S` saves; a
+saved `PLAN.md` becomes a new plan revision). **Send changes to …** saves
+and sends your edits to the agent as a diff, so it sees exactly what you
+changed rather than a description of it. hex only sends when the agent is
+waiting for a prompt.
+
 #### Second opinion
 
 A model from another provider catches gotchas one model misses. Once a

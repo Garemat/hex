@@ -8,6 +8,7 @@ mod activity;
 mod approvals;
 mod claude_code;
 mod daemon;
+mod docs;
 mod hooks;
 mod instructions;
 mod login_env;

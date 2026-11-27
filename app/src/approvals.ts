@@ -4,7 +4,7 @@
 // Cards stack in the corner of the window and work with the panel closed.
 
 import { invoke } from "@tauri-apps/api/core";
-import type { Approval } from "./protocol";
+import type { Approval, TaskInfo } from "./protocol";
 import { fmtDuration, h, toast } from "./ui";
 
 let stack: HTMLElement | null = null;
@@ -63,4 +63,49 @@ export function resolveApproval(id: number) {
 /** Forget every card (hexd re-sends the pending ones when we reconnect). */
 export function clearApprovals() {
   for (const id of [...cards.keys()]) resolveApproval(id);
+}
+
+/* ---------- background work ---------- */
+
+const tasks = new Map<number, HTMLElement>();
+
+/**
+ * A card for background work (a second opinion): "running" while it goes,
+ * then what it used and a button to open the result. Done cards fade after
+ * a while; failed ones stay until closed.
+ */
+export function showTask(t: TaskInfo, open: (path: string, session: string | null) => void) {
+  tasks.get(t.id)?.remove();
+  const close = h("button.icon-btn", { type: "button", "aria-label": "Dismiss" }, "×");
+  const card = h(
+    `article.approval.task.${t.state}`,
+    { role: "status" },
+    h("div.appr-head", {}, h("span.appr-who", {}, t.state === "running" ? "Working…" : t.state === "done" ? "Done" : "Failed"), close),
+    h("div.appr-title", {}, t.title),
+    h("div.task-detail", {}, t.detail),
+  );
+  close.addEventListener("click", () => {
+    card.remove();
+    tasks.delete(t.id);
+  });
+  if (t.path) {
+    const path = t.path;
+    const b = h("button.btn.primary", { type: "button" }, `Open ${path.split(/[\\/]/).pop()}`);
+    b.addEventListener("click", () => {
+      open(path, t.session);
+      card.remove();
+      tasks.delete(t.id);
+    });
+    card.append(h("div.appr-acts", {}, b));
+  }
+  tasks.set(t.id, card);
+  host().append(card);
+  if (t.state === "done") {
+    window.setTimeout(() => {
+      if (tasks.get(t.id) === card) {
+        card.remove();
+        tasks.delete(t.id);
+      }
+    }, 30_000);
+  }
 }

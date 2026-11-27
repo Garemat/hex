@@ -294,6 +294,9 @@ pub enum Layout {
         id: String,
         #[serde(default)]
         session: Option<SessionId>,
+        /// A document shown in the pane instead of a session.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        doc: Option<DocRef>,
     },
     Split {
         dir: SplitDir,
@@ -346,6 +349,29 @@ pub struct SpawnRequest {
     /// Start as this team (see hexd's `teams.rs`).
     #[serde(default)]
     pub team: Option<String>,
+}
+
+/// A document in a pane: a plan or review an agent wrote, which the user
+/// can read and edit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DocRef {
+    pub path: PathBuf,
+    /// The session it belongs to (edits can be sent back to it).
+    #[serde(default)]
+    pub session: Option<SessionId>,
+}
+
+/// Work hex is doing in the background (a second opinion), for a card.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskInfo {
+    pub id: u64,
+    pub title: String,
+    pub detail: String,
+    /// "running", "done" or "failed".
+    pub state: String,
+    /// What it produced, to open.
+    pub path: Option<PathBuf>,
+    pub session: Option<SessionId>,
 }
 
 /// An action waiting for the user to allow it: something a model asked
@@ -464,6 +490,25 @@ pub enum ClientMsg {
         /// its own folder, e.g. `save_plan`).
         #[serde(default)]
         session: Option<SessionId>,
+    },
+    /// Read a markdown document (for a doc pane). Replies `Doc`.
+    ReadDoc {
+        req: u64,
+        path: PathBuf,
+    },
+    /// Save a markdown document; a `PLAN.md` becomes a new plan revision.
+    /// Replies `Doc`.
+    WriteDoc {
+        req: u64,
+        path: PathBuf,
+        text: String,
+    },
+    /// Type `text` into a session as the user (one paste, then Enter), if
+    /// its agent is waiting for a prompt. Replies `Done`.
+    SendText {
+        req: u64,
+        session: SessionId,
+        text: String,
     },
     /// Allow or refuse a pending [`Approval`].
     Approve {
@@ -591,6 +636,27 @@ pub enum DaemonMsg {
         id: u64,
         allowed: bool,
     },
+    Doc {
+        req: u64,
+        path: PathBuf,
+        text: String,
+        /// For a plan: its revision.
+        revision: Option<u32>,
+    },
+    Done {
+        req: u64,
+    },
+    /// A document changed: a plan saved, a review written, an edit.
+    /// `kind` is "plan", "review" or "edit".
+    DocUpdated {
+        path: PathBuf,
+        session: Option<SessionId>,
+        kind: String,
+    },
+    /// Background work started or finished.
+    Task {
+        task: TaskInfo,
+    },
     /// Bring a session into view (the assistant's `show_session`).
     ShowSession {
         session: SessionId,
@@ -631,6 +697,8 @@ impl DaemonMsg {
             | DaemonMsg::SessionText { req, .. }
             | DaemonMsg::ToolOutput { req, .. }
             | DaemonMsg::ClaudeDone { req, .. }
+            | DaemonMsg::Doc { req, .. }
+            | DaemonMsg::Done { req, .. }
             | DaemonMsg::Created { req, .. }
             | DaemonMsg::WorktreeReady { req, .. } => Some(*req),
             DaemonMsg::Error { req, .. } => *req,
@@ -682,10 +750,15 @@ mod tests {
                         Layout::Pane {
                             id: "p1".into(),
                             session: Some(SessionId::new()),
+                            doc: None,
                         },
                         Layout::Pane {
                             id: "p2".into(),
                             session: None,
+                            doc: Some(DocRef {
+                                path: "/w/PLAN.md".into(),
+                                session: None,
+                            }),
                         },
                     ],
                     sizes: vec![0.6, 0.4],

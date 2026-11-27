@@ -233,6 +233,39 @@ impl DaemonClient {
         }
     }
 
+    /// Read or save a markdown document for a doc pane: (text, plan revision).
+    pub async fn doc(
+        &self,
+        path: PathBuf,
+        text: Option<String>,
+    ) -> Result<(String, Option<u32>), String> {
+        let msg = self
+            .request(Duration::from_secs(10), |req| match text {
+                Some(text) => ClientMsg::WriteDoc { req, path, text },
+                None => ClientMsg::ReadDoc { req, path },
+            })
+            .await?;
+        match msg {
+            DaemonMsg::Doc { text, revision, .. } => Ok((text, revision)),
+            other => Err(unexpected(&other)),
+        }
+    }
+
+    /// Type `text` into a session for the user.
+    pub async fn send_text(&self, session: SessionId, text: String) -> Result<(), String> {
+        match self
+            .request(Duration::from_secs(10), |req| ClientMsg::SendText {
+                req,
+                session,
+                text,
+            })
+            .await?
+        {
+            DaemonMsg::Done { .. } => Ok(()),
+            other => Err(unexpected(&other)),
+        }
+    }
+
     /// Allow or refuse a pending approval.
     pub fn approve(&self, id: u64, allow: bool) -> Result<(), String> {
         self.send(ClientMsg::Approve { id, allow })

@@ -332,7 +332,11 @@ mod live {
     async fn live_codex_review() {
         let dir = tempfile::tempdir().unwrap();
         crate::repo::init(dir.path()).unwrap();
-        std::fs::write(dir.path().join("README.md"), "A CLI that syncs two folders.\n").unwrap();
+        std::fs::write(
+            dir.path().join("README.md"),
+            "A CLI that syncs two folders.\n",
+        )
+        .unwrap();
         let policy = Policy {
             when: When::Always,
             independent: false,
@@ -340,7 +344,12 @@ mod live {
             model: None,
         };
         let plan = "# Plan\n\nSync with `cp -r a/* b/` every minute from cron.";
-        let prompt = prompt(&policy, plan, "Keep two folders in sync on one machine. Keep it under 150 words.", &["README.md".into()]);
+        let prompt = prompt(
+            &policy,
+            plan,
+            "Keep two folders in sync on one machine. Keep it under 150 words.",
+            &["README.md".into()],
+        );
         let spells = crate::spells::load().unwrap();
         let out = run(&spells, &policy, dir.path(), &prompt).await.unwrap();
         println!("usage: {:?}\n{}", out.usage, out.text);
