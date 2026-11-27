@@ -13,9 +13,10 @@ pub mod transport;
 /// Bumped on breaking protocol changes.
 pub const PROTOCOL_VERSION: u32 = 1;
 
-/// Which build this is: version and git commit. hexd reports it in
+/// Which build this is (see build.rs): version and git commit for releases,
+/// version and a protocol fingerprint for dev builds. hexd reports it in
 /// `Welcome`; a client from a different build should offer to restart hexd.
-pub const BUILD: &str = concat!(env!("CARGO_PKG_VERSION"), "+", env!("HEX_GIT_COMMIT"));
+pub const BUILD: &str = env!("HEX_BUILD");
 
 /// Env var set in every session pointing at that session's id.
 pub const ENV_SESSION_ID: &str = "HEX_SESSION_ID";
