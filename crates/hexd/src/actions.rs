@@ -7,7 +7,7 @@
 
 use crate::daemon::Daemon;
 use crate::{approvals, repo, session::Session, spells::Options};
-use crate::{plans, second};
+use crate::{plans, second, works};
 use hex_protocol::{
     AgentState, DaemonMsg, SessionId, SessionInfo, SpawnRequest,
     assistant::{label, resolve, short},
@@ -196,6 +196,28 @@ impl Daemon {
                     .await
                     .map_err(|e| e.to_string())?
                     .map_err(|e| format!("couldn't save the plan: {e:#}"))?;
+                if let Some(work) = self.works.of_session(from) {
+                    let title = std::fs::read_to_string(&path)
+                        .ok()
+                        .and_then(|t| {
+                            t.lines()
+                                .map(|l| l.trim_start_matches('#').trim().to_owned())
+                                .find(|l| !l.is_empty())
+                        })
+                        .unwrap_or_default();
+                    self.update_work(
+                        &work.id,
+                        Some((
+                            "plan_saved",
+                            Some(&info),
+                            serde_json::json!({"revision": revision}),
+                        )),
+                        |w| {
+                            w.plan = Some(revision);
+                            w.title = title;
+                        },
+                    );
+                }
                 self.publish(DaemonMsg::DocUpdated {
                     path,
                     session: Some(from),
@@ -289,13 +311,42 @@ impl Daemon {
                     "running",
                     format!("{mode} of PLAN.md revision {revision}, read-only"),
                 ));
-                let outcome = match second::run(&self.spells, &policy, &folder, &prompt).await {
+                let work = self.works.of_session(from);
+                let outcome = match self
+                    .review_in_session(&policy, &folder, &prompt, work.as_ref(), revision)
+                    .await
+                {
                     Ok(o) => o,
                     Err(e) => {
                         self.publish(task("failed", e.clone()));
+                        if let Some(w) = &work {
+                            self.update_work(
+                                &w.id,
+                                Some(("review_failed", None, serde_json::json!({"error": e}))),
+                                |w| {
+                                    w.reviewer = None;
+                                    w.stage = hex_protocol::Stage::Reconciling;
+                                },
+                            );
+                        }
                         return Err(e);
                     }
                 };
+                if let Some(w) = &work {
+                    self.update_work(
+                        &w.id,
+                        Some((
+                            "review_finished",
+                            None,
+                            serde_json::json!({"revision": revision, "runner": policy.who(), "usage": outcome.usage}),
+                        )),
+                        |w| {
+                            w.reviewer = None;
+                            w.reviewed = true;
+                            w.stage = hex_protocol::Stage::Reconciling;
+                        },
+                    );
+                }
                 let detail = match &outcome.usage {
                     Some(u) => format!("Done: {u}. Saved to {file}."),
                     None => format!("Done. Saved to {file}."),
@@ -392,6 +443,111 @@ impl Daemon {
         }
     }
 
+    /// Run the second pass in a session of its own, beside the planner, so it
+    /// can be watched; falls back to running it in the background where a
+    /// terminal can't show it.
+    async fn review_in_session(
+        &self,
+        policy: &second::Policy,
+        folder: &Path,
+        prompt: &str,
+        work: Option<&hex_protocol::WorkInfo>,
+        revision: u32,
+    ) -> Result<second::Outcome, String> {
+        let out = second::answer_file();
+        let Some(spell) = second::reviewer_spell(&self.spells, policy, prompt, &out) else {
+            return second::run(&self.spells, policy, folder, prompt).await;
+        };
+        let request = SpawnRequest {
+            spell: spell.name.clone(),
+            cwd: Some(folder.to_path_buf()),
+            cols: COLS,
+            rows: ROWS,
+            ..SpawnRequest::default()
+        };
+        let reviewer = self.spawn_spell(&spell, request, Vec::new())?;
+        if let Some(w) = work {
+            if let Some(s) = self.session(&reviewer.id) {
+                s.set_work(Some(hex_protocol::WorkTag {
+                    id: w.id.clone(),
+                    role: "reviewer".into(),
+                }));
+            }
+            let info = self.session(&reviewer.id).map(|s| s.info());
+            self.update_work(
+                &w.id,
+                Some((
+                    "review_started",
+                    info.as_ref(),
+                    serde_json::json!({"revision": revision, "runner": policy.who()}),
+                )),
+                |w| {
+                    w.reviewer = Some(reviewer.id);
+                    w.stage = hex_protocol::Stage::Reviewing;
+                },
+            );
+        }
+        // Wait for it to finish (or give up after the time limit).
+        let deadline = std::time::Instant::now() + Duration::from_secs(15 * 60);
+        let lines = loop {
+            let Some(s) = self.session(&reviewer.id) else {
+                break Vec::new();
+            };
+            if s.is_exited() {
+                break s.text();
+            }
+            if std::time::Instant::now() > deadline {
+                let _ = s.kill();
+                return Err(format!("{} didn't finish within 15 minutes", policy.who()));
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        };
+        let text = std::fs::read_to_string(&out).unwrap_or_default();
+        let _ = std::fs::remove_file(&out);
+        if text.trim().is_empty() {
+            let tail = lines
+                .iter()
+                .rev()
+                .find(|l| !l.trim().is_empty())
+                .cloned()
+                .unwrap_or_default();
+            return Err(format!("{} gave no answer: {}", policy.who(), tail.trim()));
+        }
+        Ok(second::Outcome {
+            text,
+            usage: if policy.runner == "codex" {
+                second::codex_tokens(&lines)
+            } else {
+                None
+            },
+        })
+    }
+
+    /// Build a piece of work that's ready: its planner ends and a builder
+    /// starts from the latest plan, in the same slot.
+    pub(crate) async fn build_work(&self, id: &str) -> Result<SessionInfo, String> {
+        use hex_protocol::Stage;
+        let work = self.works.get(id).ok_or("that piece of work isn't known")?;
+        match work.stage {
+            Stage::Ready => {}
+            Stage::Planning | Stage::Reconciling => {
+                return Err(
+                    "The planner is still working on the plan; build once it's done.".into(),
+                );
+            }
+            Stage::Reviewing => {
+                return Err("The second opinion is still running; build once it's in.".into());
+            }
+            Stage::Building | Stage::Done => return Err("This is already being built.".into()),
+        }
+        let spell = work
+            .planner
+            .and_then(|p| self.session(&p))
+            .map(|s| s.info().spell);
+        self.build_from_plan(work.folder.clone(), None, spell, None)
+            .await
+    }
+
     /// The plan revision to build from (the latest when `None`): (n, text).
     fn plan_for_build(folder: &Path, revision: Option<u32>) -> Result<(u32, String), String> {
         let latest =
@@ -440,15 +596,58 @@ impl Daemon {
             let program = self.spells.get(&spell).and_then(|s| s.program());
             crate::teams::supports(program).then(|| "build".to_owned())
         });
-        self.spawn_session(SpawnRequest {
+        let builder = self.spawn_session(SpawnRequest {
             spell,
-            cwd: Some(folder),
+            cwd: Some(folder.clone()),
             cols: COLS,
             rows: ROWS,
             prompt: Some(build_brief(built_from, &note)),
             team,
             ..SpawnRequest::default()
-        })
+        })?;
+        // The piece of work this plan belongs to moves on: the planner's job
+        // is done (end it; its conversation id is in the ledger), and the
+        // builder takes its place.
+        let real = dunce::canonicalize(&folder).unwrap_or(folder);
+        let work = self.works.all().into_iter().rev().find(|w| {
+            !matches!(
+                w.stage,
+                hex_protocol::Stage::Building | hex_protocol::Stage::Done
+            ) && dunce::canonicalize(&w.folder).unwrap_or_else(|_| w.folder.clone()) == real
+        });
+        let Some(work) = work else { return Ok(builder) };
+        if let Some(planner) = work.planner.and_then(|p| self.session(&p)) {
+            works::record(
+                &work,
+                "planner_ended",
+                Some(&planner.info()),
+                serde_json::json!({}),
+            );
+            if let Err(e) = planner.kill() {
+                tracing::warn!("couldn't end the planner: {e}");
+            }
+        }
+        let session = self
+            .session(&builder.id)
+            .ok_or("the builder exited at once")?;
+        session.set_work(Some(hex_protocol::WorkTag {
+            id: work.id.clone(),
+            role: "builder".into(),
+        }));
+        let info = session.info();
+        self.update_work(
+            &work.id,
+            Some((
+                "build_started",
+                Some(&info),
+                serde_json::json!({"revision": built_from}),
+            )),
+            |w| {
+                w.builder = Some(builder.id);
+                w.stage = hex_protocol::Stage::Building;
+            },
+        );
+        Ok(info)
     }
 
     /// Type `text` into a session for the user (a doc pane sending edits),

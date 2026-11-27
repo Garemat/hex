@@ -126,6 +126,7 @@ impl Session {
             created_ms: now,
             repo,
             usage: None,
+            work: None,
         };
 
         let (output, _) = broadcast::channel(1024);
@@ -287,6 +288,18 @@ impl Session {
 
     pub fn is_exited(&self) -> bool {
         matches!(self.info.lock().state, AgentState::Exited { .. })
+    }
+
+    /// Tag the session with its piece of work and role, and announce it.
+    pub fn set_work(&self, tag: Option<hex_protocol::WorkTag>) {
+        let info = {
+            let mut info = self.info.lock();
+            info.work = tag;
+            info.clone()
+        };
+        let _ = self
+            .events
+            .send(DaemonMsg::SessionUpdated { session: info });
     }
 
     fn set_state(&self, state: AgentState) {

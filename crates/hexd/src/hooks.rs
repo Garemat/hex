@@ -91,6 +91,7 @@ mod tests {
             created_ms: 0,
             repo: None,
             usage: None,
+            work: None,
         }
     }
 

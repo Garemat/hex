@@ -26,6 +26,7 @@ mod transcript;
 mod trust;
 mod usage;
 mod vt;
+mod works;
 mod workspace;
 
 use anyhow::Context;

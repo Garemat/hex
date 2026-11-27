@@ -109,6 +109,91 @@ pub fn prompt(policy: &Policy, plan: &str, brief: &str, files: &[String]) -> Str
     }
 }
 
+/// A spell that runs the second pass in a terminal, so it can be watched,
+/// writing its answer to `out`. `None` where that isn't possible (Windows,
+/// for the Claude runner), to run it in the background instead.
+pub fn reviewer_spell(
+    spells: &Spells,
+    policy: &Policy,
+    prompt: &str,
+    out: &Path,
+) -> Option<crate::spells::Spell> {
+    let program = spells
+        .get(&policy.runner)
+        .and_then(|s| s.def.cmd.clone())
+        .unwrap_or_else(|| policy.runner.clone());
+    let out = out.to_string_lossy().into_owned();
+    let (cmd, args) = match policy.runner.as_str() {
+        "codex" => {
+            let mut args: Vec<String> = [
+                "exec",
+                "-s",
+                "read-only",
+                "--ephemeral",
+                "--skip-git-repo-check",
+                "-o",
+            ]
+            .map(str::to_owned)
+            .into();
+            args.push(out);
+            if let Some(m) = &policy.model {
+                args.extend(["-m".to_owned(), m.clone()]);
+            }
+            args.push(prompt.to_owned());
+            (program, args)
+        }
+        // `claude -p` prints only its answer: tee shows it and keeps it.
+        "claude" if cfg!(unix) => {
+            let model = policy
+                .model
+                .as_ref()
+                .map(|m| format!(" --model '{}'", m.replace('\'', "")))
+                .unwrap_or_default();
+            let script = format!(
+                "\"$0\" -p --no-session-persistence --tools Read,Grep,Glob{model} -- \"$1\" | tee \"$2\""
+            );
+            (
+                "sh".to_owned(),
+                vec!["-c".to_owned(), script, program, prompt.to_owned(), out],
+            )
+        }
+        _ => return None,
+    };
+    Some(crate::spells::Spell {
+        name: "reviewer".into(),
+        def: crate::spells::SpellDef {
+            cmd: Some(cmd),
+            args,
+            env: Default::default(),
+            description: Some(format!("Second opinion from {}", policy.who())),
+            adapter: Some(crate::spells::Adapter::Activity),
+            idle_after_ms: None,
+            attention: Some(Vec::new()),
+            resume: Some(crate::spells::Resume::None),
+            model_args: None,
+            effort_args: None,
+            prompt_args: None,
+        },
+    })
+}
+
+/// "tokens used\n12,345" at the end of `codex exec`'s output.
+pub fn codex_tokens(lines: &[String]) -> Option<String> {
+    let at = lines.iter().rposition(|l| l.trim() == "tokens used")?;
+    let n = lines.get(at + 1)?.trim().replace(',', "");
+    let n: u64 = n.parse().ok()?;
+    Some(if n >= 1000 {
+        format!("{}k tokens", n / 1000)
+    } else {
+        format!("{n} tokens")
+    })
+}
+
+/// A fresh file for the reviewer's answer.
+pub fn answer_file() -> std::path::PathBuf {
+    tempfile_path(Path::new(""))
+}
+
 /// The result of a run: the text, and a line about what it used.
 #[derive(Debug, PartialEq)]
 pub struct Outcome {
@@ -302,6 +387,15 @@ mod tests {
         let own = prompt(&p, "# Plan\nUse GitHub.", "Pick an SCM provider.", &[]);
         assert!(!own.contains("Use GitHub.") && own.contains("independently"));
         assert_eq!(p.file_name(), "PLAN-codex.md");
+    }
+
+    #[test]
+    fn codex_exec_token_line() {
+        let lines: Vec<String> = ["working", "tokens used", "9,689", ""]
+            .map(str::to_owned)
+            .into();
+        assert_eq!(codex_tokens(&lines).as_deref(), Some("9k tokens"));
+        assert_eq!(codex_tokens(&["nothing".to_owned()]), None);
     }
 
     #[test]

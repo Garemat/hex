@@ -86,7 +86,7 @@ async fn start_with(dir: tempfile::TempDir, real_claude: bool) -> Daemon {
     let codex = bin.join("codex");
     std::fs::write(
         &codex,
-        "#!/bin/sh\necho \"$@\" >> \"$(dirname \"$0\")/codex-calls\"\nout=''\nwhile [ $# -gt 0 ]; do [ \"$1\" = -o ] && out=\"$2\"; shift; done\nprintf 'Finding: no rollback plan.\\n' > \"$out\"\necho '{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":5000,\"cached_input_tokens\":1000,\"output_tokens\":300}}'\n",
+        "#!/bin/sh\necho \"$@\" >> \"$(dirname \"$0\")/codex-calls\"\nout=''\nwhile [ $# -gt 0 ]; do [ \"$1\" = -o ] && out=\"$2\"; shift; done\nprintf 'Finding: no rollback plan.\\n' > \"$out\"\nprintf 'reviewing...\\ntokens used\\n6,300\\n'\n",
     )
     .unwrap();
     {
@@ -1019,7 +1019,7 @@ async fn second_opinion_reviews_the_plan_once_per_revision() {
         "{text}"
     );
     assert!(
-        text.contains("5k input (1k cached), 300 output") && text.contains("no rollback plan"),
+        text.contains("using 6k tokens") && text.contains("no rollback plan"),
         "{text}"
     );
     assert_eq!(
@@ -1301,4 +1301,171 @@ async fn builds_from_a_chosen_plan_revision() {
         "the build team's builder: {args}"
     );
     assert!(folder.join(".claude/agents/hex-planner.md").exists());
+}
+
+async fn stage_of(r: &mut transport::Reader, want: hex_protocol::Stage) -> hex_protocol::WorkInfo {
+    expect(r, |m| match m {
+        DaemonMsg::WorkUpdated { work } if work.stage == want => Some(work),
+        _ => None,
+    })
+    .await
+}
+
+/// A piece of work, end to end: a plan team starts it, the plan is saved,
+/// the planner goes idle (ready), and building ends the planner and starts
+/// a builder in its place, all recorded in the project's ledger.
+#[tokio::test]
+async fn work_goes_from_planning_to_building() {
+    use hex_protocol::Stage;
+    let d = start().await;
+    let (mut r, mut w) = transport::connect_to(&d.addr).await.unwrap();
+    let root = d.dir.as_ref().unwrap().path().to_path_buf();
+    let folder = root.join("work");
+    std::fs::create_dir_all(&folder).unwrap();
+    send(
+        &mut w,
+        ClientMsg::Spawn {
+            req: 1,
+            spawn: SpawnRequest {
+                spell: "fakeclaude".into(),
+                cwd: Some(folder.clone()),
+                cols: 120,
+                rows: 30,
+                team: Some("plan".into()),
+                ..SpawnRequest::default()
+            },
+        },
+    )
+    .await;
+    let work = stage_of(&mut r, Stage::Planning).await;
+    let planner = work.planner.unwrap();
+
+    // The planner saves its plan (through hex's team MCP server).
+    let mut mcp = tokio::process::Command::new(env!("CARGO_BIN_EXE_hexd"))
+        .args(["mcp", "--team"])
+        .env("HEX_SOCKET", &d.addr)
+        .env("HEX_SESSION_ID", planner.to_string())
+        .env("HEX_CONFIG_DIR", root.join("hex"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    let mut stdin = mcp.stdin.take().unwrap();
+    let call = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {"name": "save_plan", "arguments": {"plan": "# Ship wordcount\n\nDo it."}}});
+    stdin
+        .write_all(format!("{call}\n").as_bytes())
+        .await
+        .unwrap();
+    let mut lines = tokio::io::BufReader::new(mcp.stdout.take().unwrap()).lines();
+    timeout(Duration::from_secs(10), lines.next_line())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let saved = expect(&mut r, |m| match m {
+        DaemonMsg::WorkUpdated { work } if work.plan == Some(1) => Some(work),
+        _ => None,
+    })
+    .await;
+    assert_eq!(saved.title, "Ship wordcount");
+
+    // Not ready while the planner works; building is refused.
+    send(
+        &mut w,
+        ClientMsg::BuildWork {
+            req: 2,
+            work: work.id.clone(),
+        },
+    )
+    .await;
+    let refused = expect(&mut r, |m| match m {
+        DaemonMsg::Error {
+            req: Some(2),
+            message,
+        } => Some(message),
+        _ => None,
+    })
+    .await;
+    assert!(refused.contains("still working"), "{refused}");
+
+    // The planner finishes its turn: ready.
+    send(
+        &mut w,
+        ClientMsg::Hook {
+            session: planner,
+            payload: r#"{"hook_event_name":"Stop","session_id":"conv-1"}"#.into(),
+        },
+    )
+    .await;
+    stage_of(&mut r, Stage::Ready).await;
+
+    send(
+        &mut w,
+        ClientMsg::BuildWork {
+            req: 3,
+            work: work.id.clone(),
+        },
+    )
+    .await;
+    let builder = expect(&mut r, |m| match m {
+        DaemonMsg::Spawned { req: 3, session } => Some(session),
+        DaemonMsg::Error { message, .. } => panic!("{message}"),
+        _ => None,
+    })
+    .await;
+    assert_eq!(
+        builder.work.as_ref().map(|t| t.role.as_str()),
+        Some("builder")
+    );
+    let building = stage_of(&mut r, Stage::Building).await;
+    assert_eq!(building.builder, Some(builder.id));
+
+    // The planner was ended.
+    expect(&mut r, |m| match m {
+        DaemonMsg::SessionUpdated { session }
+            if session.id == planner && matches!(session.state, AgentState::Exited { .. }) =>
+        {
+            Some(())
+        }
+        DaemonMsg::SessionRemoved { session } if session == planner => Some(()),
+        _ => None,
+    })
+    .await;
+
+    // The ledger tells the story, with the ids to find it all again.
+    let plans = root.join("state/plans");
+    let ledger = std::fs::read_dir(&plans)
+        .unwrap()
+        .flatten()
+        .map(|e| e.path().join("ledger.jsonl"))
+        .find(|p| p.exists())
+        .unwrap();
+    let events: Vec<serde_json::Value> = std::fs::read_to_string(ledger)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let names: Vec<&str> = events
+        .iter()
+        .map(|e| e["event"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "planning_started",
+            "plan_saved",
+            "plan_ready",
+            "planner_ended",
+            "build_started"
+        ]
+    );
+    assert_eq!(
+        events[3]["conversation"], "conv-1",
+        "the planner can be resumed later"
+    );
+    assert_eq!(events[4]["session"], builder.id.to_string());
+    assert_eq!(events[4]["role"], "builder");
+    let _ = mcp.kill().await;
 }

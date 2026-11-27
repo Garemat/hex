@@ -29,6 +29,11 @@ fn revisions_dir(state: &Path, folder: &Path) -> PathBuf {
     dir
 }
 
+/// The folder where hex keeps `folder`'s plan revisions and ledger.
+pub fn dir_for(folder: &Path) -> Option<PathBuf> {
+    Some(revisions_dir(&crate::workspace::state_dir()?, folder))
+}
+
 /// The newest saved revision of `folder`'s plan: (number, text).
 pub fn latest(folder: &Path) -> Option<(u32, String)> {
     latest_in(&crate::workspace::state_dir()?, folder)

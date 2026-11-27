@@ -3,7 +3,7 @@ use crate::{
     restore::{self, Saved},
     session::{self, Session, Start},
     spells::{Resume, Spells},
-    teams, tools, workspace,
+    teams, tools, works, workspace,
 };
 use anyhow::Context;
 use futures::{SinkExt, StreamExt};
@@ -20,6 +20,8 @@ use tokio::{
 
 pub struct Daemon {
     pub(crate) spells: Spells,
+    /// Pieces of work (plan, review, build) and their stages.
+    pub(crate) works: works::Works,
     pub(crate) teams: teams::Teams,
     socket_addr: String,
     /// Actions waiting for the user to allow them.
@@ -87,6 +89,7 @@ impl Daemon {
         let (manifest, saved) = restore::Manifest::load();
         let daemon = Arc::new(Self {
             spells,
+            works: works::Works::load(),
             teams: teams::Teams::load(),
             claude: claude_code::ClaudeCode::new(socket_addr.clone()),
             approvals: approvals::Approvals::default(),
@@ -102,6 +105,8 @@ impl Daemon {
         tokio::spawn(daemon.clone().keep_manifest());
         tokio::spawn(daemon.clone().track_usage());
         tokio::spawn(daemon.clone().settle_activity());
+        daemon.retag_works();
+        tokio::spawn(daemon.clone().follow_works());
         daemon
     }
 
@@ -180,6 +185,81 @@ impl Daemon {
 
     /// Twice a second, settle guessed sessions that went quiet (idle, or
     /// waiting on you).
+    /// Put work tags back on sessions restored after a restart.
+    fn retag_works(&self) {
+        for work in self.works.all() {
+            for (id, role) in [
+                (work.planner, "planner"),
+                (work.reviewer, "reviewer"),
+                (work.builder, "builder"),
+            ] {
+                if let Some(s) = id.and_then(|id| self.session(&id)) {
+                    s.set_work(Some(hex_protocol::WorkTag {
+                        id: work.id.clone(),
+                        role: role.into(),
+                    }));
+                }
+            }
+        }
+    }
+
+    /// Change a piece of work, announce it, and note it in the ledger.
+    pub(crate) fn update_work(
+        &self,
+        id: &str,
+        event: Option<(&str, Option<&SessionInfo>, serde_json::Value)>,
+        change: impl FnOnce(&mut hex_protocol::WorkInfo),
+    ) -> Option<hex_protocol::WorkInfo> {
+        let work = self.works.update(id, change)?;
+        if let Some((event, session, detail)) = event {
+            works::record(&work, event, session, detail);
+        }
+        self.publish(DaemonMsg::WorkUpdated { work: work.clone() });
+        Some(work)
+    }
+
+    /// Move pieces of work along as their sessions change: a planner going
+    /// idle with its plan saved makes it ready; a finished builder, done.
+    async fn follow_works(self: Arc<Self>) {
+        let mut events = self.events.subscribe();
+        loop {
+            let session = match events.recv().await {
+                Ok(DaemonMsg::SessionUpdated { session }) => session,
+                Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(broadcast::error::RecvError::Closed) => return,
+            };
+            let Some(tag) = &session.work else { continue };
+            let Some(work) = self.works.get(&tag.id) else {
+                continue;
+            };
+            match tag.role.as_str() {
+                "planner" => {
+                    if let Some(stage) = works::after_planner(&work, &session) {
+                        let event = (stage == hex_protocol::Stage::Ready).then(|| {
+                            (
+                                "plan_ready",
+                                Some(&session),
+                                serde_json::json!({"revision": work.plan}),
+                            )
+                        });
+                        self.update_work(&work.id, event, |w| w.stage = stage);
+                    }
+                }
+                "builder"
+                    if matches!(session.state, hex_protocol::AgentState::Exited { .. })
+                        && work.stage == hex_protocol::Stage::Building =>
+                {
+                    self.update_work(
+                        &work.id,
+                        Some(("build_finished", Some(&session), serde_json::json!({}))),
+                        |w| w.stage = hex_protocol::Stage::Done,
+                    );
+                }
+                _ => {}
+            }
+        }
+    }
+
     async fn settle_activity(self: Arc<Self>) {
         loop {
             tokio::time::sleep(Duration::from_millis(500)).await;
@@ -266,6 +346,30 @@ impl Daemon {
         Ok(launch.args)
     }
 
+    /// Start a session from a spell that isn't in spells.toml (a reviewer).
+    pub(crate) fn spawn_spell(
+        &self,
+        spell: &crate::spells::Spell,
+        spawn: SpawnRequest,
+        extra: Vec<String>,
+    ) -> Result<SessionInfo, String> {
+        let session = Session::spawn(
+            spell,
+            spawn,
+            Start::new(),
+            extra,
+            &self.socket_addr,
+            self.events.clone(),
+        )
+        .map_err(|e| format!("couldn't start {}: {e:#}", spell.name))?;
+        let info = session.info();
+        self.sessions.lock().insert(info.id, session);
+        self.publish(DaemonMsg::SessionUpdated {
+            session: info.clone(),
+        });
+        Ok(info)
+    }
+
     /// Start a session and announce it.
     pub(crate) fn spawn_session(&self, mut spawn: SpawnRequest) -> Result<SessionInfo, String> {
         let spell = self
@@ -273,6 +377,7 @@ impl Daemon {
             .get(&spawn.spell)
             .ok_or_else(|| format!("unknown spell '{}'", spawn.spell))?;
         let start = Start::new();
+        let plan_team = spawn.team.as_deref() == Some("plan");
         let extra = self.team_args(&mut spawn, start.id)?;
         let session = Session::spawn(
             spell,
@@ -285,10 +390,26 @@ impl Daemon {
         .map_err(|e| format!("spawn failed: {e:#}"))?;
         let info = session.info();
         tracing::info!(id = %info.id, spell = %info.spell, "spawned session");
-        self.sessions.lock().insert(info.id, session);
+        self.sessions.lock().insert(info.id, session.clone());
         self.publish(DaemonMsg::SessionUpdated {
             session: info.clone(),
         });
+        // A planning team starts a piece of work.
+        if plan_team {
+            let work = self.works.start(&info);
+            session.set_work(Some(hex_protocol::WorkTag {
+                id: work.id.clone(),
+                role: "planner".into(),
+            }));
+            works::record(
+                &work,
+                "planning_started",
+                Some(&info),
+                serde_json::json!({}),
+            );
+            self.publish(DaemonMsg::WorkUpdated { work });
+            return Ok(session.info());
+        }
         Ok(info)
     }
 
@@ -350,6 +471,9 @@ impl Daemon {
         for approval in self.approvals.pending() {
             let _ = tx.send(DaemonMsg::ApprovalRequest { approval });
         }
+        let _ = tx.send(DaemonMsg::Works {
+            works: self.works.all(),
+        });
         // Turns true when this client leaves, withdrawing its approvals.
         let (left, gone) = watch::channel(false);
         let mut window = false;
@@ -590,6 +714,22 @@ impl Daemon {
             }
             ClientMsg::ClaudeStop => self.claude.stop(),
             ClientMsg::Approve { id, allow, choices } => self.approvals.answer(id, allow, choices),
+            ClientMsg::ListWorks => reply(DaemonMsg::Works {
+                works: self.works.all(),
+            }),
+            ClientMsg::BuildWork { req, work } => {
+                let daemon = self.clone();
+                let tx = tx.clone();
+                tokio::spawn(async move {
+                    let _ = tx.send(match daemon.build_work(&work).await {
+                        Ok(session) => DaemonMsg::Spawned { req, session },
+                        Err(message) => DaemonMsg::Error {
+                            req: Some(req),
+                            message,
+                        },
+                    });
+                });
+            }
             ClientMsg::ReadDoc { req, path } => blocking(tx, req, move || {
                 let (text, revision) = docs::read(&path)?;
                 Ok(DaemonMsg::Doc {

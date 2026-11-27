@@ -91,6 +91,57 @@ pub struct SessionInfo {
     /// Token use, read from the agent's transcript (Claude Code only).
     #[serde(default)]
     pub usage: Option<Usage>,
+    /// The piece of work it's part of, and its role there.
+    #[serde(default)]
+    pub work: Option<WorkTag>,
+}
+
+/// A session's place in a piece of work.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkTag {
+    pub id: String,
+    /// "planner", "reviewer" or "builder".
+    pub role: String,
+}
+
+/// Where a piece of work is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Stage {
+    /// The planner is working on the plan.
+    Planning,
+    /// Another provider is reviewing the plan, beside the planner.
+    Reviewing,
+    /// The planner is folding the review into the plan.
+    Reconciling,
+    /// The plan (and its review) is ready to read and build.
+    Ready,
+    /// A builder is building it.
+    Building,
+    /// The builder finished.
+    Done,
+}
+
+/// A piece of work: planned, maybe reviewed, then built, in one folder.
+/// It keeps one grid slot whose face follows the stage, and its history is
+/// in the project's ledger.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkInfo {
+    pub id: String,
+    pub folder: PathBuf,
+    #[serde(default)]
+    pub repo: Option<RepoInfo>,
+    /// The plan's title, once there is one.
+    pub title: String,
+    pub stage: Stage,
+    pub planner: Option<SessionId>,
+    pub reviewer: Option<SessionId>,
+    pub builder: Option<SessionId>,
+    /// The latest plan revision.
+    pub plan: Option<u32>,
+    /// That plan line had a second opinion (REVIEW.md).
+    pub reviewed: bool,
+    pub created_ms: u64,
 }
 
 /// One model's share of a conversation's usage.
@@ -561,6 +612,14 @@ pub enum ClientMsg {
         session: SessionId,
         text: String,
     },
+    /// The pieces of work (also sent on connect). Replies `Works`.
+    ListWorks,
+    /// Build a piece of work that's ready: end its planner and start a
+    /// builder from the latest plan. Replies `Spawned`.
+    BuildWork {
+        req: u64,
+        work: String,
+    },
     /// Allow or refuse a pending [`Approval`].
     Approve {
         id: u64,
@@ -704,6 +763,12 @@ pub enum DaemonMsg {
         req: u64,
         revisions: Vec<PlanRevision>,
     },
+    Works {
+        works: Vec<WorkInfo>,
+    },
+    WorkUpdated {
+        work: WorkInfo,
+    },
     /// A document changed: a plan saved, a review written, an edit.
     /// `kind` is "plan", "review" or "edit".
     DocUpdated {
@@ -794,6 +859,10 @@ mod tests {
                 context_tokens: 1200,
                 cache_ttl_ms: 3_600_000,
                 ..Usage::default()
+            }),
+            work: Some(WorkTag {
+                id: "w1".into(),
+                role: "planner".into(),
             }),
         }
     }
