@@ -158,6 +158,32 @@ Tabs and layouts are stored by `hexd` (in `~/.local/share/hex/workspace.json`
 or the platform equivalent; `HEX_STATE_DIR` overrides the folder), so they
 survive GUI and daemon restarts.
 
+### Project layouts
+
+A layout file opens a whole tab of sessions at once. Put them in
+`~/.config/hex/layouts/` (**+ → New layout file…** writes a commented
+template) and open them from **+** in the tab bar:
+
+```toml
+name    = "hex dev"
+project = "~/hex/hex"      # the main clone
+shape   = "main-stack"     # single | columns | main-stack | grid-2x2
+
+[[pane]]
+spell  = "claude"
+branch = "ask"             # asks for a new branch and makes its worktree
+
+[[pane]]
+spell  = "claude"
+branch = "main"            # that branch's worktree (created if needed)
+
+[[pane]]
+spell = "shell"            # no branch: the main clone
+```
+
+Leave `shape` out to fit the number of panes. Problems with a file show at
+the top of settings.
+
 ## Links, copy and paste
 
 Web links, OSC 8 hyperlinks (Claude Code prints these for files) and file

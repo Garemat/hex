@@ -6,7 +6,7 @@ import { config, isMac, onConfigChange, updateSettings } from "./config";
 import { ACTIONS, type Action, comboOf, conflicts, defaults, pretty } from "./keys";
 import { h, tilde, toast } from "./ui";
 
-type Section = "appearance" | "keys" | "gestures";
+type Section = "appearance" | "keys" | "gestures" | "layouts";
 let section: Section = "appearance";
 /** The action waiting for a key press, if any. */
 let capturing: Action | null = null;
@@ -38,6 +38,7 @@ export function openSettings() {
           ["appearance", "Appearance"],
           ["keys", "Keyboard"],
           ["gestures", "Gestures & links"],
+          ["layouts", "Project layouts"],
         ] as [Section, string][]
       ).map(([id, label]) => {
         const b = h("button", { type: "button", "aria-current": section === id ? "true" : "false" }, label);
@@ -52,7 +53,7 @@ export function openSettings() {
     const problems = config.problems.length
       ? h("div.problems", { role: "alert" }, h("b", {}, "Problems in your config files"), ...config.problems.map((p) => h("div", {}, p)))
       : null;
-    body.replaceChildren(...[problems, ...(section === "appearance" ? appearance() : section === "keys" ? keyboard() : gestures())].filter((x): x is HTMLElement => !!x));
+    body.replaceChildren(...[problems, ...(section === "appearance" ? appearance() : section === "keys" ? keyboard() : section === "layouts" ? layouts() : gestures())].filter((x): x is HTMLElement => !!x));
   };
   rerender = render;
 
@@ -175,6 +176,42 @@ function keyboard(): HTMLElement[] {
       h("table.kb", {}, h("tbody", {}, ...rows, h("tr", {}, h("td", {}, "Go to tab 1–9"), h("td.combos", {}, h("div.chiprow", {}, h("span.kbd-chip", {}, pretty("Alt+1", isMac), " … 9"))), h("td.acts", {}, h("span.sub", {}, "fixed"))))),
       clash.size ? h("div.error", {}, "Some keys do two things; the first action in the list wins.") : null,
       h("div.preview", {}, "App shortcuts take priority over the terminal, so pick combos your shell and agents don't need."),
+    ),
+  ];
+}
+
+function layouts(): HTMLElement[] {
+  const rows = config.layouts.map((l) => {
+    const edit = h("button.btn.small", { type: "button" }, "Edit");
+    edit.addEventListener("click", () => open(l.path));
+    return h(
+      "tr",
+      {},
+      h("td", {}, h("div", {}, l.name), h("span.sub", {}, `${l.id}.toml`)),
+      h("td", {}, h("span.sub", {}, `${tilde(l.project)} · ${l.shape} · ${l.panes.map((p) => (p.branch ? `${p.spell} (${p.branch})` : p.spell)).join(", ")}`)),
+      h("td.acts", {}, edit),
+    );
+  });
+  const create = h("button.btn", { type: "button" }, "New layout file");
+  create.addEventListener("click", () =>
+    invoke<string>("new_layout_file")
+      .then((path) => open(path))
+      .catch((e) => toast(String(e))),
+  );
+  return [
+    h(
+      "fieldset",
+      {},
+      h("legend", {}, "Project layouts"),
+      rows.length ? h("table.kb", {}, h("tbody", {}, ...rows)) : h("div.preview", {}, "No layouts yet."),
+      h("div.row-actions", {}, create),
+      h(
+        "div.preview",
+        {},
+        "A layout file opens a whole tab at once: a project, a grid shape and the sessions in it, each in the main clone, a branch's worktree, or a new branch you name when it opens. Files live in ",
+        h("b", {}, tilde(config.layoutsDir) || "the layouts folder"),
+        "; open them from + in the tab bar.",
+      ),
     ),
   ];
 }
