@@ -1,25 +1,28 @@
-// Two-finger horizontal swipe → session switch.
+// Two-finger swipes.
 //
 // No webview exposes a real swipe gesture to pages: macOS, WebView2 and
-// Wayland/WebKitGTK all deliver two-finger swipes as horizontal wheel
-// events (GTK3 in many small deltas). So we accumulate horizontal deltas
-// and fire once per gesture, swallowing the momentum tail.
+// Wayland/WebKitGTK all deliver two-finger swipes as wheel events (GTK3 in
+// many small deltas). So we accumulate deltas along one axis and fire once
+// per gesture, swallowing the momentum tail.
 
 export interface SwipeOptions {
-  /** Accumulated px of horizontal travel needed to fire. */
+  axis: "x" | "y";
+  /** Accumulated px of travel needed to fire. */
   threshold: number;
   /** A gap this long (ms) between wheel events ends the gesture. */
   gestureGapMs: number;
+  /** Only treat the event as a swipe when this says so (e.g. a modifier is held). */
+  when: (e: WheelEvent) => boolean;
 }
 
-const DEFAULTS: SwipeOptions = { threshold: 140, gestureGapMs: 200 };
+const DEFAULTS: SwipeOptions = { axis: "x", threshold: 140, gestureGapMs: 200, when: () => true };
 
 export function installSwipe(
   target: HTMLElement,
   onSwipe: (direction: 1 | -1) => void,
   opts: Partial<SwipeOptions> = {},
 ): void {
-  const { threshold, gestureGapMs } = { ...DEFAULTS, ...opts };
+  const { axis, threshold, gestureGapMs, when } = { ...DEFAULTS, ...opts };
   let acc = 0;
   let last = 0;
   let fired = false;
@@ -27,8 +30,10 @@ export function installSwipe(
   target.addEventListener(
     "wheel",
     (e) => {
-      if (Math.abs(e.deltaX) <= Math.abs(e.deltaY)) return;
-      // Horizontal-dominant: ours, not the terminal's.
+      const d = axis === "x" ? e.deltaX : e.deltaY;
+      const other = axis === "x" ? e.deltaY : e.deltaX;
+      // Must dominate the other axis; vertical without `when` is the terminal's scroll.
+      if (Math.abs(d) <= Math.abs(other) || !when(e)) return;
       e.preventDefault();
       e.stopPropagation();
 
@@ -40,7 +45,7 @@ export function installSwipe(
       last = now;
       if (fired) return; // swallow the rest of this gesture, incl. momentum
 
-      acc += e.deltaMode === WheelEvent.DOM_DELTA_LINE ? e.deltaX * 16 : e.deltaX;
+      acc += e.deltaMode === WheelEvent.DOM_DELTA_LINE ? d * 16 : d;
       if (Math.abs(acc) >= threshold) {
         fired = true;
         onSwipe(acc > 0 ? 1 : -1);

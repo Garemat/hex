@@ -6,9 +6,12 @@
 mod daemon;
 mod hooks;
 mod login_env;
+mod osc;
+mod repo;
 mod scrollback;
 mod session;
 mod spells;
+mod workspace;
 
 use anyhow::Context;
 use hex_protocol::transport;

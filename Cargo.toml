@@ -17,6 +17,7 @@ repository = "https://github.com/Garemat/hex"
 hex-protocol = { path = "crates/hex-protocol" }
 
 anyhow = "1"
+base64 = "0.22"
 bytes = "1"
 dirs = "6"
 futures = "0.3"

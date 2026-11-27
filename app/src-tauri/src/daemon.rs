@@ -9,7 +9,7 @@ use anyhow::Context;
 use futures::{SinkExt, StreamExt};
 use hex_protocol::{
     AgentState, ClientMsg, DaemonMsg, PROTOCOL_VERSION, SessionId, SessionInfo, SpawnRequest,
-    transport,
+    Workspace, transport,
 };
 use parking_lot::Mutex;
 use serde_json::json;
@@ -84,8 +84,17 @@ impl DaemonClient {
     }
 
     pub fn refresh(&self) -> Result<(), String> {
+        self.send(ClientMsg::Hello {
+            client: "hex-gui".into(),
+            version: PROTOCOL_VERSION,
+        })?;
         self.send(ClientMsg::ListSpells)?;
-        self.send(ClientMsg::ListSessions)
+        self.send(ClientMsg::ListSessions)?;
+        self.send(ClientMsg::GetWorkspace)
+    }
+
+    pub fn set_workspace(&self, workspace: Workspace, origin: String) -> Result<(), String> {
+        self.send(ClientMsg::SetWorkspace { workspace, origin })
     }
 
     pub async fn spawn(&self, spawn: SpawnRequest) -> Result<SessionInfo, String> {
@@ -194,7 +203,12 @@ async fn serve(
         client: "hex-gui".into(),
         version: PROTOCOL_VERSION,
     };
-    for msg in [hello, ClientMsg::ListSpells, ClientMsg::ListSessions] {
+    for msg in [
+        hello,
+        ClientMsg::ListSpells,
+        ClientMsg::ListSessions,
+        ClientMsg::GetWorkspace,
+    ] {
         let Ok(bytes) = transport::encode(&msg) else {
             return;
         };

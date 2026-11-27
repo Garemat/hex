@@ -5,11 +5,35 @@
 //! `HEX_SESSION_ID`) it exits immediately, it gives up after 500ms, it prints
 //! nothing, and it always exits 0.
 
+//!
+//! `hex-hook install` registers it in Claude Code's settings (and copies it
+//! somewhere stable); `hex-hook uninstall` takes it out again.
+
+mod install;
+
 use futures::SinkExt;
 use hex_protocol::{ClientMsg, ENV_SESSION_ID, SessionId, transport};
 use std::{io::Read, time::Duration};
 
 fn main() {
+    let command = std::env::args().nth(1);
+    let result = match command.as_deref() {
+        None => return forward(),
+        Some("install") => install::install(),
+        Some("uninstall") => install::uninstall(),
+        Some(other) => {
+            eprintln!("usage: hex-hook [install | uninstall]  (unknown command: {other})");
+            std::process::exit(2);
+        }
+    };
+    if let Err(e) = result {
+        eprintln!("hex-hook: {e:#}");
+        std::process::exit(1);
+    }
+}
+
+/// Hook mode: what Claude Code runs on each event.
+fn forward() {
     let Some(session) = std::env::var(ENV_SESSION_ID)
         .ok()
         .and_then(|s| s.parse::<SessionId>().ok())

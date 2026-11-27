@@ -79,6 +79,72 @@ pub struct SessionInfo {
     /// The agent's own session id (e.g. Claude Code's), used for resume.
     pub agent_session_id: Option<String>,
     pub created_ms: u64,
+    /// The git repository the session runs in, if any.
+    #[serde(default)]
+    pub repo: Option<RepoInfo>,
+}
+
+/// Where a session sits in git. Worktrees of one repo share `root`, so the
+/// GUI can group them as one project.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoInfo {
+    /// The main clone (for a linked worktree, the clone it belongs to).
+    pub root: PathBuf,
+    /// Display name: the main clone's directory name.
+    pub name: String,
+    /// Top of this checkout (the worktree itself).
+    pub worktree: PathBuf,
+    /// Current branch, or `None` when detached.
+    pub branch: Option<String>,
+}
+
+/// The GUI's tabs and split layouts. The daemon stores and shares it so it
+/// survives GUI restarts and stays in sync between windows; it doesn't
+/// interpret it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Workspace {
+    #[serde(default)]
+    pub tabs: Vec<Tab>,
+    #[serde(default)]
+    pub active: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Tab {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub layout: Option<Layout>,
+    /// Id of the focused pane.
+    #[serde(default)]
+    pub focused: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Layout {
+    /// A slot showing one session, or empty.
+    Pane {
+        id: String,
+        #[serde(default)]
+        session: Option<SessionId>,
+    },
+    Split {
+        dir: SplitDir,
+        children: Vec<Layout>,
+        /// Fractions of the space per child; equal split if absent or mismatched.
+        #[serde(default)]
+        sizes: Vec<f32>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SplitDir {
+    /// Side by side.
+    Row,
+    /// Stacked.
+    Col,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -96,7 +162,7 @@ pub struct SpawnRequest {
 }
 
 /// Client → daemon.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ClientMsg {
     Hello {
@@ -135,10 +201,17 @@ pub enum ClientMsg {
         session: SessionId,
         payload: String,
     },
+    GetWorkspace,
+    /// Replace the stored workspace. `origin` identifies the sender so it can
+    /// ignore the echo.
+    SetWorkspace {
+        workspace: Workspace,
+        origin: String,
+    },
 }
 
 /// Daemon → client.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum DaemonMsg {
     Welcome {
@@ -170,6 +243,12 @@ pub enum DaemonMsg {
         req: Option<u64>,
         message: String,
     },
+    /// The stored workspace: a reply to `GetWorkspace`, or broadcast after
+    /// any `SetWorkspace` (carrying that request's `origin`).
+    Workspace {
+        workspace: Workspace,
+        origin: Option<String>,
+    },
 }
 
 #[cfg(test)]
@@ -190,6 +269,37 @@ mod tests {
             last_activity_ms: Some(2),
             agent_session_id: None,
             created_ms: 0,
+            repo: Some(RepoInfo {
+                root: "/r/hex".into(),
+                name: "hex".into(),
+                worktree: "/r/feat-x".into(),
+                branch: Some("feat/x".into()),
+            }),
+        }
+    }
+
+    fn workspace() -> Workspace {
+        Workspace {
+            tabs: vec![Tab {
+                id: "t1".into(),
+                name: "hex + lunachron".into(),
+                layout: Some(Layout::Split {
+                    dir: SplitDir::Row,
+                    children: vec![
+                        Layout::Pane {
+                            id: "p1".into(),
+                            session: Some(SessionId::new()),
+                        },
+                        Layout::Pane {
+                            id: "p2".into(),
+                            session: None,
+                        },
+                    ],
+                    sizes: vec![0.6, 0.4],
+                }),
+                focused: Some("p1".into()),
+            }],
+            active: 0,
         }
     }
 
@@ -205,6 +315,10 @@ mod tests {
                 req: None,
                 message: "x".into(),
             },
+            DaemonMsg::Workspace {
+                workspace: workspace(),
+                origin: Some("gui-1".into()),
+            },
         ];
         for msg in msgs {
             let back: DaemonMsg = decode(&encode(&msg).unwrap()).unwrap();
@@ -216,6 +330,37 @@ mod tests {
         };
         let back: ClientMsg = decode(&encode(&input).unwrap()).unwrap();
         assert_eq!(back, input);
+        let set = ClientMsg::SetWorkspace {
+            workspace: workspace(),
+            origin: "gui-1".into(),
+        };
+        let back: ClientMsg = decode(&encode(&set).unwrap()).unwrap();
+        assert_eq!(back, set);
+    }
+
+    #[test]
+    fn workspace_accepts_the_gui_json() {
+        // What the frontend sends through Tauri, with optional fields left out.
+        let v = serde_json::json!({
+            "tabs": [{
+                "id": "t1",
+                "name": "Side projects",
+                "layout": {"type": "split", "dir": "col", "children": [
+                    {"type": "pane", "id": "p1", "session": null},
+                    {"type": "pane", "id": "p2"}
+                ]}
+            }]
+        });
+        let ws: Workspace = serde_json::from_value(v).unwrap();
+        assert_eq!(ws.active, 0);
+        let Some(Layout::Split {
+            children, sizes, ..
+        }) = &ws.tabs[0].layout
+        else {
+            panic!("expected a split");
+        };
+        assert_eq!(children.len(), 2);
+        assert!(sizes.is_empty());
     }
 
     #[test]

@@ -1,5 +1,5 @@
 use crate::{
-    hooks,
+    hooks, osc, repo,
     scrollback::Scrollback,
     spells::{Adapter, Spell},
 };
@@ -71,6 +71,7 @@ impl Session {
         let killer = child.clone_killer();
 
         let now = now_ms();
+        let repo = cwd.as_deref().and_then(repo::detect);
         let state = match spell.def.adapter {
             Adapter::None => AgentState::Untracked,
             Adapter::ClaudeHooks => AgentState::Starting,
@@ -85,6 +86,7 @@ impl Session {
             last_activity_ms: None,
             agent_session_id: None,
             created_ms: now,
+            repo,
         };
 
         let (output, _) = broadcast::channel(1024);
@@ -120,10 +122,16 @@ impl Session {
 
     fn read_loop(&self, mut reader: Box<dyn Read + Send>) {
         let mut buf = vec![0u8; 16 * 1024];
+        let mut scanner = osc::Scanner::default();
         loop {
             match reader.read(&mut buf) {
                 Ok(0) => break,
                 Ok(n) => {
+                    // Before the GUI sees it: our probe answer must beat the
+                    // attached terminal's reply to the probe's DA1 sentinel.
+                    for event in scanner.feed(&buf[..n]) {
+                        self.on_program_status(event);
+                    }
                     let chunk = Bytes::copy_from_slice(&buf[..n]);
                     // Hold the scrollback lock while broadcasting so `subscribe`
                     // sees each chunk exactly once (in the snapshot or the stream).
@@ -134,6 +142,44 @@ impl Session {
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                 Err(_) => break,
             }
+        }
+    }
+
+    fn on_program_status(&self, event: osc::Event) {
+        let status = match event {
+            osc::Event::Probe => {
+                if let Err(e) = self.write(osc::PROBE_REPLY) {
+                    tracing::debug!("answering OSC 7501 probe: {e}");
+                }
+                return;
+            }
+            osc::Event::Status(status) => status,
+        };
+        let changed = {
+            let mut info = self.info.lock();
+            if matches!(info.state, AgentState::Exited { .. }) {
+                return;
+            }
+            let before = info.clone();
+            let now = now_ms();
+            if status.is_activity() {
+                info.last_activity_ms = Some(now);
+            }
+            if let Some(title) = &status.title {
+                info.title.clone_from(title);
+            }
+            if let Some(state) = status.agent_state()
+                && info.state != state
+            {
+                info.state = state;
+                info.state_since_ms = now;
+            }
+            *info != before
+        };
+        if changed {
+            let _ = self.events.send(DaemonMsg::SessionUpdated {
+                session: self.info(),
+            });
         }
     }
 
@@ -179,16 +225,31 @@ impl Session {
         self.killer.lock().kill()
     }
 
-    /// Apply a hook payload; returns whether the visible info changed.
-    pub fn apply_hook(&self, payload: &str) -> bool {
+    /// Apply a hook payload.
+    pub fn apply_hook(&self, payload: &str) -> hooks::Outcome {
         let Ok(value) = serde_json::from_str(payload) else {
             tracing::debug!("ignoring non-JSON hook payload");
-            return false;
+            return hooks::Outcome::default();
         };
         let mut info = self.info.lock();
         if matches!(info.state, AgentState::Exited { .. }) {
-            return false;
+            return hooks::Outcome::default();
         }
         hooks::apply(&mut info, &value, now_ms())
+    }
+
+    /// Re-read the git branch/repo for the session's cwd (runs git, so call
+    /// it off the async runtime). Returns whether it changed.
+    pub fn refresh_repo(&self) -> bool {
+        let Some(cwd) = self.info.lock().cwd.clone() else {
+            return false;
+        };
+        let repo = repo::detect(&cwd);
+        let mut info = self.info.lock();
+        if info.repo == repo {
+            return false;
+        }
+        info.repo = repo;
+        true
     }
 }

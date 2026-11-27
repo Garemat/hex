@@ -1,4 +1,4 @@
-use crate::{session::Session, spells::Spells};
+use crate::{session::Session, spells::Spells, workspace};
 use futures::{SinkExt, StreamExt};
 use hex_protocol::{ClientMsg, DaemonMsg, PROTOCOL_VERSION, SessionId, SessionInfo, transport};
 use interprocess::local_socket::tokio::Stream;
@@ -13,6 +13,7 @@ pub struct Daemon {
     spells: Spells,
     socket_addr: String,
     sessions: Mutex<HashMap<SessionId, Arc<Session>>>,
+    workspace: workspace::Store,
     /// Session lifecycle events, fanned out to every client.
     events: broadcast::Sender<DaemonMsg>,
 }
@@ -26,6 +27,7 @@ impl Daemon {
             spells,
             socket_addr,
             sessions: Mutex::default(),
+            workspace: workspace::Store::load(),
             events,
         })
     }
@@ -232,11 +234,30 @@ impl Daemon {
                 session: id,
                 payload,
             } => {
-                if let Some(s) = self.session(&id)
-                    && s.apply_hook(&payload)
-                {
+                let Some(s) = self.session(&id) else { return };
+                let outcome = s.apply_hook(&payload);
+                if outcome.recheck_repo {
+                    // Runs git, so keep it off the runtime; publish once either way.
+                    let events = self.events.clone();
+                    tokio::task::spawn_blocking(move || {
+                        if s.refresh_repo() || outcome.changed {
+                            let _ = events.send(DaemonMsg::SessionUpdated { session: s.info() });
+                        }
+                    });
+                } else if outcome.changed {
                     self.publish(DaemonMsg::SessionUpdated { session: s.info() });
                 }
+            }
+            ClientMsg::GetWorkspace => reply(DaemonMsg::Workspace {
+                workspace: self.workspace.get(),
+                origin: None,
+            }),
+            ClientMsg::SetWorkspace { workspace, origin } => {
+                self.workspace.set(workspace.clone());
+                self.publish(DaemonMsg::Workspace {
+                    workspace,
+                    origin: Some(origin),
+                });
             }
         }
     }

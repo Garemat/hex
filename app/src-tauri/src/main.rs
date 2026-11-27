@@ -3,7 +3,7 @@
 mod daemon;
 
 use daemon::DaemonClient;
-use hex_protocol::{SessionId, SessionInfo, SpawnRequest};
+use hex_protocol::{SessionId, SessionInfo, SpawnRequest, Workspace};
 use tauri::{
     Manager, State,
     ipc::{Channel, InvokeResponseBody},
@@ -70,6 +70,16 @@ fn resize_session(
     client.resize(session, cols, rows)
 }
 
+/// Store the tabs/layouts in hexd (persisted, and broadcast to other windows).
+#[tauri::command]
+fn set_workspace(
+    client: State<'_, DaemonClient>,
+    workspace: Workspace,
+    origin: String,
+) -> CmdResult<()> {
+    client.set_workspace(workspace, origin)
+}
+
 #[tauri::command]
 fn kill_session(client: State<'_, DaemonClient>, session: SessionId) -> CmdResult<()> {
     client.kill(session)
@@ -90,6 +100,7 @@ fn main() {
             write_input,
             resize_session,
             kill_session,
+            set_workspace,
         ])
         .run(tauri::generate_context!())
         .expect("error while running hex");

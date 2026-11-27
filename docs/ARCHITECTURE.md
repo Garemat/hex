@@ -101,15 +101,23 @@ by plan and over time.
 - [x] Spells (`spells.toml`), Claude hooks adapter via `hex-hook`
 - [x] Minimal GUI: session list with state and cache countdown, swipe and
       keyboard switching, dock badge
-- [ ] OSC 7501 parsing in the daemon, plus the heuristic adapter
+- [x] OSC 7501 program status in the daemon (answers the probe, parses reports)
+- [ ] Heuristic adapter for agents without hooks or OSC 7501
 - [ ] Real cache TTL from transcripts
-- [ ] Projects: group sessions by repo, new-session dialog with worktree
-      creation
-- [ ] Tab drag-to-grid layout
+- [x] Projects: sidebar groups sessions by repo (worktrees under their main
+      clone), "Needs you" queue
+- [x] Layout tabs (renamable) holding split grids; drag to split, resizable
+      dividers, grid presets; stored in hexd so they survive restarts
+- [ ] Cast dialog: project search, worktree creation, recent folders (partly
+      done: recent folders)
+- [ ] Project layout files (`~/.config/hex/layouts/*.toml`) that cast a
+      whole tab
+- [ ] Settings: themes as TOML files (UI + state + ANSI colours), keybinds,
+      gestures
 - [ ] CLAUDE.md / AGENTS.md panel (driven by `InstructionsLoaded`/`CwdChanged`)
 - [ ] Session manifests + restore after reboot (`claude --resume <id>`)
 - [ ] `alacritty_terminal`-backed scrollback
-- [ ] `hex install-hooks` to write the Claude settings for you
+- [x] `hex-hook install` writes the Claude settings for you
 - [ ] CI on macOS / Linux / Windows
 
 **Later**

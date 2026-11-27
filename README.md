@@ -43,6 +43,7 @@ Then:
 ```sh
 cd app && npm install
 npm run tauri dev        # builds hexd + hex-hook, starts the GUI (which starts hexd)
+npm test                 # frontend unit tests (layout logic)
 cargo test --workspace   # from the repo root
 ```
 
@@ -71,29 +72,30 @@ to turn this off. Daemon logs go to
 `~/.local/share/hex/hexd.log` (platform equivalent elsewhere) and
 `RUST_LOG=hexd=debug` raises verbosity.
 
-## Tracking Claude Code sessions
+## Tracking agent state
 
-Install the hook bridge and register it for the events hex uses:
+Nothing to set up. Claude Code reports what it's doing (working, blocked on
+you, done, error) through the OSC 7501 "program status" escape sequence, once
+the terminal says it understands it. `hexd` answers that question itself and
+reads the reports from the session's output, so state works for every
+session, with or without a window attached, and for any other agent that
+speaks the protocol.
+
+### Optional: Claude Code hooks
+
+Hooks add a few things OSC 7501 doesn't carry, like Claude's own session id
+(for resuming later). To register them:
 
 ```sh
-cargo install --path crates/hex-hook
+target/debug/hex-hook install     # or: cargo run -p hex-hook -- install
 ```
 
-`~/.claude/settings.json`:
-
-```json
-{
-  "hooks": {
-    "SessionStart":      [{ "hooks": [{ "type": "command", "command": "hex-hook" }] }],
-    "UserPromptSubmit":  [{ "hooks": [{ "type": "command", "command": "hex-hook" }] }],
-    "PreToolUse":        [{ "hooks": [{ "type": "command", "command": "hex-hook" }] }],
-    "PostToolUse":       [{ "hooks": [{ "type": "command", "command": "hex-hook" }] }],
-    "PermissionRequest": [{ "hooks": [{ "type": "command", "command": "hex-hook" }] }],
-    "Notification":      [{ "hooks": [{ "type": "command", "command": "hex-hook" }] }],
-    "Stop":              [{ "hooks": [{ "type": "command", "command": "hex-hook" }] }]
-  }
-}
-```
+This copies `hex-hook` to `~/.local/bin` (`%LOCALAPPDATA%\hex\bin` on
+Windows) and adds it to `~/.claude/settings.json` for `SessionStart`,
+`UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PermissionRequest`,
+`Notification` and `Stop`. Your other hooks and settings are kept, the
+original file is backed up once as `settings.json.hex-backup`, and running it
+again is harmless. `hex-hook uninstall` removes only hex's entries.
 
 `hex-hook` does nothing outside a hex session, so it is safe to install
 globally. It never prints, never fails and gives up after 500ms.
@@ -121,11 +123,33 @@ env = { ANTHROPIC_BASE_URL = "http://localhost:11434" }
 cmd = "aider"
 ```
 
+## Tabs and the grid
+
+The sidebar always lists every session, grouped by project (all worktrees
+of a repo sit under its main clone), with anything waiting on you queued at
+the top. Tabs along the top each hold a split grid; switching tabs only
+changes the grid.
+
+- Click a session to show it: hex switches to the tab that has it, or puts
+  it in the focused pane.
+- Drag a session (sidebar row or pane header) onto a pane: the edges split
+  it, the middle swaps the session in. Drag the gaps between panes to resize.
+- `+` opens a new tab, empty or from a grid preset. Fill an empty slot by
+  clicking it, then a session, or with **Cast here**.
+- Double-click a tab (or right-click → Rename) to rename it. Closing a pane
+  or a tab never stops its sessions; right-click a session to kill it.
+
+Tabs and layouts are stored by `hexd` (in `~/.local/share/hex/workspace.json`
+or the platform equivalent; `HEX_STATE_DIR` overrides the folder), so they
+survive GUI and daemon restarts.
+
 ## Shortcuts
 
 | Action | Shortcut |
 |---|---|
-| Next / previous session | Two-finger horizontal swipe, `Ctrl+Tab` / `Ctrl+Shift+Tab`, `Ctrl+PgDn` / `Ctrl+PgUp` |
+| Next / previous tab | Two-finger horizontal swipe, `Alt+→` / `Alt+←`, `Ctrl+Tab` / `Ctrl+Shift+Tab`, `Ctrl+PgDn` / `Ctrl+PgUp` |
+| Go to tab 1–9 | `Alt+1` … `Alt+9` |
+| Next / previous project | Two-finger vertical swipe over the tab bar (or anywhere with `Alt` held), `Alt+↓` / `Alt+↑` |
 | Cast a new spell | `Ctrl+Shift+T` |
 
 ## License

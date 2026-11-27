@@ -5,8 +5,16 @@
 use hex_protocol::{AgentState, SessionInfo};
 use serde_json::Value;
 
-/// Update `info` from one hook payload. Returns whether anything changed.
-pub fn apply(info: &mut SessionInfo, payload: &Value, now: u64) -> bool {
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Outcome {
+    /// The visible session info changed.
+    pub changed: bool,
+    /// The git branch may have changed (turn ended, cwd moved): re-check it.
+    pub recheck_repo: bool,
+}
+
+/// Update `info` from one hook payload.
+pub fn apply(info: &mut SessionInfo, payload: &Value, now: u64) -> Outcome {
     let before = info.clone();
     let str_field = |k: &str| payload.get(k).and_then(Value::as_str);
 
@@ -19,6 +27,8 @@ pub fn apply(info: &mut SessionInfo, payload: &Value, now: u64) -> bool {
 
     let attention = |reason: Option<String>| Some(AgentState::NeedsAttention { reason });
     let event = str_field("hook_event_name").unwrap_or_default();
+    let recheck_repo =
+        info.cwd != before.cwd || matches!(event, "SessionStart" | "Stop" | "CwdChanged");
     let next = match event {
         // Each of these brackets a model API call, so they refresh the cache timer.
         "UserPromptSubmit" | "PreToolUse" | "PostToolUse" | "PostToolUseFailure"
@@ -56,7 +66,10 @@ pub fn apply(info: &mut SessionInfo, payload: &Value, now: u64) -> bool {
         info.state = state;
         info.state_since_ms = now;
     }
-    *info != before
+    Outcome {
+        changed: *info != before,
+        recheck_repo,
+    }
 }
 
 #[cfg(test)]
@@ -76,21 +89,29 @@ mod tests {
             last_activity_ms: None,
             agent_session_id: None,
             created_ms: 0,
+            repo: None,
         }
     }
 
     #[test]
     fn walks_a_turn() {
         let mut i = info();
-        assert!(apply(
-            &mut i,
-            &json!({"hook_event_name": "SessionStart", "session_id": "abc", "cwd": "/w"}),
-            1
-        ));
+        assert_eq!(
+            apply(
+                &mut i,
+                &json!({"hook_event_name": "SessionStart", "session_id": "abc", "cwd": "/w"}),
+                1
+            ),
+            Outcome {
+                changed: true,
+                recheck_repo: true
+            }
+        );
         assert_eq!(i.state, AgentState::Idle);
         assert_eq!(i.agent_session_id.as_deref(), Some("abc"));
 
-        apply(&mut i, &json!({"hook_event_name": "UserPromptSubmit"}), 2);
+        let out = apply(&mut i, &json!({"hook_event_name": "UserPromptSubmit"}), 2);
+        assert!(!out.recheck_repo);
         assert_eq!(i.state, AgentState::Working);
         assert_eq!(i.last_activity_ms, Some(2));
 
@@ -110,7 +131,7 @@ mod tests {
         apply(&mut i, &json!({"hook_event_name": "PostToolUse"}), 4);
         assert_eq!(i.state, AgentState::Working);
 
-        apply(&mut i, &json!({"hook_event_name": "Stop"}), 5);
+        assert!(apply(&mut i, &json!({"hook_event_name": "Stop"}), 5).recheck_repo);
         assert_eq!(i.state, AgentState::Idle);
         assert_eq!(i.last_activity_ms, Some(5));
     }
@@ -118,11 +139,10 @@ mod tests {
     #[test]
     fn unknown_events_change_nothing() {
         let mut i = info();
-        assert!(!apply(
-            &mut i,
-            &json!({"hook_event_name": "FileChanged"}),
-            1
-        ));
+        assert_eq!(
+            apply(&mut i, &json!({"hook_event_name": "FileChanged"}), 1),
+            Outcome::default()
+        );
         assert_eq!(i.state, AgentState::Starting);
     }
 }
