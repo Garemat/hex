@@ -20,9 +20,15 @@ function host(): HTMLElement {
 
 export function showApproval(a: Approval) {
   if (cards.has(a.id)) return;
+  const picks = (a.choices ?? []).map((c) => {
+    const box = h("input", { type: "checkbox" }) as HTMLInputElement;
+    box.checked = c.on;
+    return { key: c.key, box, el: h("label.appr-choice", {}, box, h("span", {}, c.label)) };
+  });
   const answer = (allow: boolean) => {
     card.classList.add("answered");
-    invoke("approve", { id: a.id, allow }).catch((e) => {
+    const choices = Object.fromEntries(picks.map((p) => [p.key, p.box.checked]));
+    invoke("approve", { id: a.id, allow, choices }).catch((e) => {
       card.classList.remove("answered");
       toast(`Couldn't answer: ${e}`);
     });
@@ -44,6 +50,7 @@ export function showApproval(a: Approval) {
     h("div.appr-head", {}, h("span.appr-who", {}, `${a.caller} wants to`), left),
     h("div.appr-title", {}, a.title),
     h("dl.appr-details", {}, ...a.details.flatMap(([k, v]) => [h("dt", {}, k), h("dd", {}, v)])),
+    ...picks.map((p) => p.el),
     h("div.appr-acts", {}, refuse, allow),
   );
   card.dataset.timer = String(timer);

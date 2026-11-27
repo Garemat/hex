@@ -130,6 +130,7 @@ impl Daemon {
                 effort: s.effort.clone(),
                 prompt: None,
                 team: s.team.clone(),
+                second_opinion: s.second_opinion,
             };
             let start = Start {
                 id: s.id,
@@ -588,7 +589,7 @@ impl Daemon {
                 });
             }
             ClientMsg::ClaudeStop => self.claude.stop(),
-            ClientMsg::Approve { id, allow } => self.approvals.answer(id, allow),
+            ClientMsg::Approve { id, allow, choices } => self.approvals.answer(id, allow, choices),
             ClientMsg::ReadDoc { req, path } => blocking(tx, req, move || {
                 let (text, revision) = docs::read(&path)?;
                 Ok(DaemonMsg::Doc {

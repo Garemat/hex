@@ -1,5 +1,20 @@
 import { describe, expect, it } from "vitest";
-import { unifiedDiff } from "./diff";
+import { describeEdit, unifiedDiff } from "./diff";
+
+describe("describeEdit", () => {
+  const plan = Array.from({ length: 30 }, (_, i) => `- step ${i + 1}: do a thing in some detail`).join("\n") + "\n";
+  it("sends a diff for a small edit", () => {
+    const edit = describeEdit(plan, plan.replace("step 4:", "step 4 (first):"), "PLAN.md")!;
+    expect(edit.rewrite).toBe(false);
+    expect(edit.body).toContain("+- step 4 (first):");
+  });
+  it("sends the new text when the file was rewritten", () => {
+    expect(describeEdit(plan, "# Plan\n\nJust use GitHub.\n", "PLAN.md")).toEqual({ rewrite: true, body: "# Plan\n\nJust use GitHub." });
+  });
+  it("says nothing changed", () => {
+    expect(describeEdit(plan, plan, "PLAN.md")).toBeNull();
+  });
+});
 
 describe("unifiedDiff", () => {
   it("is empty when nothing changed", () => {

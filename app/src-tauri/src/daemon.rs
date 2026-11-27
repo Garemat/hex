@@ -267,8 +267,13 @@ impl DaemonClient {
     }
 
     /// Allow or refuse a pending approval.
-    pub fn approve(&self, id: u64, allow: bool) -> Result<(), String> {
-        self.send(ClientMsg::Approve { id, allow })
+    pub fn approve(
+        &self,
+        id: u64,
+        allow: bool,
+        choices: std::collections::BTreeMap<String, bool>,
+    ) -> Result<(), String> {
+        self.send(ClientMsg::Approve { id, allow, choices })
     }
 
     pub fn claude_stop(&self) {

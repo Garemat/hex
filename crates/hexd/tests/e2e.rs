@@ -746,6 +746,7 @@ async fn actions_wait_for_approval() {
         ClientMsg::Approve {
             id: card.id,
             allow: false,
+            choices: Default::default(),
         },
     )
     .await;
@@ -772,6 +773,7 @@ async fn actions_wait_for_approval() {
         ClientMsg::Approve {
             id: card.id,
             allow: true,
+            choices: Default::default(),
         },
     )
     .await;
@@ -780,6 +782,7 @@ async fn actions_wait_for_approval() {
         ClientMsg::Approve {
             id: card.id,
             allow: true,
+            choices: Default::default(),
         },
     )
     .await;
@@ -1107,5 +1110,96 @@ async fn second_opinion_reviews_the_plan_once_per_revision() {
     })
     .await;
     assert!(refused.contains("doesn't report"), "{refused}");
+    let _ = mcp.kill().await;
+}
+
+/// Starting a team asks about its second opinion on the same card; the
+/// answer sticks to the session, so it isn't asked again later.
+#[tokio::test]
+async fn second_opinion_is_chosen_when_the_team_starts() {
+    let d = start().await;
+    let (mut r, mut w) = transport::connect_to(&d.addr).await.unwrap();
+    send(
+        &mut w,
+        ClientMsg::Hello {
+            client: "hex-gui".into(),
+            version: hex_protocol::PROTOCOL_VERSION,
+        },
+    )
+    .await;
+    let root = d.dir.as_ref().unwrap().path().to_path_buf();
+    let folder = root.join("work");
+    std::fs::create_dir_all(&folder).unwrap();
+    send(
+        &mut w,
+        ClientMsg::RunTool {
+            req: 1,
+            name: "cast_session".into(),
+            input: serde_json::json!({"spell": "fakeclaude", "folder": folder, "team": "plan"})
+                .to_string(),
+            caller: "test".into(),
+            session: None,
+        },
+    )
+    .await;
+    let card = expect(&mut r, |m| match m {
+        DaemonMsg::ApprovalRequest { approval } => Some(approval),
+        _ => None,
+    })
+    .await;
+    assert_eq!(card.choices.len(), 1);
+    assert_eq!(card.choices[0].key, "second_opinion");
+    assert!(card.choices[0].on, "settings say always");
+    assert!(card.choices[0].label.contains("Codex (gpt-test)"));
+    send(
+        &mut w,
+        ClientMsg::Approve {
+            id: card.id,
+            allow: true,
+            choices: [("second_opinion".to_owned(), false)].into(),
+        },
+    )
+    .await;
+    let id = expect(&mut r, |m| match m {
+        DaemonMsg::ShowSession { session } => Some(session),
+        _ => None,
+    })
+    .await;
+
+    let mut mcp = tokio::process::Command::new(env!("CARGO_BIN_EXE_hexd"))
+        .args(["mcp", "--team"])
+        .env("HEX_SOCKET", &d.addr)
+        .env("HEX_SESSION_ID", id.to_string())
+        .env("HEX_CONFIG_DIR", root.join("hex"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    let mut stdin = mcp.stdin.take().unwrap();
+    let mut lines = tokio::io::BufReader::new(mcp.stdout.take().unwrap()).lines();
+    for (n, name, args) in [
+        (1, "save_plan", serde_json::json!({"plan": "# P"})),
+        (2, "second_opinion", serde_json::json!({"brief": "b"})),
+    ] {
+        let msg = serde_json::json!({"jsonrpc": "2.0", "id": n, "method": "tools/call", "params": {"name": name, "arguments": args}});
+        stdin
+            .write_all(format!("{msg}\n").as_bytes())
+            .await
+            .unwrap();
+        let reply: serde_json::Value = serde_json::from_str(
+            &timeout(Duration::from_secs(10), lines.next_line())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        if name == "second_opinion" {
+            let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+            assert!(text.contains("chose no second opinion"), "{text}");
+        }
+    }
+    assert!(!root.join("bin/codex-calls").exists(), "Codex never ran");
     let _ = mcp.kill().await;
 }

@@ -98,6 +98,7 @@ struct Cast {
     branch: Option<(String, bool)>,
     options: Options,
     team: Option<String>,
+    second_opinion: Option<bool>,
 }
 
 impl Daemon {
@@ -119,9 +120,27 @@ impl Daemon {
                 Ok(format!("{} is now in view.", label(&info)))
             }
             "cast_session" => {
-                let cast = self.resolve_cast(input, &infos)?;
+                let mut cast = self.resolve_cast(input, &infos)?;
                 let (title, details) = self.describe_cast(&cast);
-                self.approve(caller, title, details, gone).await?;
+                // A team's second opinion is decided here, once, rather than
+                // with another card when its plan is ready.
+                let policy = second::Policy::load();
+                let choices = match &cast.team {
+                    Some(_) if policy.when != second::When::Never => vec![hex_protocol::Choice {
+                        key: "second_opinion".into(),
+                        label: format!("Get a second opinion on the plan from {}", policy.who()),
+                        on: cast
+                            .second_opinion
+                            .unwrap_or(policy.when == second::When::Always),
+                    }],
+                    _ => Vec::new(),
+                };
+                let picked = self
+                    .approve_with(caller, title, details, choices, gone)
+                    .await?;
+                if let Some(on) = picked.get("second_opinion") {
+                    cast.second_opinion = Some(*on);
+                }
                 let info = self.run_cast(cast).await?;
                 self.publish(DaemonMsg::ShowSession { session: info.id });
                 Ok(format!(
@@ -215,7 +234,15 @@ impl Daemon {
                 } else {
                     "review"
                 };
-                if policy.when == second::When::Ask {
+                // The choice made when the session started wins over asking.
+                let chosen = self.session(&from).and_then(|s| s.options().second_opinion);
+                if chosen == Some(false) {
+                    return Err(
+                        "The user chose no second opinion for this session; carry on without it."
+                            .into(),
+                    );
+                }
+                if policy.when == second::When::Ask && chosen != Some(true) {
                     let details = vec![
                         (
                             "Session".into(),
@@ -313,6 +340,27 @@ impl Daemon {
     }
 
     /// Wait for the user to allow it, if settings say to ask.
+    /// [`approve`](Self::approve) with options to tick; without a card
+    /// (settings say don't ask) the options keep their starting values.
+    async fn approve_with(
+        &self,
+        caller: &str,
+        title: String,
+        details: Vec<(String, String)>,
+        choices: Vec<hex_protocol::Choice>,
+        gone: watch::Receiver<bool>,
+    ) -> Result<std::collections::BTreeMap<String, bool>, String> {
+        if !approvals::required() {
+            return Ok(choices.into_iter().map(|c| (c.key, c.on)).collect());
+        }
+        if !self.has_window() {
+            return Err("This needs the user's approval and no hex window is open. Ask them to open hex and try again.".into());
+        }
+        self.approvals
+            .ask_with(&self.events, caller, title, details, choices, gone)
+            .await
+    }
+
     async fn approve(
         &self,
         caller: &str,
@@ -431,6 +479,7 @@ impl Daemon {
             create,
             branch,
             options,
+            second_opinion: input["second_opinion"].as_bool(),
             team,
         })
     }
@@ -511,6 +560,7 @@ impl Daemon {
             branch,
             options,
             team,
+            second_opinion,
         } = cast;
         let program = self
             .spells
@@ -543,6 +593,7 @@ impl Daemon {
             effort: options.effort,
             prompt: options.prompt,
             team,
+            second_opinion,
         })
     }
 }

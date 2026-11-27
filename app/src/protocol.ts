@@ -194,6 +194,8 @@ export interface Approval {
   title: string;
   details: [string, string][];
   expires_ms: number;
+  /** Options to tick, answered with the approval. */
+  choices?: { key: string; label: string; on: boolean }[];
 }
 
 export const DAEMON_EVENT = "hex://daemon";

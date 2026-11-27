@@ -349,6 +349,10 @@ pub struct SpawnRequest {
     /// Start as this team (see hexd's `teams.rs`).
     #[serde(default)]
     pub team: Option<String>,
+    /// For a team: get a second opinion on its plan without asking again
+    /// (`Some(true)`), never (`Some(false)`), or per settings (`None`).
+    #[serde(default)]
+    pub second_opinion: Option<bool>,
 }
 
 /// A document in a pane: a plan or review an agent wrote, which the user
@@ -388,6 +392,18 @@ pub struct Approval {
     pub details: Vec<(String, String)>,
     /// When it lapses unanswered (Unix ms).
     pub expires_ms: u64,
+    /// Options the user can tick on the card; answered with the approval.
+    #[serde(default)]
+    pub choices: Vec<Choice>,
+}
+
+/// A yes/no option on an approval card ("Second opinion from Codex").
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Choice {
+    pub key: String,
+    pub label: String,
+    /// Ticked to start with.
+    pub on: bool,
 }
 
 /// Client → daemon.
@@ -514,6 +530,9 @@ pub enum ClientMsg {
     Approve {
         id: u64,
         allow: bool,
+        /// The card's choices as answered (key → ticked).
+        #[serde(default)]
+        choices: std::collections::BTreeMap<String, bool>,
     },
     /// Ask Claude Code, run headless by hexd with the user's own login, a
     /// question in the assistant's conversation (started on first use).

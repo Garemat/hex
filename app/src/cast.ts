@@ -4,6 +4,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { open as pickFolder } from "@tauri-apps/plugin-dialog";
 import type { App } from "./app";
+import { config } from "./config";
 import { findPane } from "./layout";
 import { CONVENTION, branchProblem, worktreePath } from "./branches";
 import type { ProjectInfo, RepoDetails, SessionInfo } from "./protocol";
@@ -55,6 +56,8 @@ export function openCast(app: App, onCast: (s: SessionInfo) => void) {
     existing: "",
     spell: app.spells.find((s) => s.name === "claude")?.name ?? app.spells[0]?.name ?? "",
     team: "",
+    /** For a team: a second opinion on its plan (null: ask when it's ready). */
+    second: null as boolean | null,
     busy: "",
     error: "",
   };
@@ -68,7 +71,10 @@ export function openCast(app: App, onCast: (s: SessionInfo) => void) {
   const detail = h("div.detail");
   const spells = h("div.spells", { role: "radiogroup", "aria-label": "Spell" });
   const teams = h("div.spells", { role: "radiogroup", "aria-label": "Team" });
-  const teamSet = h("fieldset", {}, h("legend", {}, "Team"), teams);
+  const secondBox = h("input", { type: "checkbox", id: "castSecond" }) as HTMLInputElement;
+  const secondRow = h("label.appr-choice", {}, secondBox, h("span", {}, ""));
+  secondBox.addEventListener("change", () => (state.second = secondBox.checked));
+  const teamSet = h("fieldset", {}, h("legend", {}, "Team"), teams, secondRow);
   const error = h("div.error", { role: "alert" });
   const go = h("button.btn.primary", { type: "submit" });
 
@@ -226,6 +232,12 @@ export function openCast(app: App, onCast: (s: SessionInfo) => void) {
     const canTeam = !!app.spells.find((s) => s.name === state.spell)?.teams && app.teams.length > 0;
     if (!canTeam) state.team = "";
     teamSet.hidden = !canTeam;
+    // The second opinion is decided now, once, rather than asked later.
+    const sp = config.settings.planning.second_pass;
+    secondRow.hidden = !state.team || sp.when === "never";
+    if (state.second === null) state.second = sp.when === "always";
+    secondBox.checked = state.second;
+    secondRow.lastElementChild!.textContent = `Get a second opinion on the plan from ${sp.runner === "codex" ? "Codex" : "Claude Code"}${sp.model ? ` (${sp.model})` : ""}`;
     teams.replaceChildren(
       pick("None", "Just the agent", state.team === "", () => {
         state.team = "";
@@ -273,7 +285,7 @@ export function openCast(app: App, onCast: (s: SessionInfo) => void) {
       }
       state.busy = "Casting…";
       render();
-      const session = await invoke<SessionInfo>("spawn_session", { spell: state.spell, cwd, cols: 80, rows: 24, team: state.team || null });
+      const session = await invoke<SessionInfo>("spawn_session", { spell: state.spell, cwd, cols: 80, rows: 24, team: state.team || null, secondOpinion: state.team ? state.second : null });
       remember(repo?.root ?? state.folder ?? "");
       dlg.close();
       onCast(session);

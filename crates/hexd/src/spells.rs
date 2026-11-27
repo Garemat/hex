@@ -93,6 +93,8 @@ pub struct Options {
     pub team: Option<String>,
     /// Arguments the team adds (worked out at each launch).
     pub extra: Vec<String>,
+    /// The second-opinion choice made when it started (kept for restore).
+    pub second_opinion: Option<bool>,
 }
 
 impl Options {
@@ -108,6 +110,7 @@ impl Options {
             prompt: keep(&req.prompt),
             team: keep(&req.team),
             extra: Vec::new(),
+            second_opinion: req.second_opinion,
         }
     }
 }

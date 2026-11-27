@@ -5,7 +5,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import type { App } from "./app";
-import { unifiedDiff } from "./diff";
+import { describeEdit } from "./diff";
 import { renderMarkdown } from "./markdown";
 import type { PaneNode } from "./protocol";
 import { basename, h, sessionLabel, tilde, toast } from "./ui";
@@ -98,15 +98,15 @@ async function save(st: DocState): Promise<boolean> {
 async function send(app: App, st: DocState, session: string) {
   if (!(await save(st))) return;
   const name = basename(st.path);
-  const diff = unifiedDiff(st.baseline, st.text, name);
-  if (!diff) return toast("Nothing to send: it matches what the agent last saw.");
+  const edit = describeEdit(st.baseline, st.text, name);
+  if (!edit) return toast("Nothing to send: it matches what the agent last saw.");
   const plan = name === "PLAN.md";
+  const version = st.revision ? ` (now revision ${st.revision})` : "";
+  const changes = edit.rewrite
+    ? [`I rewrote ${name}${version} in hex. The new version in full:`, "", "````markdown", edit.body, "````"]
+    : [`I edited ${name}${version} in hex. My changes:`, "", "```diff", edit.body, "```"];
   const message = [
-    `I edited ${name}${st.revision ? ` (now revision ${st.revision})` : ""} in hex. My changes:`,
-    "",
-    "```diff",
-    diff,
-    "```",
+    ...changes,
     "",
     plan
       ? "Take these into account: keep my edits, adjust anything in the plan that depends on them, and save it with save_plan."

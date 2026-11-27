@@ -8,8 +8,9 @@
 //! This is consent, not a sandbox: it keeps a model from acting without
 //! you, but any program running as you can reach hexd's socket anyway.
 
-use hex_protocol::{Approval, DaemonMsg};
+use hex_protocol::{Approval, Choice, DaemonMsg};
 use parking_lot::Mutex;
+use std::collections::BTreeMap;
 use std::{
     collections::HashMap,
     path::PathBuf,
@@ -18,13 +19,16 @@ use std::{
 };
 use tokio::sync::{broadcast, oneshot, watch};
 
+/// Allowed or not, and the card's choices as answered.
+type Answer = (bool, BTreeMap<String, bool>);
+
 /// How long a card waits for an answer.
 const LAPSE: Duration = Duration::from_secs(10 * 60);
 
 #[derive(Default)]
 pub struct Approvals {
     next: AtomicU64,
-    pending: Mutex<HashMap<u64, (Approval, oneshot::Sender<bool>)>>,
+    pending: Mutex<HashMap<u64, (Approval, oneshot::Sender<Answer>)>>,
 }
 
 impl Approvals {
@@ -42,9 +46,9 @@ impl Approvals {
 
     /// Answer approval `id`. Each can be answered once; later answers (from
     /// another window, say) do nothing.
-    pub fn answer(&self, id: u64, allow: bool) {
+    pub fn answer(&self, id: u64, allow: bool, choices: BTreeMap<String, bool>) {
         if let Some((_, reply)) = self.pending.lock().remove(&id) {
-            let _ = reply.send(allow);
+            let _ = reply.send((allow, choices));
         }
     }
 
@@ -56,8 +60,26 @@ impl Approvals {
         caller: &str,
         title: String,
         details: Vec<(String, String)>,
-        mut gone: watch::Receiver<bool>,
+        gone: watch::Receiver<bool>,
     ) -> Result<(), String> {
+        self.ask_with(events, caller, title, details, Vec::new(), gone)
+            .await
+            .map(|_| ())
+    }
+
+    /// [`ask`](Self::ask) with options to tick; returns how they were
+    /// answered (a choice left out keeps its starting value).
+    pub async fn ask_with(
+        &self,
+        events: &broadcast::Sender<DaemonMsg>,
+        caller: &str,
+        title: String,
+        details: Vec<(String, String)>,
+        choices: Vec<Choice>,
+        mut gone: watch::Receiver<bool>,
+    ) -> Result<BTreeMap<String, bool>, String> {
+        let defaults: BTreeMap<String, bool> =
+            choices.iter().map(|c| (c.key.clone(), c.on)).collect();
         let id = self.next.fetch_add(1, Ordering::Relaxed) + 1;
         let approval = Approval {
             id,
@@ -69,6 +91,7 @@ impl Approvals {
             title,
             details,
             expires_ms: crate::session::now_ms() + LAPSE.as_millis() as u64,
+            choices,
         };
         let (reply, answer) = oneshot::channel();
         self.pending.lock().insert(id, (approval.clone(), reply));
@@ -76,8 +99,14 @@ impl Approvals {
 
         let outcome = tokio::select! {
             answer = answer => match answer {
-                Ok(true) => Ok(()),
-                Ok(false) => Err("The user declined. Don't retry unless they ask; ask what they'd like instead.".to_string()),
+                Ok((true, mut picked)) => {
+                    // Only the card's own choices, defaulting to how they started.
+                    picked.retain(|k, _| defaults.contains_key(k));
+                    let mut out = defaults.clone();
+                    out.extend(picked);
+                    Ok(out)
+                }
+                Ok((false, _)) => Err("The user declined. Don't retry unless they ask; ask what they'd like instead.".to_string()),
                 Err(_) => Err("The approval was withdrawn.".to_string()),
             },
             () = tokio::time::sleep(LAPSE) => Err("Nobody answered within 10 minutes, so nothing was done.".to_string()),
@@ -132,8 +161,8 @@ mod tests {
             panic!("expected a request")
         };
         assert_eq!(approvals.pending().len(), 1);
-        approvals.answer(approval.id, true);
-        approvals.answer(approval.id, false); // too late; ignored
+        approvals.answer(approval.id, true, Default::default());
+        approvals.answer(approval.id, false, Default::default()); // too late; ignored
         assert_eq!(ask.await.unwrap(), Ok(()));
         assert!(matches!(
             seen.recv().await.unwrap(),

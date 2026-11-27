@@ -683,3 +683,6 @@ dialog.consent p.consent-note { font-size: 12px; color: var(--faint); }
 .approval.task.running .appr-who { color: var(--working); }
 .approval.task.failed { border-color: color-mix(in oklch, var(--attention) 55%, var(--line)); }
 .task-detail { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.appr-choice { display: flex; align-items: center; gap: 8px; font-size: 12.5px; cursor: pointer; }
+.appr-choice input { accent-color: var(--accent); width: 15px; height: 15px; }
+fieldset .appr-choice { margin-top: 8px; }

@@ -38,6 +38,7 @@ async fn spawn_session(
     cols: u16,
     rows: u16,
     team: Option<String>,
+    second_opinion: Option<bool>,
 ) -> CmdResult<SessionInfo> {
     client
         .spawn(SpawnRequest {
@@ -46,6 +47,7 @@ async fn spawn_session(
             cols,
             rows,
             team: team.filter(|t| !t.is_empty()),
+            second_opinion,
             ..SpawnRequest::default()
         })
         .await
@@ -180,8 +182,13 @@ async fn send_text(
 
 /// Allow or refuse an action a model asked for.
 #[tauri::command]
-fn approve(client: State<'_, DaemonClient>, id: u64, allow: bool) -> CmdResult<()> {
-    client.approve(id, allow)
+fn approve(
+    client: State<'_, DaemonClient>,
+    id: u64,
+    allow: bool,
+    choices: Option<std::collections::BTreeMap<String, bool>>,
+) -> CmdResult<()> {
+    client.approve(id, allow, choices.unwrap_or_default())
 }
 
 /// This build's id, to compare with the running hexd's.

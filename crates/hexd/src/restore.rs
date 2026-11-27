@@ -34,6 +34,8 @@ pub struct Saved {
     pub effort: Option<String>,
     #[serde(default)]
     pub team: Option<String>,
+    #[serde(default)]
+    pub second_opinion: Option<bool>,
 }
 
 impl Saved {
@@ -53,6 +55,7 @@ impl Saved {
             model: options.model.clone(),
             effort: options.effort.clone(),
             team: options.team.clone(),
+            second_opinion: options.second_opinion,
         }
     }
 }
@@ -200,6 +203,7 @@ mod tests {
             model: None,
             effort: None,
             team: None,
+            second_opinion: None,
         }
     }
 

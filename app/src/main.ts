@@ -24,6 +24,7 @@ import { GLOBAL_ACTIONS, actionFor } from "./keys";
 import { initInstructions, instructionsFocusChanged, toggleInstructions } from "./instructions";
 import { clearApprovals, resolveApproval, showApproval, showTask } from "./approvals";
 import { docChanged, initDocPanes, refreshDocPanes } from "./docpane";
+import { setDocOpener } from "./termlinks";
 import { initAssistant, toggleAssistant } from "./assistant";
 import { openSearch } from "./search";
 import { openSettings } from "./settings";
@@ -455,10 +456,13 @@ initDocPanes((path) =>
   ),
 );
 
-/** Show a document in a pane beside its session (once). */
+/** Show a document in a pane beside its session (once), and bring it into view. */
 function openDocument(path: string, session: string | null) {
   if (L.openDoc(app.ws, { path, session })) app.layoutChanged();
+  const at = L.paneShowingDoc(app.ws, path);
+  if (at && at.tab !== app.ws.active) app.switchTab(at.tab);
 }
+setDocOpener(openDocument);
 initInstructions($<HTMLElement>("#instructions"), () => {
   const id = focusedSession();
   return (id && sessions.get(id)) || null;

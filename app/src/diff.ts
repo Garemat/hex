@@ -31,6 +31,17 @@ function ops(a: string[], b: string[]): Op[] {
 
 const split = (text: string) => (text.endsWith("\n") ? text.slice(0, -1) : text).split("\n");
 
+/**
+ * How to tell an agent about an edit: the diff for an edit, the new text in
+ * full for a rewrite (where a diff is every old line removed then every new
+ * one added: longer and harder to read). `null` when nothing changed.
+ */
+export function describeEdit(before: string, after: string, name: string): { rewrite: boolean; body: string } | null {
+  const diff = unifiedDiff(before, after, name);
+  if (!diff) return null;
+  return diff.length > after.length ? { rewrite: true, body: after.trimEnd() } : { rewrite: false, body: diff };
+}
+
 /** A unified diff of `before` → `after` with `context` lines around each change; "" when equal. */
 export function unifiedDiff(before: string, after: string, name = "file", context = 2): string {
   if (before === after) return "";

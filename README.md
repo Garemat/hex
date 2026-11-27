@@ -383,9 +383,12 @@ and what it used when it's done.
 
 Read the document rendered, or **Edit** it in place (`Ctrl+S` saves; a
 saved `PLAN.md` becomes a new plan revision). **Send changes to …** saves
-and sends your edits to the agent as a diff, so it sees exactly what you
-changed rather than a description of it. hex only sends when the agent is
-waiting for a prompt.
+and sends your edits to the agent: a small edit as a diff, so it sees
+exactly what you changed, and a rewrite as the new text in full. hex only
+sends when the agent is waiting for a prompt.
+
+Markdown files you Ctrl+click in a terminal open the same way, in a pane
+beside that session (right-click → **Open in its app** for your editor).
 
 #### Second opinion
 
@@ -396,7 +399,10 @@ folder, on your own login, once per plan revision, and writes the result
 to `REVIEW.md`; the planner then reconciles it into the plan. Set it up in
 **Settings → Assistant → Second opinion on plans**:
 
-- **When**: ask each time (a card, the default), always, or never.
+- **When**: ask each time (the default), always, or never. "Ask" is
+  answered when the team starts: the card that starts it (or the cast
+  dialog) has a "Get a second opinion" box, so a team that finishes later
+  doesn't need another card.
 - **How**: review the plan (cheaper), or plan independently and compare
   (catches more, about twice the tokens).
 - **Who**: Codex (`codex exec`) or Claude Code (`claude -p`), so a Claude

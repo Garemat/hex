@@ -143,6 +143,7 @@ pub fn specs() -> Vec<ToolSpec> {
                     "model": {"type": "string", "description": "Model for the agent, as its CLI names it (e.g. 'opus', 'sonnet', 'haiku' for Claude Code)."},
                     "effort": {"type": "string", "description": "Effort level for the agent (low, medium, high, xhigh, max)."},
                     "prompt": {"type": "string", "description": "First message for the agent: a complete brief (goal, constraints, what's decided)."},
+                    "second_opinion": {"type": "boolean", "description": "For a planning team: whether its plan gets a second opinion from another provider. Leave out to let the user choose on the approval card."},
                     "team": {"type": "string", "description": "Start as a team (Claude Code or Codex): 'plan' to plan work before building it (a strong model plans and saves PLAN.md, a cheap researcher does lookups), or 'build' to build with a planning agent on hand. A team sets its own model and effort; leave those out."},
                 },
             }),
