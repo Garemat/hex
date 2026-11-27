@@ -81,10 +81,28 @@ async fn start_with(dir: tempfile::TempDir, real_claude: bool) -> Daemon {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
+    // And for Codex as a second-pass runner: note the arguments, write a
+    // review to the -o file, report usage like `codex exec --json`.
+    let codex = bin.join("codex");
+    std::fs::write(
+        &codex,
+        "#!/bin/sh\necho \"$@\" >> \"$(dirname \"$0\")/codex-calls\"\nout=''\nwhile [ $# -gt 0 ]; do [ \"$1\" = -o ] && out=\"$2\"; shift; done\nprintf 'Finding: no rollback plan.\\n' > \"$out\"\necho '{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":5000,\"cached_input_tokens\":1000,\"output_tokens\":300}}'\n",
+    )
+    .unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
     let spells = format!(
-        "{SPELLS}\n[spells.fakeclaude]\ncmd = {:?}\nresume = \"none\"\n",
-        fake.to_string_lossy()
+        "{SPELLS}\n[spells.fakeclaude]\ncmd = {:?}\nresume = \"none\"\n\n[spells.codex]\ncmd = {:?}\nresume = \"none\"\n",
+        fake.to_string_lossy(),
+        codex.to_string_lossy()
     );
+    std::fs::write(
+        dir.path().join("hex/settings.toml"),
+        "[planning.second_pass]\nwhen = \"always\"\nrunner = \"codex\"\nmodel = \"gpt-test\"\n",
+    )
+    .unwrap();
     std::fs::write(dir.path().join("hex/spells.toml"), spells).unwrap();
     let addr = dir.path().join("hexd.sock").to_string_lossy().into_owned();
 
@@ -920,6 +938,120 @@ async fn teams_launch_and_save_plans() {
     assert_eq!(
         std::fs::read_to_string(folder.join("PLAN.md")).unwrap(),
         "# SCM\n\nUse GitHub.\n"
+    );
+    let _ = mcp.kill().await;
+}
+
+/// The second pass: another provider reviews the saved plan, once per
+/// revision, read-only, and the review lands in REVIEW.md.
+#[tokio::test]
+async fn second_opinion_reviews_the_plan_once_per_revision() {
+    let d = start().await;
+    let (mut r, mut w) = transport::connect_to(&d.addr).await.unwrap();
+    let root = d.dir.as_ref().unwrap().path().to_path_buf();
+    let folder = root.join("work");
+    std::fs::create_dir_all(&folder).unwrap();
+    let id = spawn(&mut r, &mut w, 1, "echo", &folder).await;
+
+    let mut mcp = tokio::process::Command::new(env!("CARGO_BIN_EXE_hexd"))
+        .args(["mcp", "--team"])
+        .env("HEX_SOCKET", &d.addr)
+        .env("HEX_SESSION_ID", id.to_string())
+        .env("HEX_CONFIG_DIR", root.join("hex"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    let mut stdin = mcp.stdin.take().unwrap();
+    let mut lines = tokio::io::BufReader::new(mcp.stdout.take().unwrap()).lines();
+    let mut call = async |n: u64, method: &str, params: serde_json::Value| -> serde_json::Value {
+        let msg =
+            serde_json::json!({"jsonrpc": "2.0", "id": n, "method": method, "params": params});
+        stdin
+            .write_all(format!("{msg}\n").as_bytes())
+            .await
+            .unwrap();
+        let line = timeout(Duration::from_secs(10), lines.next_line())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        serde_json::from_str(&line).unwrap()
+    };
+    let tools = call(1, "tools/list", serde_json::json!({})).await;
+    assert!(tools.to_string().contains("second_opinion"));
+
+    let early = call(
+        2,
+        "tools/call",
+        serde_json::json!({"name": "second_opinion", "arguments": {"brief": "x"}}),
+    )
+    .await;
+    assert!(
+        early["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("save the plan")
+    );
+
+    call(
+        3,
+        "tools/call",
+        serde_json::json!({"name": "save_plan", "arguments": {"plan": "# Plan\n\nShip it."}}),
+    )
+    .await;
+    let review = call(
+        4,
+        "tools/call",
+        serde_json::json!({"name": "second_opinion",
+        "arguments": {"brief": "Ship the thing.", "files": ["README.md"]}}),
+    )
+    .await;
+    let text = review["result"]["content"][0]["text"].as_str().unwrap();
+    assert_eq!(review["result"]["isError"], false, "{text}");
+    assert!(
+        text.contains("Codex (gpt-test) gave its review of revision 1"),
+        "{text}"
+    );
+    assert!(
+        text.contains("5k input (1k cached), 300 output") && text.contains("no rollback plan"),
+        "{text}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(folder.join("REVIEW.md")).unwrap(),
+        "Finding: no rollback plan.\n"
+    );
+    let calls = std::fs::read_to_string(root.join("bin/codex-calls")).unwrap();
+    assert!(
+        calls.contains("exec -s read-only --ephemeral") && calls.contains("-m gpt-test"),
+        "{calls}"
+    );
+    assert!(
+        calls.contains("Ship it.") && calls.contains("README.md"),
+        "the prompt carries the plan and files"
+    );
+
+    let again = call(
+        5,
+        "tools/call",
+        serde_json::json!({"name": "second_opinion", "arguments": {"brief": "again"}}),
+    )
+    .await;
+    assert!(
+        again["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("already had its second opinion")
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("bin/codex-calls"))
+            .unwrap()
+            .lines()
+            .filter(|l| l.starts_with("exec "))
+            .count(),
+        1,
+        "one run per revision"
     );
     let _ = mcp.kill().await;
 }

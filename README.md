@@ -374,6 +374,26 @@ role = "quick"
 tools = "research"      # read | research | all
 ```
 
+#### Second opinion
+
+A model from another provider catches gotchas one model misses. Once a
+planning team has saved its plan, it asks hex for a second opinion
+(`second_opinion`). hex runs the other tool read-only in the project
+folder, on your own login, once per plan revision, and writes the result
+to `REVIEW.md`; the planner then reconciles it into the plan. Set it up in
+**Settings → Assistant → Second opinion on plans**:
+
+- **When**: ask each time (a card, the default), always, or never.
+- **How**: review the plan (cheaper), or plan independently and compare
+  (catches more, about twice the tokens).
+- **Who**: Codex (`codex exec`) or Claude Code (`claude -p`), so a Claude
+  plan can be checked by GPT and the other way round. Install and sign in
+  to that tool first.
+- **Model**: empty for the tool's default.
+
+A small review with Codex took about 18 seconds and 51k input tokens
+(48k of them cached, mostly Codex's own instructions).
+
 ### hex's tools over MCP
 
 `hexd mcp` serves the assistant's tools (list sessions, search them, read a

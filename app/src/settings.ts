@@ -396,6 +396,13 @@ function assistant(): HTMLElement[] {
   confirm.addEventListener("change", () => set((x) => (x.confirm = confirm.checked ? "always" : "never")));
   const workFolder = text(a.work_folder, "New projects go in", "~/hex/work", null, (v) => set((x) => (x.work_folder = v)));
 
+  const sp = config.settings.planning.second_pass;
+  const setPass = (change: (p: typeof sp) => void) => save((s) => change(s.planning.second_pass));
+  const passWhen = select(sp.when, [["ask", "Ask each time"], ["always", "Always"], ["never", "Never"]], "When", (v) => setPass((p) => (p.when = v)));
+  const passMode = select(sp.mode, [["review", "Review the plan"], ["independent", "Plan independently"]], "How", (v) => setPass((p) => (p.mode = v)));
+  const passRunner = select(sp.runner, [["codex", "Codex"], ["claude", "Claude Code"]], "Who", (v) => setPass((p) => (p.runner = v)));
+  const passModel = text(sp.model, "Second opinion model", sp.runner === "codex" ? "Codex's default" : "e.g. opus", null, (v) => setPass((p) => (p.model = v)));
+
   const result = h("div.preview", { "aria-live": "polite" });
   const test = h("button.btn", { type: "button" }, "Test");
   test.addEventListener("click", () => {
@@ -434,6 +441,16 @@ function assistant(): HTMLElement[] {
         confirm,
       ),
       row("New projects go in", "Folder for new work the assistant starts. Each project gets its own git folder.", workFolder),
+    ),
+    h(
+      "fieldset",
+      {},
+      h("legend", {}, "Second opinion on plans"),
+      h("div.preview", {}, "When a planning team saves a plan, a model from another provider can look it over to catch what one model misses. It runs read-only in the project folder on your own login, once per plan revision, and the result goes in REVIEW.md. It uses a lot of tokens on that provider's plan."),
+      row("When", "Ask shows a card each time, so you decide per plan", passWhen),
+      row("How", "A review is cheaper; an independent plan catches more, at about twice the tokens", passMode),
+      row("Who", "Runs on that tool's login; install and sign in to it first", passRunner),
+      row("Model", "Leave empty for the tool's default", passModel),
     ),
   ];
 }

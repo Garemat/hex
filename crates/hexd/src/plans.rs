@@ -15,6 +15,47 @@ fn revisions_dir(state: &Path, folder: &Path) -> PathBuf {
     state.join("plans").join(key)
 }
 
+/// The newest saved revision of `folder`'s plan: (number, text).
+pub fn latest(folder: &Path) -> Option<(u32, String)> {
+    latest_in(&crate::workspace::state_dir()?, folder)
+}
+
+fn latest_in(state: &Path, folder: &Path) -> Option<(u32, String)> {
+    let dir = revisions_dir(state, folder);
+    let n = std::fs::read_dir(&dir)
+        .ok()?
+        .flatten()
+        .filter_map(|e| {
+            e.file_name()
+                .to_str()?
+                .strip_suffix(".md")?
+                .parse::<u32>()
+                .ok()
+        })
+        .max()?;
+    Some((
+        n,
+        std::fs::read_to_string(dir.join(format!("{n}.md"))).ok()?,
+    ))
+}
+
+/// The second opinion already given on revision `n`, if any (one per revision).
+pub fn review(folder: &Path, n: u32) -> Option<String> {
+    let dir = revisions_dir(&crate::workspace::state_dir()?, folder);
+    std::fs::read_to_string(dir.join(format!("review-{n}.txt"))).ok()
+}
+
+/// Keep the second opinion on revision `n`.
+pub fn save_review(folder: &Path, n: u32, text: &str) -> anyhow::Result<()> {
+    let Some(state) = crate::workspace::state_dir() else {
+        return Ok(());
+    };
+    let dir = revisions_dir(&state, folder);
+    std::fs::create_dir_all(&dir)?;
+    std::fs::write(dir.join(format!("review-{n}.txt")), text)?;
+    Ok(())
+}
+
 /// Save `plan` as `folder/PLAN.md` and as a new revision; returns its number.
 pub fn save(folder: &Path, plan: &str) -> anyhow::Result<u32> {
     save_in(crate::workspace::state_dir().as_deref(), folder, plan)
@@ -63,6 +104,10 @@ mod tests {
             "# Plan\n\nv2\n"
         );
         let dir = revisions_dir(state.path(), folder.path());
+        assert_eq!(
+            latest_in(state.path(), folder.path()).unwrap(),
+            (2, "# Plan\n\nv2\n".into())
+        );
         assert!(
             std::fs::read_to_string(dir.join("1.md"))
                 .unwrap()

@@ -126,6 +126,10 @@ You are planning, not building. Work out the goal, look at what exists, make the
 plan with hex's save_plan tool (it writes PLAN.md). Keep the plan short and concrete: goal, decisions and \
 why, steps, risks, open questions.
 
+Once the plan is saved, if a second_opinion tool is available, call it once with a complete brief (goal, \
+constraints, what's decided, the files that matter), then reconcile its findings into the plan with \
+save_plan.
+
 Spend tokens where they change the answer. Read only what the plan needs. Hand the researcher a precise \
 question only when a lookup would otherwise take you many steps (docs, comparing libraries); never to \
 repeat reading you've done. Don't edit code."""
@@ -148,7 +152,7 @@ delegate small changes; just make them."""
 
 [teams.build.agents.planner]
 description = "Plans multi-step work before it's built. Use proactively when the user asks to plan or the change spans several steps or files. Give it the goal, constraints and what's decided."
-prompt = "You plan software work. Look at what exists, decide, then save the plan with hex's save_plan tool: goal, decisions and why, steps, risks, open questions. Reply with a short summary and say it's in PLAN.md."
+prompt = "You plan software work. Look at what exists, decide, then save the plan with hex's save_plan tool: goal, decisions and why, steps, risks, open questions. If a second_opinion tool is available, call it once with a complete brief, then reconcile its findings into the plan with save_plan. Reply with a short summary and say it's in PLAN.md."
 role = "planner"
 effort = "high"
 tools = "research"
@@ -341,6 +345,11 @@ impl Teams {
             "-c".to_owned(),
             r#"mcp_servers.hex.tools.save_plan.approval_mode="approve""#.to_owned(),
             "-c".to_owned(),
+            r#"mcp_servers.hex.tools.second_opinion.approval_mode="approve""#.to_owned(),
+            // A second opinion can take minutes; Codex's default is 60s.
+            "-c".to_owned(),
+            "mcp_servers.hex.tool_timeout_sec=1200".to_owned(),
+            "-c".to_owned(),
             format!(
                 "mcp_servers.hex.env={{ HEX_SOCKET = {}, HEX_SESSION_ID = {} }}",
                 toml_str(ctx.socket),
@@ -390,7 +399,7 @@ fn write_claude_agents(
             Tools::All => vec![],
         };
         if a.saves_plan && !tools.is_empty() {
-            tools.push("mcp__hex__save_plan");
+            tools.extend(["mcp__hex__save_plan", "mcp__hex__second_opinion"]);
         }
         if !tools.is_empty() {
             front.push(format!("tools: {}", q(&tools.join(", "))));

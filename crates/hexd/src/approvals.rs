@@ -94,14 +94,18 @@ impl Approvals {
 
 /// A value from settings.toml's `[assistant]` table (the app writes it).
 pub fn setting(key: &str) -> Option<String> {
-    let path: PathBuf = crate::spells::config_path()?.with_file_name("settings.toml");
-    let text = std::fs::read_to_string(path).ok()?;
-    let value: toml::Value = toml::from_str(&text).ok()?;
-    value
-        .get("assistant")?
-        .get(key)?
-        .as_str()
-        .map(str::to_owned)
+    setting_at(&["assistant", key])
+}
+
+/// A string from settings.toml at `path` (e.g. `["planning", "second_pass", "when"]`).
+pub fn setting_at(path: &[&str]) -> Option<String> {
+    let file: PathBuf = crate::spells::config_path()?.with_file_name("settings.toml");
+    let text = std::fs::read_to_string(file).ok()?;
+    let mut value: toml::Value = toml::from_str(&text).ok()?;
+    for key in path {
+        value = value.get(key)?.clone();
+    }
+    value.as_str().map(str::to_owned)
 }
 
 /// Whether actions need approval: `assistant.confirm`, "always" (the

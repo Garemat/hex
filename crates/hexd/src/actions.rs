@@ -6,8 +6,8 @@
 //! the exact text), and what was shown is what runs.
 
 use crate::daemon::Daemon;
-use crate::plans;
 use crate::{approvals, repo, session::Session, spells::Options};
+use crate::{plans, second};
 use hex_protocol::{
     AgentState, DaemonMsg, SessionId, SessionInfo, SpawnRequest,
     assistant::{label, resolve, short},
@@ -176,6 +176,88 @@ impl Daemon {
                 Ok(format!(
                     "Saved as PLAN.md (revision {revision}) in {}. Refer to PLAN.md rather than repeating it.",
                     info.cwd.as_deref().map(tilde).unwrap_or_default()
+                ))
+            }
+            "second_opinion" => {
+                let from = from.ok_or("second_opinion only works inside a session hex started")?;
+                let info = self.session(&from).ok_or("that session has closed")?.info();
+                let folder = info.cwd.clone().ok_or("this session has no folder")?;
+                let policy = second::Policy::load();
+                if policy.when == second::When::Never {
+                    return Err(
+                        "the second pass is turned off in hex's settings; carry on without it"
+                            .into(),
+                    );
+                }
+                let (revision, plan) =
+                    plans::latest(&folder).ok_or("save the plan with save_plan first")?;
+                if let Some(done) = plans::review(&folder, revision) {
+                    return Ok(format!(
+                        "Revision {revision} already had its second opinion (one per revision):\n\n{}",
+                        second::for_lead(&done)
+                    ));
+                }
+                let brief = text("brief").unwrap_or("(no brief given)").to_owned();
+                let files: Vec<String> = input["files"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|f| f.as_str().map(str::to_owned))
+                    .collect();
+                let mode = if policy.independent {
+                    "independent plan"
+                } else {
+                    "review"
+                };
+                if policy.when == second::When::Ask {
+                    let details = vec![
+                        (
+                            "Session".into(),
+                            format!("{} ({})", label(&info), short(info.id)),
+                        ),
+                        ("Plan".into(), format!("PLAN.md, revision {revision}")),
+                        ("Mode".into(), mode.into()),
+                        (
+                            "Runs".into(),
+                            format!("{}, read-only, in {}", policy.who(), tilde(&folder)),
+                        ),
+                        ("Brief".into(), brief.clone()),
+                    ];
+                    let title = format!("Get a second opinion from {}", policy.who());
+                    // "ask" asks even when other actions don't: it's spend on
+                    // another subscription.
+                    if !self.has_window() {
+                        return Err("The second pass needs approval and no hex window is open; carry on without it.".into());
+                    }
+                    self.approvals
+                        .ask(&self.events, caller, title, details, gone)
+                        .await?;
+                }
+                let prompt = second::prompt(&policy, &plan, &brief, &files);
+                let outcome = second::run(&self.spells, &policy, &folder, &prompt).await?;
+                let file = policy.file_name();
+                let saved = {
+                    let (folder, file, text) = (folder.clone(), file.clone(), outcome.text.clone());
+                    tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+                        std::fs::write(folder.join(&file), format!("{}\n", text.trim_end()))?;
+                        plans::save_review(&folder, revision, &text)
+                    })
+                    .await
+                    .map_err(|e| e.to_string())?
+                };
+                if let Err(e) = saved {
+                    tracing::warn!("couldn't save the second opinion: {e:#}");
+                }
+                let used = outcome
+                    .usage
+                    .map(|u| format!(", using {u}"))
+                    .unwrap_or_default();
+                Ok(format!(
+                    "{} gave its {mode} of revision {revision}{used}; saved to {file}.\n\n{}\n\n\
+                     Now reconcile: update the plan with save_plan where it's right, and say briefly where you \
+                     disagree and why. Don't ask for another second opinion on the same plan.",
+                    policy.who(),
+                    second::for_lead(&outcome.text)
                 ))
             }
             other => Err(format!("there is no tool called {other}")),

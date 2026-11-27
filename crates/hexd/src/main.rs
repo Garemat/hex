@@ -16,6 +16,7 @@ mod osc;
 mod plans;
 mod repo;
 mod restore;
+mod second;
 mod session;
 mod spells;
 mod teams;

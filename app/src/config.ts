@@ -60,6 +60,16 @@ export interface Settings {
     prices: Record<string, Price>;
   };
   assistant: AssistantSettings;
+  planning: { second_pass: SecondPass };
+}
+
+/** A second model from another provider looks at a team's plan. hexd reads this. */
+export interface SecondPass {
+  when: "always" | "ask" | "never";
+  mode: "review" | "independent";
+  runner: "codex" | "claude";
+  /** Empty for the runner's default. */
+  model: string;
 }
 
 /** Who answers the assistant: Claude Code with your login, the Claude API, or any OpenAI-compatible server. */
@@ -99,6 +109,7 @@ export const DEFAULT_SETTINGS: Settings = {
   links: { require_modifier: true },
   usage: { footer: "tokens", context_windows: {}, prices: {} },
   assistant: { provider: "claude_code", model: "haiku", base_url: "", acknowledged: false, confirm: "always", work_folder: "" },
+  planning: { second_pass: { when: "ask", mode: "review", runner: "codex", model: "" } },
 };
 
 export const config = {
@@ -157,6 +168,7 @@ export async function loadConfig() {
     links: { ...d.links, ...got.links },
     usage: { ...d.usage, ...got.usage },
     assistant: { ...d.assistant, ...got.assistant },
+    planning: { second_pass: { ...d.planning.second_pass, ...got.planning?.second_pass } },
   };
   config.settingsPath = loaded.path;
   config.problems = [...(loaded.problem ? [loaded.problem] : []), ...themes.problems, ...layouts.problems];

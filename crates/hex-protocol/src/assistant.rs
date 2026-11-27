@@ -26,15 +26,29 @@ pub fn is_write(name: &str) -> bool {
 
 /// Tools for agents in a team session (hexd mcp --team).
 pub fn team_specs() -> Vec<ToolSpec> {
-    vec![ToolSpec {
-        name: "save_plan",
-        description: "Save the plan for this session's work. hex writes it to PLAN.md in the session's folder (it works even when your own workspace is read-only) and keeps each revision, so the next session (a builder) can start from it. Send the whole plan each time: goal, decisions and why, steps, risks, open questions. Then point to PLAN.md instead of repeating it.",
-        schema: json!({
-            "type": "object",
-            "properties": {"plan": {"type": "string", "description": "The full plan, in markdown."}},
-            "required": ["plan"],
-        }),
-    }]
+    vec![
+        ToolSpec {
+            name: "save_plan",
+            description: "Save the plan for this session's work. hex writes it to PLAN.md in the session's folder (it works even when your own workspace is read-only) and keeps each revision, so the next session (a builder) can start from it. Send the whole plan each time: goal, decisions and why, steps, risks, open questions. Then point to PLAN.md instead of repeating it.",
+            schema: json!({
+                "type": "object",
+                "properties": {"plan": {"type": "string", "description": "The full plan, in markdown."}},
+                "required": ["plan"],
+            }),
+        },
+        ToolSpec {
+            name: "second_opinion",
+            description: "Have a second model from another provider look at the plan last saved with save_plan, to catch gotchas one model misses. Call it once, after saving a plan worth checking; it can take a few minutes. Give it a brief: the goal, constraints and what's decided, and the files that matter, so it doesn't rediscover them. It returns the review (also saved to REVIEW.md); then reconcile: update the plan with save_plan where it's right, and say where you disagree and why.",
+            schema: json!({
+                "type": "object",
+                "properties": {
+                    "brief": {"type": "string", "description": "What the reviewer needs to know: goal, constraints, what's decided."},
+                    "files": {"type": "array", "items": {"type": "string"}, "description": "The few files worth reading (paths in the project), if any."},
+                },
+                "required": ["brief"],
+            }),
+        },
+    ]
 }
 
 /// Tools that only read sessions.
@@ -175,6 +189,7 @@ pub fn describe(name: &str, input: &Value, sessions: &[SessionInfo]) -> String {
         }
         "send_prompt" => format!("Asked to send a message to {}", session()),
         "save_plan" => "Saved the plan".into(),
+        "second_opinion" => "Asked for a second opinion on the plan".into(),
         other => format!("Used {other}"),
     }
 }

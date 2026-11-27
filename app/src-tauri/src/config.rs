@@ -533,6 +533,39 @@ pub struct Settings {
     pub links: Links,
     pub usage: UsageSettings,
     pub assistant: AssistantSettings,
+    pub planning: PlanningSettings,
+}
+
+/// Planning teams. hexd reads this.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PlanningSettings {
+    pub second_pass: SecondPass,
+}
+
+/// A second model from another provider looks at a team's plan.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SecondPass {
+    /// "always", "ask" or "never".
+    pub when: String,
+    /// "review" (critique the plan) or "independent" (plan separately).
+    pub mode: String,
+    /// "codex" or "claude".
+    pub runner: String,
+    /// Empty for the runner's default.
+    pub model: String,
+}
+
+impl Default for SecondPass {
+    fn default() -> Self {
+        Self {
+            when: "ask".into(),
+            mode: "review".into(),
+            runner: "codex".into(),
+            model: String::new(),
+        }
+    }
 }
 
 impl Default for Settings {
@@ -544,6 +577,7 @@ impl Default for Settings {
             links: Links::default(),
             usage: UsageSettings::default(),
             assistant: AssistantSettings::default(),
+            planning: PlanningSettings::default(),
         }
     }
 }

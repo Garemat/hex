@@ -32,7 +32,12 @@ pub struct Scope {
 impl Scope {
     fn tools(self) -> Vec<assistant::ToolSpec> {
         if self.team {
-            return assistant::team_specs();
+            // No second_opinion when settings turn the second pass off.
+            let second = crate::second::Policy::load().when != crate::second::When::Never;
+            return assistant::team_specs()
+                .into_iter()
+                .filter(|t| second || t.name != "second_opinion")
+                .collect();
         }
         assistant::specs()
             .into_iter()
