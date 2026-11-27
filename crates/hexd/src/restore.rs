@@ -120,7 +120,7 @@ pub fn claude_dir() -> Option<PathBuf> {
 /// Claude's folder name for a project: the real path with every
 /// non-alphanumeric character replaced by `-`.
 fn project_key(cwd: &Path) -> String {
-    let real = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
+    let real = dunce::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
     real.to_string_lossy()
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })

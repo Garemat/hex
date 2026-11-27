@@ -180,8 +180,15 @@ fn defaults() -> Vec<Spell> {
     ]
 }
 
+/// Overrides hex's config folder (tests, portable setups).
+pub const ENV_CONFIG_DIR: &str = "HEX_CONFIG_DIR";
+
 pub fn config_path() -> Option<PathBuf> {
-    dirs::config_dir().map(|d| d.join("hex").join("spells.toml"))
+    let dir = match std::env::var_os(ENV_CONFIG_DIR) {
+        Some(dir) if !dir.is_empty() => PathBuf::from(dir),
+        _ => dirs::config_dir()?.join("hex"),
+    };
+    Some(dir.join("spells.toml"))
 }
 
 fn merge(mut spells: Vec<Spell>, file: SpellsFile) -> Spells {

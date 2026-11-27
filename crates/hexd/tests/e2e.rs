@@ -61,7 +61,7 @@ async fn start_in(dir: tempfile::TempDir) -> Daemon {
     #[allow(clippy::zombie_processes)] // reaped in Drop
     let child = std::process::Command::new(env!("CARGO_BIN_EXE_hexd"))
         .env("HEX_SOCKET", &addr)
-        .env("XDG_CONFIG_HOME", dir.path())
+        .env("HEX_CONFIG_DIR", dir.path().join("hex"))
         .env("HEX_STATE_DIR", dir.path().join("state"))
         .env("HEX_LOGIN_ENV", "0")
         .env("CLAUDE_CONFIG_DIR", dir.path().join("claude"))

@@ -8,7 +8,6 @@ repository.workspace = true
 
 [dependencies]
 bytes.workspace = true
-dirs.workspace = true
 interprocess.workspace = true
 rmp-serde.workspace = true
 serde.workspace = true
@@ -17,6 +16,9 @@ thiserror.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 uuid.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+dirs.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true
