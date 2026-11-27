@@ -13,7 +13,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type { App } from "./app";
 import { buildDocPane } from "./docpane";
 import type { PaneNode, SessionInfo, Stage, WorkInfo } from "./protocol";
-import { h, hexmark, stateKey, stateText, toast } from "./ui";
+import { cacheRing, contextChip, h, hexmark, modelChip, stateKey, stateText, toast } from "./ui";
 
 type Face = "review" | "plan" | "planner";
 /** At "ready", which face each work shows (the review comes first). */
@@ -107,6 +107,8 @@ export function buildWorkPane(app: App, node: PaneNode, w: WorkInfo, focused: bo
     h("div.spacer"),
     ...switcher,
     h(`span.chip.work-stage`, {}, STAGE_TEXT[w.stage]),
+    // The session on screen: its model, context and cache, as on any pane.
+    ...(current ? [modelChip(current), contextChip(current), cacheRing(current)] : []),
     close,
   );
 

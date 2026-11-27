@@ -170,4 +170,14 @@ describe("work panes", () => {
     forgetSession(ws, "planner");
     expect(paneForWork(ws, "w1")!.pane).toMatchObject({ id: p.id, session: "builder" });
   });
+
+  it("let another session take the pane", async () => {
+    const { attachWork, paneForWork, sanitize, pane, show, panes } = await import("./layout");
+    const p = pane("planner");
+    const ws = sanitize({ tabs: [{ id: "t", name: "a", layout: p, focused: p.id }], active: 0 });
+    attachWork(ws, { id: "w1", folder: "/w", repo: null, title: "", stage: "planning", planner: "planner", reviewer: null, builder: null, plan: null, reviewed: false, created_ms: 0 });
+    show(ws, "other");
+    expect(panes(ws.tabs[0].layout)[0]).toMatchObject({ session: "other", work: null });
+    expect(paneForWork(ws, "w1")).toBeNull();
+  });
 });

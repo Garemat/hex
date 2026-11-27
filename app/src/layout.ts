@@ -86,14 +86,15 @@ export function removePane(node: Layout | null, id: string): Layout | null {
 }
 
 export function setSession(node: Layout | null, id: string, session: string | null): Layout | null {
-  return node && map(node, (p) => (p.id === id ? { ...p, session, doc: null } : p));
+  // A pane that gets another session stops following its piece of work.
+  return node && map(node, (p) => (p.id === id ? { ...p, session, doc: null, work: null } : p));
 }
 
 /** Put `incoming` at `zone` of pane `target`: the centre replaces its session, an edge splits it. */
 export function insertAt(node: Layout, target: string, zone: Zone, incoming: PaneNode): Layout {
   const out = map(node, (p) => {
     if (p.id !== target) return p;
-    if (zone === "center") return { ...p, session: incoming.session, doc: incoming.doc ?? null };
+    if (zone === "center") return { ...p, session: incoming.session, doc: incoming.doc ?? null, work: incoming.work ?? null };
     const dir: SplitDir = zone === "left" || zone === "right" ? "row" : "col";
     return zone === "left" || zone === "top" ? split(dir, incoming, p) : split(dir, p, incoming);
   });
