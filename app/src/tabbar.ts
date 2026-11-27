@@ -112,7 +112,7 @@ export function renderTabs(el: HTMLElement, app: App) {
 
   const add = h("button.icon-btn.tab-add", { type: "button", "aria-label": "New tab", title: "New tab", "aria-haspopup": "menu" }, "+");
   add.addEventListener("click", () => openNewTabMenu(app, add));
-  el.replaceChildren(...tabs, add, h("div.spacer"), h("span.tab-hint", {}, "swipe ⟷ tabs · swipe ↕ here for projects"));
+  el.replaceChildren(...tabs, add);
 }
 
 export function startRename(el: HTMLElement, app: App, index: number) {

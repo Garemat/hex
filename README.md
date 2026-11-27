@@ -232,7 +232,7 @@ All rebindable in settings except `Alt+1`…`9`.
 |---|---|
 | Next / previous tab | Two-finger horizontal swipe, `Alt+→` / `Alt+←`, `Ctrl+Tab` / `Ctrl+Shift+Tab`, `Ctrl+PgDn` / `Ctrl+PgUp` |
 | Go to tab 1–9 | `Alt+1` … `Alt+9` |
-| Next / previous project | Two-finger vertical swipe over the tab bar (or anywhere with `Alt` held), `Alt+↓` / `Alt+↑` |
+| Next / previous project | Two-finger swipe down / up over the tab bar or a session's title bar (anywhere with `Alt` held), `Alt+↓` / `Alt+↑` |
 | Cast a new spell | `Ctrl+Shift+T` |
 | New empty tab | `Ctrl+Shift+N` |
 | Settings | `Ctrl+,` |
