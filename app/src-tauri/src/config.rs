@@ -654,7 +654,6 @@ pub fn default_routes() -> Vec<Route> {
             "",
         ),
         Route::new("A small, specific change or fix", "claude", "", "sonnet"),
-        Route::new("A quick question or lookup", "claude", "", "haiku"),
     ]
 }
 

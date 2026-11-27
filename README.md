@@ -386,7 +386,9 @@ project → plan team"). The defaults:
 | Planning: a new project, a large feature, open design questions | Claude Code as the `plan` team |
 | Building something planned or sizeable | Claude Code as the `build` team |
 | A small, specific change or fix | Claude Code on Sonnet |
-| A quick question or lookup | Claude Code on Haiku |
+
+Questions and lookups don't start anything: the assistant answers them
+itself.
 
 Edit, add or remove rules there; a rule can name any spell (Codex too),
 team and model.

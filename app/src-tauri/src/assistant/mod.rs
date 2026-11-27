@@ -59,7 +59,7 @@ fn system_prompt(settings: &AssistantSettings) -> String {
         .collect();
     if !rules.is_empty() {
         out.push_str(
-            "\n\nWhen you start new work (cast_session), use the first of the user's routing rules that fits, \
+            "\n\nAnswer questions and lookups yourself; start a session only for work the user wants done. When you start one (cast_session), use the first of the user's routing rules that fits, \
              and give it as the reason, e.g. 'planning a new project → plan team'. If none fits, choose the \
              simplest setup that will do the job well, and say so. Rules:\n",
         );
@@ -325,7 +325,8 @@ mod tests {
         let prompt = system_prompt(&AssistantSettings::default());
         assert!(prompt.starts_with(SYSTEM));
         assert!(prompt.contains("- Planning: a new project, a large feature, or anything with open design questions: spell 'claude', team 'plan'"), "{prompt}");
-        assert!(prompt.contains("A quick question or lookup: spell 'claude', model 'haiku'"));
+        assert!(prompt.contains("A small, specific change or fix: spell 'claude', model 'sonnet'"));
+        assert!(prompt.contains("Answer questions and lookups yourself"));
         let none = AssistantSettings {
             routes: vec![],
             ..AssistantSettings::default()

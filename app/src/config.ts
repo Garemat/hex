@@ -102,7 +102,6 @@ export const DEFAULT_ROUTES: Route[] = [
   { when: "Planning: a new project, a large feature, or anything with open design questions", spell: "claude", team: "plan", model: "" },
   { when: "Building something planned or sizeable (several steps or files)", spell: "claude", team: "build", model: "" },
   { when: "A small, specific change or fix", spell: "claude", team: "", model: "sonnet" },
-  { when: "A quick question or lookup", spell: "claude", team: "", model: "haiku" },
 ];
 
 export const isMac = navigator.platform.toLowerCase().includes("mac");
