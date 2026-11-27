@@ -22,7 +22,8 @@ pub struct Daemon {
     pub(crate) spells: Spells,
     /// Pieces of work (plan, review, build) and their stages.
     pub(crate) works: works::Works,
-    pub(crate) teams: teams::Teams,
+    /// Agents and teams; reloaded when Settings changes an agent.
+    pub(crate) teams: parking_lot::RwLock<teams::Teams>,
     pub(crate) socket_addr: String,
     /// Actions waiting for the user to allow them.
     pub(crate) approvals: approvals::Approvals,
@@ -90,7 +91,7 @@ impl Daemon {
         let daemon = Arc::new(Self {
             spells,
             works: works::Works::load(),
-            teams: teams::Teams::load(),
+            teams: parking_lot::RwLock::new(teams::Teams::load()),
             claude: claude_code::ClaudeCode::new(socket_addr.clone()),
             approvals: approvals::Approvals::default(),
             windows: Default::default(),
@@ -332,7 +333,7 @@ impl Daemon {
             .clone()
             .or_else(dirs::home_dir)
             .unwrap_or_default();
-        let launch = self.teams.launch(
+        let launch = self.teams.read().launch(
             &team,
             program,
             &teams::Ctx {
@@ -549,8 +550,26 @@ impl Daemon {
             }),
             ClientMsg::ListSpells => reply(DaemonMsg::Spells {
                 spells: self.spells.infos(),
-                teams: self.teams.infos(),
+                teams: self.teams.read().infos(),
             }),
+            ClientMsg::ListAgents { req } => reply(DaemonMsg::Agents {
+                req,
+                agents: self.teams.read().agent_infos(),
+            }),
+            ClientMsg::SaveAgent { req, name, def } => {
+                let saved = teams::Teams::save_agent(&name, def.as_ref());
+                *self.teams.write() = teams::Teams::load();
+                reply(match saved {
+                    Ok(()) => DaemonMsg::Agents {
+                        req,
+                        agents: self.teams.read().agent_infos(),
+                    },
+                    Err(e) => DaemonMsg::Error {
+                        req: Some(req),
+                        message: format!("couldn't save the agent: {e:#}"),
+                    },
+                })
+            }
             ClientMsg::Spawn { req, spawn } => reply(match self.spawn_session(spawn) {
                 Ok(session) => DaemonMsg::Spawned { req, session },
                 Err(message) => DaemonMsg::Error {

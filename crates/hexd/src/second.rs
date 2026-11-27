@@ -1,17 +1,18 @@
 //! The second pass: another provider's model looks at a team's plan, to
-//! catch the gotchas one model misses. It costs a lot of tokens, so it's a
-//! setting (`[planning.second_pass]` in settings.toml):
+//! catch the gotchas one model misses. It costs a lot of tokens, so when it
+//! runs is a setting (`[planning.second_pass]` in settings.toml):
 //!
 //! - `when`: `always`, `ask` (an approval card each time; the default) or
 //!   `never` (the tool isn't offered).
 //! - `mode`: `review` critiques the plan (cheaper; the default), or
 //!   `independent` plans from the same brief without seeing it (wider,
 //!   about double the tokens).
-//! - `runner`: `codex` (`codex exec`, the default) or `claude`
-//!   (`claude -p`). Both run read-only in the session's folder on the
-//!   user's own login, through the spell of that name (so a customised
-//!   `cmd` is honoured).
-//! - `model`: for the runner; empty for its default.
+//!
+//! Who runs it, on which model and with what instructions is the
+//! `second-opinion` agent (see `teams.rs`): by default the other provider
+//! from the planner's, read-only in the session's folder on the user's own
+//! login, through the spell of that name (so a customised `cmd` is
+//! honoured).
 //!
 //! One run per plan revision: asking again returns the same review.
 
@@ -31,6 +32,8 @@ pub struct Policy {
     pub independent: bool,
     pub runner: String,
     pub model: Option<String>,
+    /// The agent's instructions for a review.
+    pub instructions: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,20 +43,44 @@ pub enum When {
     Never,
 }
 
+impl When {
+    /// `when` under `[<section…>]` in settings.toml (ask by default).
+    pub fn load(section: &[&str]) -> Self {
+        let mut path = section.to_vec();
+        path.push("when");
+        match setting_at(&path).as_deref() {
+            Some("always") => When::Always,
+            Some("never") => When::Never,
+            _ => When::Ask,
+        }
+    }
+}
+
+/// The CLI an agent hex runs on its own uses, next to a session on `lead`
+/// (a program name): `other` is the other provider.
+pub fn runner_for(agent: &crate::teams::AgentDef, lead: Option<&str>) -> String {
+    match agent.runs_on.as_deref().map(str::trim) {
+        Some("claude") => "claude".into(),
+        Some("codex") => "codex".into(),
+        _ => match lead {
+            Some("codex") => "claude".into(),
+            _ => "codex".into(),
+        },
+    }
+}
+
 impl Policy {
-    pub fn load() -> Self {
-        let get = |key: &str| setting_at(&["planning", "second_pass", key]);
+    /// The second pass on a plan by a session running `lead` (a program).
+    pub fn load(teams: &crate::teams::Teams, lead: Option<&str>) -> Self {
+        let agent = teams.agent("second-opinion").cloned().unwrap_or_default();
+        let runner = runner_for(&agent, lead);
         Self {
-            when: match get("when").as_deref() {
-                Some("always") => When::Always,
-                Some("never") => When::Never,
-                _ => When::Ask,
-            },
-            independent: get("mode").as_deref() == Some("independent"),
-            runner: get("runner")
-                .filter(|r| !r.trim().is_empty())
-                .unwrap_or_else(|| "codex".into()),
-            model: get("model").filter(|m| !m.trim().is_empty()),
+            when: When::load(&["planning", "second_pass"]),
+            independent: setting_at(&["planning", "second_pass", "mode"]).as_deref()
+                == Some("independent"),
+            model: crate::teams::Teams::model(&runner, &agent),
+            runner,
+            instructions: agent.prompt,
         }
     }
 
@@ -100,11 +127,8 @@ pub fn prompt(policy: &Policy, plan: &str, brief: &str, files: &[String]) -> Str
             "You're the second-pass reviewer of a plan written by another model. Critique it; don't rewrite it.\n\n\
              The brief:\n{brief}{files}\n\n\
              The plan (also in PLAN.md):\n\n{plan}\n\n\
-             Find what it gets wrong or misses: wrong assumptions, failure modes, security problems, wasted effort, \
-             ordering problems, and anything simpler that would do the job. Check claims against the code where \
-             you can. {economy}\n\n\
-             Output: findings, most important first. Each: a one-line title, why it matters, a concrete fix. \
-             Under 700 words. End with 'Agree': decisions you'd keep, one line each."
+             {economy}\n\n{}",
+            policy.instructions.trim()
         )
     }
 }
@@ -366,6 +390,7 @@ mod tests {
             independent: false,
             runner: "codex".into(),
             model: Some("gpt-5.5".into()),
+            instructions: "Find what it gets wrong.".into(),
         };
         let review = prompt(
             &p,
@@ -424,6 +449,11 @@ mod live {
             independent: false,
             runner: "codex".into(),
             model: None,
+            instructions: crate::teams::Teams::load()
+                .agent("second-opinion")
+                .unwrap()
+                .prompt
+                .clone(),
         };
         let plan = "# Plan\n\nSync with `cp -r a/* b/` every minute from cron.";
         let prompt = prompt(

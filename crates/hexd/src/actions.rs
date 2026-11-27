@@ -102,6 +102,12 @@ struct Cast {
 }
 
 impl Daemon {
+    /// The second pass on a plan made by a session of `spell`.
+    fn second_policy(&self, spell: &str) -> second::Policy {
+        let program = self.spells.get(spell).and_then(|s| s.program());
+        second::Policy::load(&self.teams.read(), program)
+    }
+
     /// Run the action tool `name` for `caller`.
     pub(crate) async fn act(
         self: &Arc<Self>,
@@ -127,7 +133,7 @@ impl Daemon {
                 }
                 // A team's second opinion is decided here, once, rather than
                 // with another card when its plan is ready.
-                let policy = second::Policy::load();
+                let policy = self.second_policy(&cast.spell);
                 let choices = match &cast.team {
                     Some(_) if policy.when != second::When::Never => vec![hex_protocol::Choice {
                         key: "second_opinion".into(),
@@ -246,7 +252,7 @@ impl Daemon {
                 let from = from.ok_or("second_opinion only works inside a session hex started")?;
                 let info = self.session(&from).ok_or("that session has closed")?.info();
                 let folder = info.cwd.clone().ok_or("this session has no folder")?;
-                let policy = second::Policy::load();
+                let policy = self.second_policy(&info.spell);
                 if policy.when == second::When::Never {
                     return Err(
                         "the second pass is turned off in hex's settings; carry on without it"
@@ -787,8 +793,9 @@ impl Daemon {
                     "the {spell_name} spell can't run teams; use claude or codex"
                 ));
             }
-            self.teams.get(name).ok_or_else(|| {
-                let names: Vec<String> = self.teams.infos().into_iter().map(|t| t.name).collect();
+            let teams = self.teams.read();
+            teams.get(name).ok_or_else(|| {
+                let names: Vec<String> = teams.infos().into_iter().map(|t| t.name).collect();
                 format!(
                     "there's no team called {name}; there are: {}",
                     names.join(", ")
@@ -869,20 +876,18 @@ impl Daemon {
             ));
         }
         let program = spell.and_then(|s| s.program()).unwrap_or_default();
-        let team = cast
-            .team
-            .as_deref()
-            .and_then(|t| Some((t, self.teams.get(t)?)));
+        let teams = self.teams.read();
+        let team = cast.team.as_deref().and_then(|t| Some((t, teams.get(t)?)));
         if let Some((name, def)) = team {
             details.push(("Team".into(), format!("{name}: {}", def.description)));
-            let agents = self.teams.describe_agents(def, program);
+            let agents = teams.describe_agents(def, program);
             if !agents.is_empty() {
                 details.push(("Agents".into(), agents));
             }
         }
         // A team picks the lead's model and effort unless they were given.
-        let team_model = team.and_then(|(_, def)| self.teams.lead_model(def, program));
-        let team_effort = team.and_then(|(_, def)| def.lead.effort.clone());
+        let team_model = team.and_then(|(_, def)| teams.lead_model(def, program));
+        let team_effort = team.and_then(|(_, def)| teams.lead_effort(def));
         let model = cast.options.model.clone().or(team_model);
         let effort = cast.options.effort.clone().or(team_effort);
         for (label, value) in [

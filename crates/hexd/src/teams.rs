@@ -1,21 +1,27 @@
-//! Teams: a session started with a lead model, a brief, and a few agents it
-//! can hand work to, each on its own model. hex defines teams once,
-//! vendor-neutrally, and translates them for the agent CLI running the
-//! session:
+//! Agents and teams. hex defines its agents once, vendor-neutrally, in
+//! `agents.toml` (built-ins, overridden or added to by the user's
+//! `~/.config/hex/agents.toml`, which Settings edits):
 //!
-//! - Claude Code: `--agents <json>` (subagents with their own model,
-//!   effort and tools), `--append-system-prompt <brief>`, and hex's MCP
-//!   server for `save_plan`.
-//! - Codex: agent files in `.codex/agents/` (kept out of commits through
-//!   `.git/info/exclude`), `-c developer_instructions=<brief>` and an MCP
-//!   server set with `-c mcp_servers.hex.*`.
+//! - `planner`, `builder`: leads for the `plan` and `build` teams (and the
+//!   planner is an agent the build team hands planning to).
+//! - `researcher`: cheap lookups for a team.
+//! - `second-opinion`, `verifier`: run by hex on their own, on another
+//!   provider by default, to review a plan or check a build.
 //!
-//! Models are named by role (planner, builder, quick), and each CLI maps
-//! roles to its own model names in `teams.toml`, so swapping vendors or
-//! models never means editing teams. Built-in teams: `plan` and `build`.
-//! `~/.config/hex/teams.toml` adds teams or replaces them by name.
+//! A team is a lead agent, a brief, and agents it can hand work to. hex
+//! translates it for the CLI running the session:
+//!
+//! - Claude Code: agent files in `.claude/agents/`, `--append-system-prompt
+//!   <brief>`, and hex's MCP server for `save_plan`.
+//! - Codex: agent files in `.codex/agents/`, `-c developer_instructions=<brief>`
+//!   and an MCP server set with `-c mcp_servers.hex.*`.
+//!
+//! Agent files are kept out of commits through `.git/info/exclude`. Built-in
+//! teams: `plan` and `build`; `~/.config/hex/teams.toml` adds or replaces
+//! teams by name.
 
-use hex_protocol::{SessionId, TeamInfo};
+pub use hex_protocol::{AgentDef, AgentTools as Tools};
+use hex_protocol::{AgentInfo, SessionId, TeamInfo};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -23,82 +29,43 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Member {
-    /// A role from `[models.<cli>]`; unmapped roles use the CLI's default.
-    pub role: Option<String>,
-    pub effort: Option<String>,
-}
-
-/// What an agent may do. Portable names, mapped per CLI.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Tools {
-    /// Read and search the code.
-    #[default]
-    Read,
-    /// Also search and fetch the web.
-    Research,
-    /// Whatever the lead has.
-    All,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct AgentDef {
-    /// When the lead should use it (the CLIs delegate by this).
-    pub description: String,
-    /// Its instructions.
-    pub prompt: String,
-    pub role: Option<String>,
-    pub effort: Option<String>,
-    #[serde(default)]
-    pub tools: Tools,
-    /// It may save the plan (hex's `save_plan` tool).
-    #[serde(default)]
-    pub saves_plan: bool,
-    /// Turn limit, where the CLI supports one.
-    pub max_turns: Option<u32>,
-}
-
-impl AgentDef {
-    fn member(&self) -> Member {
-        Member {
-            role: self.role.clone(),
-            effort: self.effort.clone(),
-        }
-    }
-}
-
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TeamDef {
     pub description: String,
-    #[serde(default)]
-    pub lead: Member,
-    /// Added to the lead's instructions.
+    /// The agent that leads the session.
+    pub lead: String,
+    /// Added to the lead's instructions, for this team.
     #[serde(default)]
     pub brief: String,
     /// The lead doesn't edit files (it plans; the plan is saved by hex).
     #[serde(default)]
     pub read_only: bool,
+    /// Agents the lead can hand work to.
     #[serde(default)]
-    pub agents: BTreeMap<String, AgentDef>,
+    pub agents: Vec<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AgentsFile {
+    #[serde(default)]
+    agents: BTreeMap<String, AgentDef>,
 }
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct TeamsFile {
-    /// Role → model, per CLI (`[models.claude]`, `[models.codex]`).
-    #[serde(default)]
-    models: BTreeMap<String, BTreeMap<String, String>>,
     #[serde(default)]
     teams: BTreeMap<String, TeamDef>,
 }
 
 pub struct Teams {
-    models: BTreeMap<String, BTreeMap<String, String>>,
+    builtin: BTreeMap<String, AgentDef>,
+    /// Built-ins with the user's changes, and the user's own.
+    agents: BTreeMap<String, AgentDef>,
+    /// Names changed or added in the user's agents.toml.
+    custom: Vec<String>,
     teams: BTreeMap<String, TeamDef>,
 }
 
@@ -107,69 +74,91 @@ pub fn supports(program: Option<&str>) -> bool {
     matches!(program, Some("claude" | "codex"))
 }
 
-const DEFAULTS: &str = r#"
-[models.claude]
-planner = "opus"
-builder = "sonnet"
-quick = "haiku"
-
-# Codex uses its configured model unless roles are mapped here, e.g.
-# [models.codex]
-# planner = "gpt-5.5"
-
-[teams.plan]
-description = "Plan work before building it: a strong model plans and saves PLAN.md; a cheap researcher does lookups"
-lead = { role = "planner", effort = "high" }
-read_only = true
-brief = """
-You are planning, not building. Work out the goal, look at what exists, make the decisions, then save the \
-plan with hex's save_plan tool (it writes PLAN.md). Keep the plan short and concrete: goal, decisions and \
-why, steps, risks, open questions.
+const AGENTS: &str = r#"
+[agents.planner]
+description = "Plans multi-step work before it's built. Use proactively when the user asks to plan or the change spans several steps or files. Give it the goal, constraints and what's decided."
+prompt = """
+You plan software work; you don't build it. Work out the goal, look at what exists, make the decisions, \
+then save the plan with hex's save_plan tool (it writes PLAN.md). Keep the plan short and concrete: goal, \
+decisions and why, steps, risks, open questions.
 
 Once the plan is saved, if a second_opinion tool is available, call it once with a complete brief (goal, \
 constraints, what's decided, the files that matter), then reconcile its findings into the plan with \
 save_plan.
 
-Spend tokens where they change the answer. Read only what the plan needs. Hand the researcher a precise \
-question only when a lookup would otherwise take you many steps (docs, comparing libraries); never to \
-repeat reading you've done. Don't edit code."""
-
-[teams.plan.agents.researcher]
-description = "Answers a specific factual question: library or API docs, comparing options, what the code does somewhere. Give it a precise question."
-prompt = "Answer the question you're given, briefly, with sources or file paths. Don't plan or decide; report what you found."
-role = "quick"
-effort = "low"
-tools = "research"
-max_turns = 20
-
-[teams.build]
-description = "Build with a planner on hand: big or unclear work goes to a planning agent first, keeping this session's context for building"
-lead = { role = "builder", effort = "medium" }
-brief = """
-When the user asks to plan, or the work needs a design across several steps or files, hand it to the \
-planner agent with a complete brief (goal, constraints, what's decided), then build from PLAN.md. Don't \
-delegate small changes; just make them."""
-
-[teams.build.agents.planner]
-description = "Plans multi-step work before it's built. Use proactively when the user asks to plan or the change spans several steps or files. Give it the goal, constraints and what's decided."
-prompt = "You plan software work. Look at what exists, decide, then save the plan with hex's save_plan tool: goal, decisions and why, steps, risks, open questions. If a second_opinion tool is available, call it once with a complete brief, then reconcile its findings into the plan with save_plan. Reply with a short summary and say it's in PLAN.md."
-role = "planner"
+Spend tokens where they change the answer: read only what the plan needs. Don't edit code. When you're \
+done, say briefly that the plan is in PLAN.md."""
+models = { claude = "opus" }
 effort = "high"
 tools = "research"
 saves_plan = true
 max_turns = 40
 
-[teams.build.agents.researcher]
+[agents.builder]
+description = "Builds from a plan or a clear request."
+prompt = """
+You build software. Work in small steps, keep to the plan's decisions when there is one, run the tests, \
+and commit as you finish each step."""
+models = { claude = "sonnet" }
+effort = "medium"
+tools = "all"
+
+[agents.researcher]
 description = "Answers a specific factual question: library or API docs, comparing options, what the code does somewhere. Give it a precise question."
 prompt = "Answer the question you're given, briefly, with sources or file paths. Don't plan or decide; report what you found."
-role = "quick"
+models = { claude = "haiku" }
 effort = "low"
 tools = "research"
 max_turns = 20
+
+[agents.second-opinion]
+description = "Reviews a team's plan from another provider, to catch what one model misses."
+prompt = """
+Find what it gets wrong or misses: wrong assumptions, failure modes, security problems, wasted effort, \
+ordering problems, and anything simpler that would do the job. Check claims against the code where you can.
+
+Output: findings, most important first. Each: a one-line title, why it matters, a concrete fix. Under 700 \
+words. End with 'Agree': decisions you'd keep, one line each."""
+runs_on = "other"
+
+[agents.verifier]
+description = "Checks a finished build against its plan, from another provider."
+prompt = """
+Check the work against PLAN.md: is every step done, does it do what the plan decided, do the tests pass and \
+cover it, and are there bugs, security problems or regressions? Run the tests and read the changes the \
+build made (git log and git diff). Don't fix anything.
+
+Output: findings, most important first, each tagged [blocker], [suggestion] or [nitpick], with where \
+(file:line), why it matters and a concrete fix. Under 700 words. End with a one-line verdict."""
+runs_on = "other"
+"#;
+
+const TEAMS: &str = r#"
+[teams.plan]
+description = "Plan work before building it: a strong model plans and saves PLAN.md; a cheap researcher does lookups"
+lead = "planner"
+read_only = true
+agents = ["researcher"]
+brief = """
+Hand the researcher a precise question only when a lookup would otherwise take you many steps (docs, \
+comparing libraries); never to repeat reading you've done."""
+
+[teams.build]
+description = "Build with a planner on hand: big or unclear work goes to a planning agent first, keeping this session's context for building"
+lead = "builder"
+agents = ["planner", "researcher"]
+brief = """
+When the user asks to plan, or the work needs a design across several steps or files, hand it to the \
+planner agent with a complete brief (goal, constraints, what's decided), then build from PLAN.md. Don't \
+delegate small changes; just make them."""
 "#;
 
 pub fn config_path() -> Option<PathBuf> {
     crate::spells::config_path().map(|p| p.with_file_name("teams.toml"))
+}
+
+pub fn agents_path() -> Option<PathBuf> {
+    crate::spells::config_path().map(|p| p.with_file_name("agents.toml"))
 }
 
 /// Everything a team launch needs to know about the session.
@@ -188,26 +177,49 @@ pub struct Launch {
     pub args: Vec<String>,
 }
 
+fn read_user<T: serde::de::DeserializeOwned + Default>(path: Option<PathBuf>) -> T {
+    let Some(path) = path.filter(|p| p.exists()) else {
+        return T::default();
+    };
+    match std::fs::read_to_string(&path)
+        .map_err(anyhow::Error::from)
+        .and_then(|t| Ok(toml::from_str::<T>(&t)?))
+    {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::warn!("ignoring {}: {e:#}", path.display());
+            T::default()
+        }
+    }
+}
+
 impl Teams {
     pub fn load() -> Self {
-        let mut file: TeamsFile = toml::from_str(DEFAULTS).expect("built-in teams parse");
-        if let Some(path) = config_path().filter(|p| p.exists()) {
-            match std::fs::read_to_string(&path)
-                .map_err(anyhow::Error::from)
-                .and_then(|t| Ok(toml::from_str::<TeamsFile>(&t)?))
-            {
-                Ok(user) => {
-                    for (cli, roles) in user.models {
-                        file.models.entry(cli).or_default().extend(roles);
-                    }
-                    file.teams.extend(user.teams);
-                }
-                Err(e) => tracing::warn!("ignoring {}: {e:#}", path.display()),
-            }
-        }
+        Self::from(
+            read_user::<AgentsFile>(agents_path()).agents,
+            read_user::<TeamsFile>(config_path()).teams,
+        )
+    }
+
+    fn from(
+        user_agents: BTreeMap<String, AgentDef>,
+        user_teams: BTreeMap<String, TeamDef>,
+    ) -> Self {
+        let builtin = toml::from_str::<AgentsFile>(AGENTS)
+            .expect("built-in agents parse")
+            .agents;
+        let mut teams = toml::from_str::<TeamsFile>(TEAMS)
+            .expect("built-in teams parse")
+            .teams;
+        teams.extend(user_teams);
+        let custom = user_agents.keys().cloned().collect();
+        let mut agents = builtin.clone();
+        agents.extend(user_agents);
         Self {
-            models: file.models,
-            teams: file.teams,
+            builtin,
+            agents,
+            custom,
+            teams,
         }
     }
 
@@ -221,26 +233,81 @@ impl Teams {
             .collect()
     }
 
+    pub fn agent_infos(&self) -> Vec<AgentInfo> {
+        self.agents
+            .iter()
+            .map(|(name, def)| AgentInfo {
+                name: name.clone(),
+                def: def.clone(),
+                builtin: self.builtin.contains_key(name),
+                custom: self.custom.contains(name),
+            })
+            .collect()
+    }
+
     pub fn get(&self, name: &str) -> Option<&TeamDef> {
         self.teams.get(name)
     }
 
-    fn model(&self, program: &str, member: &Member) -> Option<String> {
-        let role = member.role.as_deref()?;
-        self.models.get(program)?.get(role).cloned()
+    pub fn agent(&self, name: &str) -> Option<&AgentDef> {
+        self.agents.get(name)
+    }
+
+    /// The agents a team's lead can hand work to: those it lists, and those
+    /// that name the team.
+    fn members<'a>(
+        &'a self,
+        team_name: Option<&str>,
+        team: &'a TeamDef,
+    ) -> Vec<(&'a str, &'a AgentDef)> {
+        let mut out: Vec<(&str, &AgentDef)> = team
+            .agents
+            .iter()
+            .filter_map(|n| Some((n.as_str(), self.agents.get(n)?)))
+            .collect();
+        if let Some(t) = team_name {
+            for (n, a) in &self.agents {
+                if a.teams.iter().any(|x| x == t) && !out.iter().any(|(m, _)| m == n) {
+                    out.push((n, a));
+                }
+            }
+        }
+        out.retain(|(n, _)| *n != team.lead);
+        out
+    }
+
+    fn team_name(&self, team: &TeamDef) -> Option<&str> {
+        self.teams
+            .iter()
+            .find(|(_, t)| std::ptr::eq(*t, team))
+            .map(|(n, _)| n.as_str())
+    }
+
+    fn lead(&self, team: &TeamDef) -> Option<&AgentDef> {
+        self.agents.get(&team.lead)
+    }
+
+    /// The model `agent` runs on under `program`.
+    pub fn model(program: &str, agent: &AgentDef) -> Option<String> {
+        agent
+            .models
+            .get(program)
+            .map(|m| m.trim())
+            .filter(|m| !m.is_empty())
+            .map(str::to_owned)
     }
 
     /// A short line per agent, for approval cards: "researcher (haiku, low)".
     pub fn describe_agents(&self, team: &TeamDef, program: &str) -> String {
-        team.agents
+        self.members(self.team_name(team), team)
             .iter()
             .map(|(name, a)| {
-                let parts: Vec<String> = [self.model(program, &a.member()), a.effort.clone()]
+                let parts: Vec<String> = [Self::model(program, a), a.effort.clone()]
                     .into_iter()
                     .flatten()
                     .collect();
                 if parts.is_empty() {
-                    name.clone()
+                    (*name).to_owned()
                 } else {
                     format!("{name} ({})", parts.join(", "))
                 }
@@ -251,10 +318,53 @@ impl Teams {
 
     /// The lead's model, as a CLI would be told it.
     pub fn lead_model(&self, team: &TeamDef, program: &str) -> Option<String> {
-        self.model(program, &team.lead)
+        Self::model(program, self.lead(team)?)
     }
 
-    /// Translate team `name` for `program`. For Codex this also writes its
+    pub fn lead_effort(&self, team: &TeamDef) -> Option<String> {
+        self.lead(team)?.effort.clone()
+    }
+
+    /// Change agent `name` in the user's agents.toml (`None` removes the
+    /// user's entry: a built-in goes back to hex's own).
+    pub fn save_agent(name: &str, def: Option<&AgentDef>) -> anyhow::Result<()> {
+        let path = agents_path().ok_or_else(|| anyhow::anyhow!("no config folder"))?;
+        anyhow::ensure!(
+            !name.is_empty()
+                && name
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'),
+            "agent names are letters, digits, - and _"
+        );
+        let mut doc: toml::Table = match std::fs::read_to_string(&path) {
+            Ok(t) => toml::from_str(&t)?,
+            Err(_) => toml::Table::new(),
+        };
+        let agents = doc
+            .entry("agents")
+            .or_insert_with(|| toml::Value::Table(toml::Table::new()))
+            .as_table_mut()
+            .ok_or_else(|| anyhow::anyhow!("[agents] in {} isn't a table", path.display()))?;
+        match def {
+            Some(def) => {
+                agents.insert(name.to_owned(), toml::Value::try_from(def)?);
+            }
+            None => {
+                agents.remove(name);
+            }
+        }
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let text = format!(
+            "# hex's agents: changes to the built-in ones, and your own. Edited by Settings → Agents.\n\n{}",
+            toml::to_string_pretty(&doc)?
+        );
+        std::fs::write(&path, text)?;
+        Ok(())
+    }
+
+    /// Translate team `name` for `program`. This also writes the team's
     /// agent files into the folder.
     pub fn launch(&self, name: &str, program: Option<&str>, ctx: &Ctx) -> Result<Launch, String> {
         let team = self.get(name).ok_or_else(|| {
@@ -264,46 +374,63 @@ impl Teams {
                 names.join(", ")
             )
         })?;
+        let lead = self
+            .lead(team)
+            .ok_or_else(|| format!("the {name} team's lead, {}, isn't an agent", team.lead))?;
         let hexd = crate::claude_code::hexd_exe().map_err(|e| e.to_string())?;
         let mut launch = Launch {
             model: None,
-            effort: team.lead.effort.clone(),
+            effort: lead.effort.clone(),
             args: Vec::new(),
         };
         match program {
-            Some("claude") => {
-                launch.model = self.model("claude", &team.lead);
-                launch.args = self.claude_args(team, ctx, &hexd)?;
-            }
-            Some("codex") => {
-                launch.model = self.model("codex", &team.lead);
-                launch.args = self.codex_args(team, ctx, &hexd)?;
+            Some(p @ ("claude" | "codex")) => {
+                launch.model = Self::model(p, lead);
+                launch.args = if p == "claude" {
+                    self.claude_args(name, team, ctx, &hexd)?
+                } else {
+                    self.codex_args(name, team, ctx, &hexd)?
+                };
             }
             _ => return Err("teams run on Claude Code or Codex".into()),
         }
         Ok(launch)
     }
 
-    fn brief(team: &TeamDef, names: impl Fn(&str) -> String) -> String {
-        let mut brief = team.brief.trim().to_owned();
-        brief.push_str(
-            "\n\nhex's save_plan tool writes PLAN.md for you, outside any sandbox, so use it even if your \
-             workspace is read-only.",
-        );
-        if !team.agents.is_empty() {
+    fn brief(&self, name: &str, team: &TeamDef, names: impl Fn(&str) -> String) -> String {
+        let lead = self.lead(team);
+        let mut brief = lead.map(|a| a.prompt.trim().to_owned()).unwrap_or_default();
+        if !team.brief.trim().is_empty() {
+            brief.push_str("\n\n");
+            brief.push_str(team.brief.trim());
+        }
+        let members = self.members(Some(name), team);
+        if lead.is_some_and(|a| a.saves_plan) || members.iter().any(|(_, a)| a.saves_plan) {
+            brief.push_str(
+                "\n\nhex's save_plan tool writes PLAN.md for you, outside any sandbox, so use it even if your \
+                 workspace is read-only.",
+            );
+        }
+        if !members.is_empty() {
             brief.push_str("\n\nAgents you can hand work to (only when it saves work overall):");
-            for (name, a) in &team.agents {
-                brief.push_str(&format!("\n- {}: {}", names(name), a.description));
+            for (n, a) in &members {
+                brief.push_str(&format!("\n- {}: {}", names(n), a.description));
             }
         }
-        brief
+        brief.trim().to_owned()
     }
 
-    fn claude_args(&self, team: &TeamDef, ctx: &Ctx, hexd: &Path) -> Result<Vec<String>, String> {
+    fn claude_args(
+        &self,
+        team_name: &str,
+        team: &TeamDef,
+        ctx: &Ctx,
+        hexd: &Path,
+    ) -> Result<Vec<String>, String> {
         let name = |n: &str| format!("hex-{n}");
         // Interactive Claude Code ignores `--agents` (2.1.326 honours it only
         // with --print), so agents go in files, as for Codex.
-        write_claude_agents(self, team, ctx.folder, name)
+        write_claude_agents(&self.members(Some(team_name), team), ctx.folder, name)
             .map_err(|e| format!("couldn't write Claude Code's agent files: {e:#}"))?;
         let mut args = vec![
             "--mcp-config".to_owned(),
@@ -319,20 +446,29 @@ impl Teams {
         }
         // Last, and taking exactly one value, so a trailing prompt argument
         // isn't swallowed by the list-taking flags above.
-        args.extend(["--append-system-prompt".to_owned(), Self::brief(team, name)]);
+        args.extend([
+            "--append-system-prompt".to_owned(),
+            self.brief(team_name, team, name),
+        ]);
         Ok(args)
     }
 
-    fn codex_args(&self, team: &TeamDef, ctx: &Ctx, hexd: &Path) -> Result<Vec<String>, String> {
+    fn codex_args(
+        &self,
+        team_name: &str,
+        team: &TeamDef,
+        ctx: &Ctx,
+        hexd: &Path,
+    ) -> Result<Vec<String>, String> {
         let name = |n: &str| format!("hex-{n}");
-        write_codex_agents(self, team, ctx.folder, name)
+        write_codex_agents(&self.members(Some(team_name), team), ctx.folder, name)
             .map_err(|e| format!("couldn't write Codex's agent files: {e:#}"))?;
         let toml_str = |s: &str| toml::Value::String(s.to_owned()).to_string();
         let mut args = vec![
             "-c".to_owned(),
             format!(
                 "developer_instructions={}",
-                toml_str(&Self::brief(team, name))
+                toml_str(&self.brief(team_name, team, name))
             ),
             "-c".to_owned(),
             format!(
@@ -376,19 +512,18 @@ fn mcp_json(hexd: &Path, ctx: &Ctx) -> Value {
 /// Claude Code agent files: `.claude/agents/hex-*.md` in the folder, kept
 /// out of commits.
 fn write_claude_agents(
-    teams: &Teams,
-    team: &TeamDef,
+    agents: &[(&str, &AgentDef)],
     folder: &Path,
     name: impl Fn(&str) -> String,
 ) -> anyhow::Result<()> {
-    if team.agents.is_empty() {
+    if agents.is_empty() {
         return Ok(());
     }
     let dir = folder.join(".claude").join("agents");
     std::fs::create_dir_all(&dir)?;
     // JSON strings are valid YAML scalars, which keeps the front matter safe.
     let q = |s: &str| Value::String(s.to_owned()).to_string();
-    for (n, a) in &team.agents {
+    for (n, a) in agents {
         let mut front = vec![
             format!("name: {}", q(&name(n))),
             format!("description: {}", q(&a.description)),
@@ -404,7 +539,7 @@ fn write_claude_agents(
         if !tools.is_empty() {
             front.push(format!("tools: {}", q(&tools.join(", "))));
         }
-        if let Some(model) = teams.model("claude", &a.member()) {
+        if let Some(model) = Teams::model("claude", a) {
             front.push(format!("model: {}", q(&model)));
         }
         if let Some(effort) = &a.effort {
@@ -427,17 +562,16 @@ fn write_claude_agents(
 /// Codex reads custom agents only from files: write `.codex/agents/hex-*.toml`
 /// in the folder and keep them out of commits.
 fn write_codex_agents(
-    teams: &Teams,
-    team: &TeamDef,
+    agents: &[(&str, &AgentDef)],
     folder: &Path,
     name: impl Fn(&str) -> String,
 ) -> anyhow::Result<()> {
-    if team.agents.is_empty() {
+    if agents.is_empty() {
         return Ok(());
     }
     let dir = folder.join(".codex").join("agents");
     std::fs::create_dir_all(&dir)?;
-    for (n, a) in &team.agents {
+    for (n, a) in agents {
         let mut file = toml::map::Map::new();
         file.insert("name".into(), name(n).into());
         file.insert("description".into(), a.description.clone().into());
@@ -446,7 +580,7 @@ fn write_codex_agents(
             instructions.push_str("\nSave the plan with hex's save_plan tool.");
         }
         file.insert("developer_instructions".into(), instructions.into());
-        if let Some(model) = teams.model("codex", &a.member()) {
+        if let Some(model) = Teams::model("codex", a) {
             file.insert("model".into(), model.into());
         }
         if let Some(effort) = &a.effort {
@@ -467,11 +601,7 @@ mod tests {
     use super::*;
 
     fn teams() -> Teams {
-        let file: TeamsFile = toml::from_str(DEFAULTS).unwrap();
-        Teams {
-            models: file.models,
-            teams: file.teams,
-        }
+        Teams::from(BTreeMap::new(), BTreeMap::new())
     }
 
     #[test]

@@ -5,7 +5,7 @@
 //! macOS/Linux, a named pipe on Windows. See [`transport`].
 
 use serde::{Deserialize, Serialize};
-use std::{fmt, path::PathBuf, str::FromStr};
+use std::{collections::BTreeMap, fmt, path::PathBuf, str::FromStr};
 use uuid::Uuid;
 
 pub mod assistant;
@@ -387,6 +387,62 @@ pub struct TeamInfo {
     pub description: String,
 }
 
+/// What an agent may do. Portable names, mapped per CLI.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AgentTools {
+    /// Read and search the code.
+    #[default]
+    Read,
+    /// Also search and fetch the web.
+    Research,
+    /// Whatever the CLI has.
+    All,
+}
+
+/// An agent hex can run: a lead for a team, an agent a team hands work to,
+/// or one hex runs on its own (the second opinion, the verifier). Defined
+/// once, vendor-neutrally; models are named per CLI.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentDef {
+    /// What it's for (and, for a team's agents, when to hand it work).
+    pub description: String,
+    /// Its instructions.
+    pub prompt: String,
+    /// Model per CLI (`claude`, `codex`); a CLI left out uses its default.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub models: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    #[serde(default)]
+    pub tools: AgentTools,
+    /// It may save the plan (hex's `save_plan` tool).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub saves_plan: bool,
+    /// Turn limit, where the CLI supports one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_turns: Option<u32>,
+    /// For agents hex runs on their own: the CLI, `claude`, `codex` or
+    /// `other` (the other provider from the session whose work it checks).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runs_on: Option<String>,
+    /// Teams that can hand it work, besides the ones that list it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub teams: Vec<String>,
+}
+
+/// An agent as Settings shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentInfo {
+    pub name: String,
+    pub def: AgentDef,
+    /// One of hex's own (it can be reset, not removed).
+    pub builtin: bool,
+    /// Changed (or added) in agents.toml.
+    pub custom: bool,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SpawnRequest {
     pub spell: String,
@@ -635,6 +691,17 @@ pub enum ClientMsg {
         #[serde(default)]
         reason: Option<String>,
     },
+    /// The agents, built-in and the user's (answered with `Agents`).
+    ListAgents {
+        req: u64,
+    },
+    /// Change agent `name` in agents.toml, or with `None` reset it to hex's
+    /// own (removing one of the user's). Answered with `Agents`.
+    SaveAgent {
+        req: u64,
+        name: String,
+        def: Option<AgentDef>,
+    },
     /// Ask Claude Code, run headless by hexd with the user's own login, a
     /// question in the assistant's conversation (started on first use).
     /// Progress comes as `ClaudeEvent`s, then the reply `ClaudeDone`.
@@ -692,6 +759,10 @@ pub enum DaemonMsg {
         spells: Vec<SpellInfo>,
         #[serde(default)]
         teams: Vec<TeamInfo>,
+    },
+    Agents {
+        req: u64,
+        agents: Vec<AgentInfo>,
     },
     Spawned {
         req: u64,
@@ -830,6 +901,7 @@ impl DaemonMsg {
             | DaemonMsg::Doc { req, .. }
             | DaemonMsg::Done { req, .. }
             | DaemonMsg::PlanRevisions { req, .. }
+            | DaemonMsg::Agents { req, .. }
             | DaemonMsg::Created { req, .. }
             | DaemonMsg::WorktreeReady { req, .. } => Some(*req),
             DaemonMsg::Error { req, .. } => *req,

@@ -106,7 +106,12 @@ async fn start_with(dir: tempfile::TempDir, real_claude: bool) -> Daemon {
     );
     std::fs::write(
         dir.path().join("hex/settings.toml"),
-        "[planning.second_pass]\nwhen = \"always\"\nrunner = \"codex\"\nmodel = \"gpt-test\"\n",
+        "[planning.second_pass]\nwhen = \"always\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("hex/agents.toml"),
+        "[agents.second-opinion]\ndescription = \"Reviews plans\"\nprompt = \"Find what it gets wrong.\"\nruns_on = \"other\"\nmodels = { codex = \"gpt-test\" }\n",
     )
     .unwrap();
     std::fs::write(dir.path().join("hex/spells.toml"), spells).unwrap();
@@ -842,6 +847,56 @@ async fn actions_wait_for_approval() {
 }
 
 /// A session started as a team gets the team's lead model, agents and
+async fn agents(r: &mut transport::Reader) -> Vec<hex_protocol::AgentInfo> {
+    expect(r, |m| match m {
+        DaemonMsg::Agents { agents } => Some(agents),
+        _ => None,
+    })
+    .await
+}
+
+/// Settings changes an agent: it's saved to agents.toml and used from then
+/// on; resetting a built-in brings hex's own back.
+#[tokio::test]
+async fn agents_can_be_changed_and_reset() {
+    let d = start().await;
+    let (mut r, mut w) = transport::connect_to(&d.addr).await.unwrap();
+    let root = d.dir.as_ref().unwrap().path().to_path_buf();
+    send(&mut w, ClientMsg::ListAgents { req: 1 }).await;
+    let list = agents(&mut r).await;
+    let verifier = list.iter().find(|a| a.name == "verifier").unwrap();
+    assert!(verifier.builtin && !verifier.custom);
+    let mut def = verifier.def.clone();
+    def.models.insert("claude".into(), "sonnet".into());
+    send(
+        &mut w,
+        ClientMsg::SaveAgent {
+            req: 2,
+            name: "verifier".into(),
+            def: Some(def),
+        },
+    )
+    .await;
+    let list = agents(&mut r).await;
+    let verifier = list.iter().find(|a| a.name == "verifier").unwrap();
+    assert!(verifier.custom && verifier.def.models["claude"] == "sonnet");
+    let file = std::fs::read_to_string(root.join("hex/agents.toml")).unwrap();
+    assert!(file.contains("[agents.verifier]"), "{file}");
+
+    send(
+        &mut w,
+        ClientMsg::SaveAgent {
+            req: 2,
+            name: "verifier".into(),
+            def: None,
+        },
+    )
+    .await;
+    let list = agents(&mut r).await;
+    let verifier = list.iter().find(|a| a.name == "verifier").unwrap();
+    assert!(!verifier.custom && !verifier.def.models.contains_key("claude"));
+}
+
 /// brief; an agent in it saves the plan through `hexd mcp --team`, which
 /// writes PLAN.md in the session's folder.
 #[tokio::test]

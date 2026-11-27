@@ -2,11 +2,12 @@
 // saves straight to settings.toml; editing the files by hand works too.
 
 import { invoke } from "@tauri-apps/api/core";
+import { type AgentDef, type AgentInfo, agents as agentList, loadAgents, onAgents, saveAgent } from "./agents";
 import { type AssistantSettings, config, DEFAULT_ROUTES, type Route, type GestureId, isLinux, isMac, type Nav, onConfigChange, type Provider, updateSettings } from "./config";
 import { ACTIONS, type Action, comboOf, conflicts, defaults, pretty } from "./keys";
 import { h, tilde, toast } from "./ui";
 
-export type Section = "appearance" | "keys" | "gestures" | "layouts" | "usage" | "assistant" | "startup";
+export type Section = "appearance" | "keys" | "gestures" | "layouts" | "usage" | "assistant" | "agents" | "startup";
 let section: Section = "appearance";
 /** The action waiting for a key press, if any. */
 let capturing: Action | null = null;
@@ -14,6 +15,7 @@ let dialog: HTMLDialogElement | null = null;
 let rerender: (() => void) | null = null;
 
 onConfigChange(() => rerender?.());
+onAgents(() => rerender?.());
 
 function save(change: Parameters<typeof updateSettings>[0]) {
   updateSettings(change).catch((e) => toast(`Couldn't save settings: ${e}`));
@@ -45,6 +47,7 @@ export function openSettings(start?: Section) {
           ["layouts", "Project layouts"],
           ["usage", "Usage"],
           ["assistant", "Assistant"],
+          ["agents", "Agents"],
           ["startup", "Startup"],
         ] as [Section, string][]
       ).map(([id, label]) => {
@@ -60,7 +63,7 @@ export function openSettings(start?: Section) {
     const problems = config.problems.length
       ? h("div.problems", { role: "alert" }, h("b", {}, "Problems in your config files"), ...config.problems.map((p) => h("div", {}, p)))
       : null;
-    body.replaceChildren(...[problems, ...(section === "appearance" ? appearance() : section === "keys" ? keyboard() : section === "layouts" ? layouts() : section === "usage" ? usage() : section === "assistant" ? assistant() : section === "startup" ? startup() : gestures())].filter((x): x is HTMLElement => !!x));
+    body.replaceChildren(...[problems, ...(section === "appearance" ? appearance() : section === "keys" ? keyboard() : section === "layouts" ? layouts() : section === "usage" ? usage() : section === "assistant" ? assistant() : section === "agents" ? agentsSection() : section === "startup" ? startup() : gestures())].filter((x): x is HTMLElement => !!x));
   };
   rerender = render;
 
@@ -445,13 +448,6 @@ function assistant(): HTMLElement[] {
   confirm.addEventListener("change", () => set((x) => (x.confirm = confirm.checked ? "always" : "never")));
   const workFolder = text(a.work_folder, "New projects go in", "~/hex/work", null, (v) => set((x) => (x.work_folder = v)));
 
-  const sp = config.settings.planning.second_pass;
-  const setPass = (change: (p: typeof sp) => void) => save((s) => change(s.planning.second_pass));
-  const passWhen = select(sp.when, [["ask", "Ask each time"], ["always", "Always"], ["never", "Never"]], "When", (v) => setPass((p) => (p.when = v)));
-  const passMode = select(sp.mode, [["review", "Review the plan"], ["independent", "Plan independently"]], "How", (v) => setPass((p) => (p.mode = v)));
-  const passRunner = select(sp.runner, [["codex", "Codex"], ["claude", "Claude Code"]], "Who", (v) => setPass((p) => (p.runner = v)));
-  const passModel = text(sp.model, "Second opinion model", sp.runner === "codex" ? "Codex's default" : "e.g. opus", null, (v) => setPass((p) => (p.model = v)));
-
   const result = h("div.preview", { "aria-live": "polite" });
   const test = h("button.btn", { type: "button" }, "Test");
   test.addEventListener("click", () => {
@@ -492,17 +488,217 @@ function assistant(): HTMLElement[] {
       row("New projects go in", "Folder for new work the assistant starts. Each project gets its own git folder.", workFolder),
     ),
     routing(),
+  ];
+}
+
+/* ---------- agents ---------- */
+
+/** The agent open for editing, if any. */
+let editing: string | null = null;
+let adding = false;
+let loadedAgents = false;
+
+const TOOLS: [AgentDef["tools"], string][] = [
+  ["read", "Read the code"],
+  ["research", "Read, and search the web"],
+  ["all", "Everything (edit, run commands)"],
+];
+
+function agentsSection(): HTMLElement[] {
+  if (!loadedAgents) {
+    loadedAgents = true;
+    loadAgents().catch((e) => toast(`Couldn't load the agents: ${e}`));
+  }
+  const row = (label: string, sub: string, ...controls: (HTMLElement | string)[]) =>
+    h("label.setrow", {}, h("span", {}, h("span", {}, label), sub ? h("span.sub.block", {}, sub) : ""), h("span.setctl", {}, ...controls));
+
+  const sp = config.settings.planning.second_pass;
+  const setPass = (change: (p: typeof sp) => void) => save((s) => change(s.planning.second_pass));
+  const passWhen = select(sp.when, [["ask", "Ask each time"], ["always", "Always"], ["never", "Never"]], "When", (v) => setPass((p) => (p.when = v)));
+  const passMode = select(sp.mode, [["review", "Review the plan"], ["independent", "Plan independently"]], "How", (v) => setPass((p) => (p.mode = v)));
+
+  const vf = config.settings.build.verify;
+  const setVerify = (change: (v: typeof vf) => void) => save((s) => change(s.build.verify));
+  const verifyWhen = select(vf.when, [["ask", "Ask each time"], ["always", "Always"], ["never", "Never"]], "When", (v) => setVerify((x) => (x.when = v)));
+  const fixBoxes = (["blocker", "suggestion", "nitpick"] as const).map((tag) => {
+    const box = h("input", { type: "checkbox", "aria-label": `Fix ${tag}s` }) as HTMLInputElement;
+    box.checked = vf.fix.includes(tag);
+    box.addEventListener("change", () => setVerify((x) => (x.fix = box.checked ? [...new Set([...x.fix, tag])] : x.fix.filter((t) => t !== tag))));
+    return h("label.inline-check", {}, box, `${tag}s`);
+  });
+
+  const list = h("div.agent-list", {});
+  for (const a of agentList()) list.append(agentRow(a));
+  if (!agentList().length) list.append(h("p.ins-empty", {}, "Loading the agents…"));
+  const add = h("button.btn", { type: "button" }, "Add an agent");
+  add.addEventListener("click", () => {
+    adding = true;
+    rerender?.();
+  });
+  const addForm = adding ? newAgentForm() : null;
+
+  return [
     h(
       "fieldset",
       {},
       h("legend", {}, "Second opinion on plans"),
-      h("div.preview", {}, "When a planning team saves a plan, a model from another provider can look it over to catch what one model misses. It runs read-only in the project folder on your own login, once per plan revision, and the result goes in REVIEW.md. It uses a lot of tokens on that provider's plan."),
-      row("When", "Ask shows a card each time, so you decide per plan", passWhen),
+      h("div.preview", {}, "When a planning team saves a plan, the second-opinion agent (below) looks it over to catch what one model misses: by default on the other provider, read-only, on your own login, once per plan revision. It uses a lot of tokens on that provider's plan."),
+      row("When", "Ask puts a box on the start card, so you decide per piece of work", passWhen),
       row("How", "A review is cheaper; an independent plan catches more, at about twice the tokens", passMode),
-      row("Who", "Runs on that tool's login; install and sign in to it first", passRunner),
-      row("Model", "Leave empty for the tool's default", passModel),
+    ),
+    h(
+      "fieldset",
+      {},
+      h("legend", {}, "Verify builds"),
+      h("div.preview", {}, "When a builder finishes, the verifier agent checks the work against the plan, read-only, and tags each finding as a blocker, suggestion or nitpick. The ones you tick here go straight back to the builder to fix."),
+      row("When", "Ask puts a box on the Build button's card", verifyWhen),
+      h("div.setrow", {}, h("span", {}, h("span", {}, "Send to the builder"), h("span.sub.block", {}, "Findings left unticked stay in VERIFY.md for you")), h("span.setctl", {}, ...fixBoxes)),
+    ),
+    h(
+      "fieldset",
+      {},
+      h("legend", {}, "Agents"),
+      h("div.preview", {}, "The agents hex runs: team leads, the agents they hand work to, and the ones hex runs itself. Set each one's model per tool (empty uses the tool's default) and its instructions. Saved to agents.toml; built-ins can be reset."),
+      list,
+      addForm ?? h("div.setrow", {}, h("span"), h("span.setctl", {}, add)),
     ),
   ];
+}
+
+function summary(d: AgentDef): string {
+  const models = Object.entries(d.models ?? {})
+    .filter(([, m]) => m.trim())
+    .map(([cli, m]) => `${cli === "claude" ? "Claude" : "Codex"}: ${m}`);
+  const on = d.runs_on ? (d.runs_on === "other" ? "other provider" : d.runs_on === "claude" ? "Claude Code" : "Codex") : null;
+  return [on, ...models, d.effort].filter(Boolean).join(" · ") || "tool defaults";
+}
+
+function agentRow(a: AgentInfo): HTMLElement {
+  const open = editing === a.name;
+  const head = h(
+    "button.agent-head",
+    { type: "button", "aria-expanded": String(open) },
+    h("span.agent-name", {}, a.name, a.custom ? h("span.chip.agent-tag", {}, a.builtin ? "changed" : "yours") : ""),
+    h("span.sub", {}, summary(a.def)),
+  );
+  head.addEventListener("click", () => {
+    editing = open ? null : a.name;
+    rerender?.();
+  });
+  const el = h("div.agent", {}, head, h("div.sub.agent-desc", {}, a.def.description));
+  if (open) el.append(agentEditor(a));
+  return el;
+}
+
+function agentEditor(a: AgentInfo): HTMLElement {
+  const def: AgentDef = structuredClone(a.def);
+  const put = () => saveAgent(a.name, def).catch((e) => toast(`Couldn't save ${a.name}: ${e}`));
+  const field = (value: string, label: string, placeholder: string, apply: (v: string) => void) => {
+    const el = h("input.settext", { type: "text", value, placeholder, "aria-label": label, spellcheck: false, autocomplete: "off" }) as HTMLInputElement;
+    el.addEventListener("change", () => {
+      apply(el.value.trim());
+      void put();
+    });
+    return el;
+  };
+  const row = (label: string, sub: string, ...controls: (HTMLElement | string)[]) =>
+    h("label.setrow", {}, h("span", {}, h("span", {}, label), sub ? h("span.sub.block", {}, sub) : ""), h("span.setctl", {}, ...controls));
+  const model = (cli: string, placeholder: string) =>
+    field(def.models?.[cli] ?? "", `Model for ${cli}`, placeholder, (v) => {
+      def.models = { ...def.models };
+      if (v) def.models[cli] = v;
+      else delete def.models[cli];
+    });
+  const effort = select((def.effort ?? "") as string, [["", "Default"], ["low", "Low"], ["medium", "Medium"], ["high", "High"]], "Effort", (v) => {
+    def.effort = v || null;
+    void put();
+  });
+  const rows: HTMLElement[] = [
+    row("Description", "What it's for; a team's lead reads this to decide when to hand it work", field(def.description, "Description", "", (v) => (def.description = v))),
+    row("Claude Code model", "e.g. opus, sonnet, haiku", model("claude", "Claude Code's default")),
+    row("Codex model", "e.g. gpt-5.5", model("codex", "Codex's default")),
+    row("Effort", "", effort),
+  ];
+  if (def.runs_on) {
+    rows.push(
+      row(
+        "Runs on",
+        "The other provider from the session whose work it checks, or always one tool",
+        select(def.runs_on, [["other", "The other provider"], ["claude", "Claude Code"], ["codex", "Codex"]], "Runs on", (v) => {
+          def.runs_on = v;
+          void put();
+        }),
+      ),
+    );
+  } else {
+    rows.push(
+      row(
+        "Tools",
+        "What it may do when a team hands it work",
+        select(def.tools, TOOLS, "Tools", (v) => {
+          def.tools = v;
+          void put();
+        }),
+      ),
+    );
+    const teamBoxes = ["plan", "build"].map((t) => {
+      const box = h("input", { type: "checkbox", "aria-label": `The ${t} team can use it` }) as HTMLInputElement;
+      box.checked = !!def.teams?.includes(t);
+      box.addEventListener("change", () => {
+        def.teams = box.checked ? [...new Set([...(def.teams ?? []), t])] : (def.teams ?? []).filter((x) => x !== t);
+        void put();
+      });
+      return h("label.inline-check", {}, box, t);
+    });
+    rows.push(h("div.setrow", {}, h("span", {}, h("span", {}, "Teams"), h("span.sub.block", {}, "Teams that can hand it work (built-in teams already list theirs)")), h("span.setctl", {}, ...teamBoxes)));
+  }
+  const prompt = h("textarea.settext.agent-prompt", { rows: 8, "aria-label": `${a.name}'s instructions`, spellcheck: true }) as HTMLTextAreaElement;
+  prompt.value = def.prompt;
+  prompt.addEventListener("keydown", (e) => e.stopPropagation());
+  prompt.addEventListener("change", () => {
+    def.prompt = prompt.value.trim();
+    void put();
+  });
+  rows.push(h("div.agent-prompt-row", {}, h("span", {}, "Instructions"), prompt));
+  const acts: HTMLElement[] = [];
+  if (a.builtin && a.custom) {
+    const reset = h("button.btn", { type: "button" }, "Reset to hex's");
+    reset.addEventListener("click", () => void saveAgent(a.name, null).catch((e) => toast(String(e))));
+    acts.push(reset);
+  }
+  if (!a.builtin) {
+    const remove = h("button.btn", { type: "button" }, "Remove");
+    remove.addEventListener("click", () => {
+      editing = null;
+      void saveAgent(a.name, null).catch((e) => toast(String(e)));
+    });
+    acts.push(remove);
+  }
+  if (acts.length) rows.push(h("div.agent-acts", {}, ...acts));
+  return h("div.agent-edit", {}, ...rows);
+}
+
+function newAgentForm(): HTMLElement {
+  const name = h("input.settext", { type: "text", placeholder: "e.g. security-reviewer", "aria-label": "New agent's name", spellcheck: false, autocomplete: "off" }) as HTMLInputElement;
+  const create = h("button.btn.primary", { type: "button" }, "Add");
+  const cancel = h("button.btn", { type: "button" }, "Cancel");
+  cancel.addEventListener("click", () => {
+    adding = false;
+    rerender?.();
+  });
+  create.addEventListener("click", () => {
+    const n = name.value.trim().toLowerCase().replace(/[^a-z0-9_-]+/g, "-");
+    if (!n) return name.focus();
+    if (agentList().some((a) => a.name === n)) return toast(`There's already an agent called ${n}`);
+    adding = false;
+    editing = n;
+    void saveAgent(n, { description: "", prompt: "", tools: "read", teams: ["plan"] }).catch((e) => toast(String(e)));
+  });
+  name.addEventListener("keydown", (e) => {
+    e.stopPropagation();
+    if (e.key === "Enter") create.click();
+  });
+  return h("div.setrow", {}, h("span", {}, h("span", {}, "New agent"), h("span.sub.block", {}, "Letters, digits and dashes")), h("span.setctl", {}, name, cancel, create));
 }
 
 function usage(): HTMLElement[] {

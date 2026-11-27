@@ -1,6 +1,7 @@
 // The cast dialog: where (recent projects, search, or any folder), which
 // branch (a new worktree, an existing branch, or none), and which spell.
 
+import { runsAs } from "./agents";
 import { invoke } from "@tauri-apps/api/core";
 import { open as pickFolder } from "@tauri-apps/plugin-dialog";
 import type { App } from "./app";
@@ -237,7 +238,7 @@ export function openCast(app: App, onCast: (s: SessionInfo) => void) {
     secondRow.hidden = !state.team || sp.when === "never";
     if (state.second === null) state.second = sp.when === "always";
     secondBox.checked = state.second;
-    secondRow.lastElementChild!.textContent = `Get a second opinion on the plan from ${sp.runner === "codex" ? "Codex" : "Claude Code"}${sp.model ? ` (${sp.model})` : ""}`;
+    secondRow.lastElementChild!.textContent = `Get a second opinion on the plan from ${runsAs("second-opinion", state.spell === "codex" ? "codex" : "claude")}`;
     teams.replaceChildren(
       pick("None", "Just the agent", state.team === "", () => {
         state.team = "";

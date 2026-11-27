@@ -267,6 +267,36 @@ impl DaemonClient {
         }
     }
 
+    /// The agents, built-in and the user's.
+    pub async fn agents(&self) -> Result<Vec<hex_protocol::AgentInfo>, String> {
+        match self
+            .request(Duration::from_secs(10), |req| ClientMsg::ListAgents { req })
+            .await?
+        {
+            DaemonMsg::Agents { agents, .. } => Ok(agents),
+            other => Err(unexpected(&other)),
+        }
+    }
+
+    /// Change an agent (`None`: back to hex's own / remove the user's).
+    pub async fn save_agent(
+        &self,
+        name: String,
+        def: Option<hex_protocol::AgentDef>,
+    ) -> Result<Vec<hex_protocol::AgentInfo>, String> {
+        match self
+            .request(Duration::from_secs(10), |req| ClientMsg::SaveAgent {
+                req,
+                name,
+                def,
+            })
+            .await?
+        {
+            DaemonMsg::Agents { agents, .. } => Ok(agents),
+            other => Err(unexpected(&other)),
+        }
+    }
+
     pub async fn read_plan(&self, folder: PathBuf, revision: u32) -> Result<String, String> {
         match self
             .request(Duration::from_secs(10), |req| ClientMsg::ReadPlan {

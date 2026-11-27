@@ -61,15 +61,20 @@ export interface Settings {
   };
   assistant: AssistantSettings;
   planning: { second_pass: SecondPass };
+  build: { verify: Verify };
+}
+
+/** The verifier agent checks a finished build. hexd reads this. */
+export interface Verify {
+  when: "always" | "ask" | "never";
+  /** Findings sent straight to the builder, by tag. */
+  fix: ("blocker" | "suggestion" | "nitpick")[];
 }
 
 /** A second model from another provider looks at a team's plan. hexd reads this. */
 export interface SecondPass {
   when: "always" | "ask" | "never";
   mode: "review" | "independent";
-  runner: "codex" | "claude";
-  /** Empty for the runner's default. */
-  model: string;
 }
 
 /** Who answers the assistant: Claude Code with your login, the Claude API, or any OpenAI-compatible server. */
@@ -125,7 +130,8 @@ export const DEFAULT_SETTINGS: Settings = {
   links: { require_modifier: true },
   usage: { footer: "tokens", context_windows: {}, prices: {} },
   assistant: { provider: "claude_code", model: "haiku", base_url: "", acknowledged: false, confirm: "always", work_folder: "", routes: DEFAULT_ROUTES },
-  planning: { second_pass: { when: "ask", mode: "review", runner: "codex", model: "" } },
+  planning: { second_pass: { when: "ask", mode: "review" } },
+  build: { verify: { when: "ask", fix: ["blocker", "suggestion"] } },
 };
 
 export const config = {
@@ -185,6 +191,7 @@ export async function loadConfig() {
     usage: { ...d.usage, ...got.usage },
     assistant: { ...d.assistant, ...got.assistant },
     planning: { second_pass: { ...d.planning.second_pass, ...got.planning?.second_pass } },
+    build: { verify: { ...d.build.verify, ...got.build?.verify } },
   };
   config.settingsPath = loaded.path;
   config.problems = [...(loaded.problem ? [loaded.problem] : []), ...themes.problems, ...layouts.problems];

@@ -534,6 +534,34 @@ pub struct Settings {
     pub usage: UsageSettings,
     pub assistant: AssistantSettings,
     pub planning: PlanningSettings,
+    pub build: BuildSettings,
+}
+
+/// After a build. hexd reads this.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BuildSettings {
+    pub verify: Verify,
+}
+
+/// The verifier agent checks a finished build against its plan.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Verify {
+    /// "always", "ask" or "never".
+    pub when: String,
+    /// Findings sent straight to the builder to fix, by tag: "blocker",
+    /// "suggestion", "nitpick".
+    pub fix: Vec<String>,
+}
+
+impl Default for Verify {
+    fn default() -> Self {
+        Self {
+            when: "ask".into(),
+            fix: vec!["blocker".into(), "suggestion".into()],
+        }
+    }
 }
 
 /// Planning teams. hexd reads this.
@@ -550,11 +578,8 @@ pub struct SecondPass {
     /// "always", "ask" or "never".
     pub when: String,
     /// "review" (critique the plan) or "independent" (plan separately).
+    /// Who runs it is the `second-opinion` agent (agents.toml).
     pub mode: String,
-    /// "codex" or "claude".
-    pub runner: String,
-    /// Empty for the runner's default.
-    pub model: String,
 }
 
 impl Default for SecondPass {
@@ -562,8 +587,6 @@ impl Default for SecondPass {
         Self {
             when: "ask".into(),
             mode: "review".into(),
-            runner: "codex".into(),
-            model: String::new(),
         }
     }
 }
@@ -578,6 +601,7 @@ impl Default for Settings {
             usage: UsageSettings::default(),
             assistant: AssistantSettings::default(),
             planning: PlanningSettings::default(),
+            build: BuildSettings::default(),
         }
     }
 }

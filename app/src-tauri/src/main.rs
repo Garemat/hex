@@ -179,6 +179,22 @@ async fn plan_revisions(
     client.plan_revisions(folder).await
 }
 
+/// hex's agents, for Settings.
+#[tauri::command]
+async fn list_agents(client: State<'_, DaemonClient>) -> CmdResult<Vec<hex_protocol::AgentInfo>> {
+    client.agents().await
+}
+
+/// Change an agent, or reset it (`def` left out).
+#[tauri::command]
+async fn save_agent(
+    client: State<'_, DaemonClient>,
+    name: String,
+    def: Option<hex_protocol::AgentDef>,
+) -> CmdResult<Vec<hex_protocol::AgentInfo>> {
+    client.save_agent(name, def).await
+}
+
 #[tauri::command]
 async fn read_plan(
     client: State<'_, DaemonClient>,
@@ -287,6 +303,8 @@ fn main() {
             write_doc,
             send_text,
             plan_revisions,
+            list_agents,
+            save_agent,
             read_plan,
             build_from_plan,
             build_work,
