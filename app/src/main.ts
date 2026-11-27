@@ -19,6 +19,9 @@ import { DAEMON_EVENT, type DaemonEvent, type SessionInfo } from "./protocol";
 import { renderSidebar, sidebarOrder } from "./sidebar";
 import { renderTabs } from "./tabbar";
 import { Terminals } from "./terminals";
+import { config, loadConfig, onConfigChange, watchConfig } from "./config";
+import { GLOBAL_ACTIONS, actionFor } from "./keys";
+import { openSettings } from "./settings";
 import { cacheOf, fmtDuration, h, hexmark, setHome, stateText, toast, updateCache } from "./ui";
 
 /** Identifies this window's workspace writes so it can ignore their echo. */
@@ -226,29 +229,48 @@ function cycleProject(d: 1 | -1) {
   toast(target.repo?.name ?? "No repo");
 }
 
-/** App shortcuts. Runs in the capture phase so they win over the terminal. */
+/** App shortcuts (rebindable, see keys.ts). Capture phase, so they win over the terminal. */
 function onKey(e: KeyboardEvent) {
   if (document.querySelector("dialog[open]")) return;
   const target = e.target as HTMLElement;
   const typing = (target.tagName === "INPUT" || target.tagName === "TEXTAREA") && !target.classList.contains("xterm-helper-textarea");
-  const alt = e.altKey && !e.ctrlKey && !e.metaKey;
-  const k = e.key;
-  const mac = navigator.platform.toLowerCase().includes("mac");
-  const clip = mac ? e.metaKey && !e.shiftKey && !e.ctrlKey : e.ctrlKey && e.shiftKey && !e.metaKey;
-  if ((e.ctrlKey || e.metaKey) && e.shiftKey && k.toLowerCase() === "t") app.openCast();
-  else if (typing) return;
-  else if (clip && (k.toLowerCase() === "c" || k.toLowerCase() === "v")) {
-    const s = focusedSession();
-    if (!s) return;
-    if (k.toLowerCase() === "v") void app.terminals.paste(s);
-    else void app.terminals.copy(s);
+  const action = actionFor(e, config.bindings);
+  if (typing && !(action && GLOBAL_ACTIONS.includes(action))) return;
+  const s = focusedSession();
+  switch (action) {
+    case "next_tab":
+      stepTab(1);
+      break;
+    case "prev_tab":
+      stepTab(-1);
+      break;
+    case "next_project":
+      cycleProject(1);
+      break;
+    case "prev_project":
+      cycleProject(-1);
+      break;
+    case "new_tab":
+      app.newTab(null);
+      break;
+    case "cast":
+      app.openCast();
+      break;
+    case "settings":
+      openSettings();
+      break;
+    case "copy":
+      if (!s) return;
+      void app.terminals.copy(s);
+      break;
+    case "paste":
+      if (!s) return;
+      void app.terminals.paste(s);
+      break;
+    case null:
+      if (e.altKey && !e.ctrlKey && !e.metaKey && /^Digit[1-9]$/.test(e.code)) app.switchTab(Number(e.code.slice(5)) - 1);
+      else return;
   }
-  else if (e.ctrlKey && k === "Tab") stepTab(e.shiftKey ? -1 : 1);
-  else if (e.ctrlKey && !e.shiftKey && (k === "PageDown" || k === "PageUp")) stepTab(k === "PageDown" ? 1 : -1);
-  else if (alt && (k === "ArrowRight" || k === "ArrowLeft")) stepTab(k === "ArrowRight" ? 1 : -1);
-  else if (alt && (k === "ArrowDown" || k === "ArrowUp")) cycleProject(k === "ArrowDown" ? 1 : -1);
-  else if (alt && /^Digit[1-9]$/.test(e.code)) app.switchTab(Number(e.code.slice(5)) - 1);
-  else return;
   e.preventDefault();
   e.stopPropagation();
 }
@@ -329,15 +351,24 @@ function onDaemon(ev: DaemonEvent) {
 /* ---------- start ---------- */
 
 $<HTMLButtonElement>("#castBtn").addEventListener("click", () => app.openCast());
+$<HTMLButtonElement>("#settingsBtn").addEventListener("click", () => openSettings());
 window.addEventListener("keydown", onKey, true);
-installSwipe(stage, stepTab);
-installSwipe(tabsEl, stepTab);
-installSwipe(tabsEl, cycleProject, { axis: "y" });
-installSwipe(stage, cycleProject, { axis: "y", when: (e) => e.altKey });
+const g = () => config.settings.gestures;
+const swipe = { threshold: () => g().swipe_distance };
+installSwipe(stage, stepTab, { ...swipe, when: () => g().swipe_tabs });
+installSwipe(tabsEl, stepTab, { ...swipe, when: () => g().swipe_tabs });
+installSwipe(tabsEl, cycleProject, { ...swipe, axis: "y", when: () => g().swipe_projects });
+installSwipe(stage, cycleProject, { ...swipe, axis: "y", when: (e) => e.altKey && g().swipe_projects });
 installDrag(app);
 setInterval(tick, 1000);
 
 setHome(await homeDir().catch(() => null));
+onConfigChange(() => {
+  app.terminals.retheme();
+  renderChrome();
+});
+await loadConfig().catch((e) => status(`Couldn't load settings: ${e}`));
+await watchConfig();
 renderAll();
 await listen<DaemonEvent>(DAEMON_EVENT, (e) => onDaemon(e.payload));
 // If we connected before the listener existed, ask for the state again.

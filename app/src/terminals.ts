@@ -19,17 +19,35 @@ export interface View {
   link: LinkTarget | null;
 }
 
-/** Terminal colours from the theme tokens (hex values in style.css). */
+interface TermColors {
+  foreground: string | null;
+  background: string | null;
+  cursor: string | null;
+  selection: string | null;
+  palette: string[];
+}
+let colors: TermColors | null = null;
+/** From the active theme's [terminal] section (see config.ts). */
+export const setTerminalColors = (c: TermColors) => (colors = c);
+
+const ANSI = [
+  "black", "red", "green", "yellow", "blue", "magenta", "cyan", "white",
+  "brightBlack", "brightRed", "brightGreen", "brightYellow", "brightBlue", "brightMagenta", "brightCyan", "brightWhite",
+] as const;
+
+/** Terminal colours: the theme's [terminal] section, else its UI tokens. */
 function theme(): ITheme {
   const css = getComputedStyle(document.documentElement);
   const v = (name: string) => css.getPropertyValue(name).trim();
-  return {
-    background: v("--term"),
-    foreground: v("--fg"),
-    cursor: v("--accent"),
-    cursorAccent: v("--term"),
-    selectionBackground: v("--select-solid"),
+  const t: ITheme = {
+    background: colors?.background ?? v("--term"),
+    foreground: colors?.foreground ?? v("--fg"),
+    cursor: colors?.cursor ?? v("--accent"),
+    cursorAccent: colors?.background ?? v("--term"),
+    selectionBackground: colors?.selection ?? v("--select-solid"),
   };
+  if (colors?.palette.length === 16) ANSI.forEach((name, i) => (t[name] = colors!.palette[i]));
+  return t;
 }
 
 export class Terminals {

@@ -1,0 +1,105 @@
+// Themes and settings, loaded from the config folder (see config.rs) and
+// reloaded whenever a file there changes.
+
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { type Bindings, effective } from "./keys";
+import { setLinksRequireModifier } from "./termlinks";
+import { setTerminalColors } from "./terminals";
+
+export interface TerminalColors {
+  foreground: string | null;
+  background: string | null;
+  cursor: string | null;
+  selection: string | null;
+  palette: string[];
+}
+
+export interface Theme {
+  id: string;
+  name: string;
+  kind: "dark" | "light";
+  builtin: boolean;
+  path: string | null;
+  /** CSS custom property (no `--`) → colour. */
+  colors: Record<string, string>;
+  terminal: TerminalColors;
+}
+
+export interface Settings {
+  theme: string;
+  keys: Record<string, string[]>;
+  gestures: { swipe_tabs: boolean; swipe_projects: boolean; swipe_distance: number };
+  links: { require_modifier: boolean };
+}
+
+export const isMac = navigator.platform.toLowerCase().includes("mac");
+
+export const DEFAULT_SETTINGS: Settings = {
+  theme: "graphite",
+  keys: {},
+  gestures: { swipe_tabs: true, swipe_projects: true, swipe_distance: 140 },
+  links: { require_modifier: true },
+};
+
+export const config = {
+  settings: structuredClone(DEFAULT_SETTINGS),
+  bindings: effective({}, isMac) as Bindings,
+  themes: [] as Theme[],
+  /** Problems with the user's theme or settings files. */
+  problems: [] as string[],
+  themesDir: null as string | null,
+  settingsPath: null as string | null,
+};
+
+const listeners = new Set<() => void>();
+/** Called after config (re)loads or changes. */
+export const onConfigChange = (f: () => void) => listeners.add(f);
+const notify = () => listeners.forEach((f) => f());
+
+export function currentTheme(): Theme | undefined {
+  return config.themes.find((t) => t.id === config.settings.theme) ?? config.themes.find((t) => t.id === "graphite");
+}
+
+function apply() {
+  config.bindings = effective(config.settings.keys, isMac);
+  setLinksRequireModifier(config.settings.links.require_modifier);
+  const theme = currentTheme();
+  if (theme) {
+    const root = document.documentElement;
+    for (const [k, v] of Object.entries(theme.colors)) root.style.setProperty(`--${k}`, v);
+    root.style.colorScheme = theme.kind;
+    setTerminalColors(theme.terminal);
+  }
+  notify();
+}
+
+export async function loadConfig() {
+  const [themes, loaded] = await Promise.all([
+    invoke<{ themes: Theme[]; problems: string[]; dir: string | null }>("list_themes"),
+    invoke<{ settings: Settings; problem: string | null; path: string | null }>("get_settings"),
+  ]);
+  config.themes = themes.themes;
+  config.themesDir = themes.dir;
+  config.settings = loaded.settings;
+  config.settingsPath = loaded.path;
+  config.problems = [...(loaded.problem ? [loaded.problem] : []), ...themes.problems];
+  apply();
+}
+
+/** Change settings: applies at once, saves to settings.toml. */
+export async function updateSettings(change: (s: Settings) => void) {
+  const next = structuredClone(config.settings);
+  change(next);
+  config.settings = next;
+  apply();
+  await invoke("set_settings", { settings: next });
+}
+
+let reloadTimer: number | undefined;
+export async function watchConfig() {
+  await listen("hex://config-changed", () => {
+    clearTimeout(reloadTimer);
+    reloadTimer = window.setTimeout(() => void loadConfig().catch(console.error), 150);
+  });
+}

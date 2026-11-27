@@ -1,0 +1,516 @@
+//! User configuration for the GUI: themes (TOML files) and settings
+//! (`settings.toml`), both in hex's config folder next to `spells.toml`.
+//! The folder is watched so saving a theme or settings applies at once.
+
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
+use tauri::{AppHandle, Emitter};
+
+type CmdResult<T> = Result<T, String>;
+
+/// Emitted (no payload) when anything in the config folder changes.
+pub const CONFIG_EVENT: &str = "hex://config-changed";
+
+const BUILTIN: &[(&str, &str)] = &[
+    ("graphite", include_str!("../themes/graphite.toml")),
+    ("ember", include_str!("../themes/ember.toml")),
+    ("tide", include_str!("../themes/tide.toml")),
+    ("daylight", include_str!("../themes/daylight.toml")),
+    ("violet", include_str!("../themes/violet.toml")),
+];
+
+/// Theme file keys → the CSS custom properties they set.
+const UI_KEYS: &[(&str, &str)] = &[
+    ("window", "win"),
+    ("panel", "panel"),
+    ("raised", "raised"),
+    ("line", "line"),
+    ("terminal", "term"),
+    ("text", "fg"),
+    ("muted", "muted"),
+    ("faint", "faint"),
+    ("accent", "accent"),
+    ("accent_text", "accent-ink"),
+    ("selection", "select-solid"),
+];
+const STATE_KEYS: &[(&str, &str)] = &[
+    ("working", "working"),
+    ("attention", "attention"),
+    ("attention_text", "attention-ink"),
+    ("idle", "idle"),
+    ("cache_fresh", "cache-fresh"),
+    ("cache_late", "cache-late"),
+];
+
+pub fn config_dir() -> Option<PathBuf> {
+    dirs::config_dir().map(|d| d.join("hex"))
+}
+fn themes_dir() -> Option<PathBuf> {
+    config_dir().map(|d| d.join("themes"))
+}
+
+/* ---------- themes ---------- */
+
+#[derive(Debug, Default, Deserialize)]
+struct ThemeFile {
+    name: Option<String>,
+    kind: Option<String>,
+    #[serde(default)]
+    ui: BTreeMap<String, String>,
+    #[serde(default)]
+    state: BTreeMap<String, String>,
+    #[serde(default)]
+    terminal: TerminalFile,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct TerminalFile {
+    foreground: Option<String>,
+    background: Option<String>,
+    cursor: Option<String>,
+    selection: Option<String>,
+    #[serde(default)]
+    palette: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Theme {
+    /// File stem; what settings.toml refers to.
+    pub id: String,
+    pub name: String,
+    /// "dark" or "light".
+    pub kind: String,
+    pub builtin: bool,
+    pub path: Option<PathBuf>,
+    /// CSS custom property (without `--`) → colour.
+    pub colors: BTreeMap<String, String>,
+    pub terminal: TerminalColors,
+}
+
+#[derive(Debug, Clone, Default, Serialize, PartialEq)]
+pub struct TerminalColors {
+    pub foreground: Option<String>,
+    pub background: Option<String>,
+    pub cursor: Option<String>,
+    pub selection: Option<String>,
+    /// Empty, or exactly 16 colours.
+    pub palette: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ThemeList {
+    pub themes: Vec<Theme>,
+    /// Human-readable problems with user theme files.
+    pub problems: Vec<String>,
+    pub dir: Option<PathBuf>,
+}
+
+/// `#rgb`, `#rgba`, `#rrggbb` or `#rrggbbaa`. Nothing else reaches CSS.
+fn is_color(s: &str) -> bool {
+    let Some(hex) = s.strip_prefix('#') else {
+        return false;
+    };
+    matches!(hex.len(), 3 | 4 | 6 | 8) && hex.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Build a theme from a file on top of `base` (the built-in of the same kind).
+fn build(
+    id: &str,
+    text: &str,
+    base: Option<&Theme>,
+    problems: &mut Vec<String>,
+) -> Result<Theme, String> {
+    let file: ThemeFile = toml::from_str(text).map_err(|e| e.to_string())?;
+    let kind = match file.kind.as_deref() {
+        Some("light") => "light",
+        Some("dark") | None => "dark",
+        Some(other) => {
+            problems.push(format!("{id}: kind \"{other}\" should be dark or light"));
+            "dark"
+        }
+    };
+    let mut colors = base.map(|b| b.colors.clone()).unwrap_or_default();
+    for (section, table, keys) in [
+        ("ui", &file.ui, UI_KEYS),
+        ("state", &file.state, STATE_KEYS),
+    ] {
+        for (key, value) in table {
+            match keys.iter().find(|(k, _)| k == key) {
+                Some((_, var)) if is_color(value) => {
+                    colors.insert((*var).to_owned(), value.clone());
+                }
+                Some(_) => problems.push(format!(
+                    "{id}: [{section}] {key} = \"{value}\" isn't a hex colour"
+                )),
+                None => problems.push(format!("{id}: [{section}] has no setting called {key}")),
+            }
+        }
+    }
+    let mut checked = |field: &str, v: Option<String>| match v {
+        Some(c) if is_color(&c) => Some(c),
+        Some(c) => {
+            problems.push(format!(
+                "{id}: [terminal] {field} = \"{c}\" isn't a hex colour"
+            ));
+            None
+        }
+        None => None,
+    };
+    let base_term = base.map(|b| b.terminal.clone()).unwrap_or_default();
+    let mut terminal = TerminalColors {
+        foreground: checked("foreground", file.terminal.foreground).or(base_term.foreground),
+        background: checked("background", file.terminal.background).or(base_term.background),
+        cursor: checked("cursor", file.terminal.cursor).or(base_term.cursor),
+        selection: checked("selection", file.terminal.selection).or(base_term.selection),
+        palette: base_term.palette,
+    };
+    let palette = file.terminal.palette;
+    if !palette.is_empty() {
+        if palette.len() == 16 && palette.iter().all(|c| is_color(c)) {
+            terminal.palette = palette;
+        } else {
+            problems.push(format!("{id}: [terminal] palette needs 16 hex colours"));
+        }
+    }
+    Ok(Theme {
+        id: id.to_owned(),
+        name: file.name.unwrap_or_else(|| id.to_owned()),
+        kind: kind.to_owned(),
+        builtin: false,
+        path: None,
+        colors,
+        terminal,
+    })
+}
+
+fn builtins() -> Vec<Theme> {
+    let mut out: Vec<Theme> = Vec::new();
+    for (id, text) in BUILTIN {
+        let mut ignored = Vec::new();
+        let mut t = build(id, text, None, &mut ignored).expect("built-in themes parse");
+        t.builtin = true;
+        out.push(t);
+    }
+    out
+}
+
+/// Built-in themes plus the user's (which win on the same id).
+pub fn load_themes(dir: Option<&Path>) -> ThemeList {
+    let originals = builtins();
+    let mut themes = originals.clone();
+    let mut problems = Vec::new();
+    // User themes always layer on the built-ins, even if a user file replaces one.
+    let base_of = |kind: &str| {
+        let id = if kind == "light" {
+            "daylight"
+        } else {
+            "graphite"
+        };
+        originals.iter().find(|t| t.id == id).cloned()
+    };
+    if let Some(dir) = dir
+        && let Ok(entries) = std::fs::read_dir(dir)
+    {
+        let mut files: Vec<_> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|x| x == "toml"))
+            .collect();
+        files.sort();
+        for path in files {
+            let id = path
+                .file_stem()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
+            let text = match std::fs::read_to_string(&path) {
+                Ok(t) => t,
+                Err(e) => {
+                    problems.push(format!("{id}: {e}"));
+                    continue;
+                }
+            };
+            // Peek at `kind` to pick the base, then build on it.
+            let kind = toml::from_str::<ThemeFile>(&text)
+                .ok()
+                .and_then(|f| f.kind)
+                .unwrap_or_else(|| "dark".into());
+            let base = base_of(&kind);
+            match build(&id, &text, base.as_ref(), &mut problems) {
+                Ok(mut t) => {
+                    t.path = Some(path);
+                    themes.retain(|x| x.id != t.id);
+                    themes.push(t);
+                }
+                Err(e) => problems.push(format!("{id}: {e}")),
+            }
+        }
+    }
+    ThemeList {
+        themes,
+        problems,
+        dir: dir.map(Path::to_path_buf),
+    }
+}
+
+#[tauri::command]
+pub fn list_themes() -> ThemeList {
+    load_themes(themes_dir().as_deref())
+}
+
+/// Copy a theme into the user's themes folder to edit; returns the file.
+/// A user theme is already editable, so that just returns its path.
+#[tauri::command]
+pub fn customise_theme(id: String) -> CmdResult<PathBuf> {
+    let dir = themes_dir().ok_or("no config folder")?;
+    let list = load_themes(Some(&dir));
+    let theme = list
+        .themes
+        .iter()
+        .find(|t| t.id == id)
+        .ok_or(format!("no theme {id}"))?;
+    if let Some(path) = &theme.path {
+        return Ok(path.clone());
+    }
+    let (_, text) = BUILTIN
+        .iter()
+        .find(|(b, _)| *b == id)
+        .ok_or(format!("no built-in theme {id}"))?;
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let mut n = 1;
+    let path = loop {
+        let candidate = dir.join(if n == 1 {
+            format!("{id}-custom.toml")
+        } else {
+            format!("{id}-custom-{n}.toml")
+        });
+        if !candidate.exists() {
+            break candidate;
+        }
+        n += 1;
+    };
+    let renamed = text.replacen(
+        &format!("name = \"{}\"", theme.name),
+        &format!("name = \"{} (custom)\"", theme.name),
+        1,
+    );
+    std::fs::write(&path, renamed).map_err(|e| e.to_string())?;
+    Ok(path)
+}
+
+/// The themes folder, created if needed (for "Open themes folder").
+#[tauri::command]
+pub fn ensure_themes_dir() -> CmdResult<PathBuf> {
+    let dir = themes_dir().ok_or("no config folder")?;
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    Ok(dir)
+}
+
+/* ---------- settings ---------- */
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub theme: String,
+    /// Action → key combos, only where they differ from the defaults.
+    pub keys: BTreeMap<String, Vec<String>>,
+    pub gestures: Gestures,
+    pub links: Links,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            theme: "graphite".into(),
+            keys: BTreeMap::new(),
+            gestures: Gestures::default(),
+            links: Links::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Gestures {
+    /// Two-finger horizontal swipe switches tabs.
+    pub swipe_tabs: bool,
+    /// Two-finger vertical swipe over the tab bar switches projects.
+    pub swipe_projects: bool,
+    /// Pixels of travel before a swipe fires.
+    pub swipe_distance: u32,
+}
+
+impl Default for Gestures {
+    fn default() -> Self {
+        Self {
+            swipe_tabs: true,
+            swipe_projects: true,
+            swipe_distance: 140,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Links {
+    /// Ctrl/Cmd must be held to open a link (otherwise a plain click opens it).
+    pub require_modifier: bool,
+}
+
+impl Default for Links {
+    fn default() -> Self {
+        Self {
+            require_modifier: true,
+        }
+    }
+}
+
+fn settings_path() -> Option<PathBuf> {
+    config_dir().map(|d| d.join("settings.toml"))
+}
+
+/// Settings plus any problem reading them (defaults are used then).
+#[derive(Debug, Serialize)]
+pub struct LoadedSettings {
+    pub settings: Settings,
+    pub problem: Option<String>,
+    pub path: Option<PathBuf>,
+}
+
+pub fn read_settings(path: Option<&Path>) -> LoadedSettings {
+    let (settings, problem) = match path.map(std::fs::read_to_string) {
+        Some(Ok(text)) => match toml::from_str(&text) {
+            Ok(s) => (s, None),
+            Err(e) => (Settings::default(), Some(format!("settings.toml: {e}"))),
+        },
+        _ => (Settings::default(), None),
+    };
+    LoadedSettings {
+        settings,
+        problem,
+        path: path.map(Path::to_path_buf),
+    }
+}
+
+#[tauri::command]
+pub fn get_settings() -> LoadedSettings {
+    read_settings(settings_path().as_deref())
+}
+
+#[tauri::command]
+pub fn set_settings(settings: Settings) -> CmdResult<()> {
+    let path = settings_path().ok_or("no config folder")?;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    let body = toml::to_string_pretty(&settings).map_err(|e| e.to_string())?;
+    let text = format!("# hex settings. Edit here or in the app (Ctrl+,).\n\n{body}");
+    let tmp = path.with_extension("toml.tmp");
+    std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, &path).map_err(|e| e.to_string())
+}
+
+/* ---------- watching ---------- */
+
+/// Emit CONFIG_EVENT whenever the config folder or themes change. The
+/// watcher lives for the whole app, so it's leaked on purpose.
+pub fn watch(app: AppHandle) {
+    use notify::{RecursiveMode, Watcher};
+    let Some(dir) = config_dir() else { return };
+    let _ = std::fs::create_dir_all(dir.join("themes"));
+    let mut watcher =
+        match notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+            if res.is_ok_and(|e| !e.kind.is_access()) {
+                let _ = app.emit(CONFIG_EVENT, ());
+            }
+        }) {
+            Ok(w) => w,
+            Err(e) => {
+                eprintln!("hex: not watching config: {e}");
+                return;
+            }
+        };
+    if let Err(e) = watcher.watch(&dir, RecursiveMode::Recursive) {
+        eprintln!("hex: not watching {}: {e}", dir.display());
+        return;
+    }
+    Box::leak(Box::new(watcher));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builtins_are_complete() {
+        let list = load_themes(None);
+        assert_eq!(list.themes.len(), BUILTIN.len());
+        for t in &list.themes {
+            assert_eq!(t.colors.len(), UI_KEYS.len() + STATE_KEYS.len(), "{}", t.id);
+            assert_eq!(t.terminal.palette.len(), 16, "{}", t.id);
+        }
+        assert_eq!(
+            list.themes
+                .iter()
+                .find(|t| t.id == "daylight")
+                .unwrap()
+                .kind,
+            "light"
+        );
+    }
+
+    #[test]
+    fn user_themes_layer_on_the_base_and_report_problems() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("mine.toml"),
+            "name = \"Mine\"\n[ui]\naccent = \"#ff00aa\"\ntext = \"red; background: url(x)\"\nnope = \"#fff\"\n[terminal]\npalette = [\"#000\"]\n",
+        )
+        .unwrap();
+        std::fs::write(dir.path().join("graphite.toml"), "name = \"My Graphite\"\n").unwrap();
+        std::fs::write(dir.path().join("broken.toml"), "name = ").unwrap();
+
+        let list = load_themes(Some(dir.path()));
+        let mine = list.themes.iter().find(|t| t.id == "mine").unwrap();
+        assert_eq!(mine.colors["accent"], "#ff00aa");
+        assert_eq!(mine.colors["fg"], "#e4e5e8"); // invalid value ignored, base kept
+        assert_eq!(mine.terminal.palette.len(), 16); // bad palette ignored
+        assert!(!mine.builtin);
+
+        let g: Vec<_> = list.themes.iter().filter(|t| t.id == "graphite").collect();
+        assert_eq!(g.len(), 1);
+        assert_eq!(g[0].name, "My Graphite");
+
+        let p = list.problems.join("\n");
+        assert!(p.contains("isn't a hex colour"), "{p}");
+        assert!(p.contains("no setting called nope"), "{p}");
+        assert!(p.contains("palette needs 16"), "{p}");
+        assert!(p.contains("broken"), "{p}");
+    }
+
+    #[test]
+    fn settings_round_trip_with_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.toml");
+        std::fs::write(
+            &path,
+            "theme = \"tide\"\n[gestures]\nswipe_tabs = false\n[keys]\nnext_tab = [\"Alt+L\"]\n",
+        )
+        .unwrap();
+        let s = read_settings(Some(&path)).settings;
+        assert_eq!(s.theme, "tide");
+        assert!(!s.gestures.swipe_tabs);
+        assert!(s.gestures.swipe_projects);
+        assert_eq!(s.gestures.swipe_distance, 140);
+        assert_eq!(s.keys["next_tab"], ["Alt+L"]);
+        assert!(s.links.require_modifier);
+
+        std::fs::write(&path, "theme = 3").unwrap();
+        let bad = read_settings(Some(&path));
+        assert_eq!(bad.settings, Settings::default());
+        assert!(bad.problem.is_some());
+    }
+}

@@ -169,7 +169,38 @@ file manager* and *Copy*.
 
 Right-click a terminal for Copy, Paste, Select all and Clear scrollback.
 
+## Settings and themes
+
+Open settings with ⚙ or `Ctrl+,` (`Cmd+,` on macOS). Everything saves as you
+go to `~/.config/hex/settings.toml` (`%APPDATA%\hex` on Windows,
+`~/Library/Application Support/hex` on macOS), which you can also edit by
+hand:
+
+```toml
+theme = "graphite"
+
+[keys]                      # only what you change; see the Keyboard section
+next_tab = ["Alt+L", "Ctrl+Tab"]
+
+[gestures]
+swipe_tabs = true
+swipe_projects = true
+swipe_distance = 140        # px of travel before a swipe fires
+
+[links]
+require_modifier = true     # Ctrl/Cmd+click to open links
+```
+
+Themes are TOML files in the `themes` folder beside it. hex ships Graphite,
+Ember, Tide, Daylight and Violet; **Customise this theme** copies the current
+one there for you to edit, and a file named like a built-in replaces it.
+A theme sets the UI colours, the agent-state colours and the terminal's 16
+ANSI colours; anything left out comes from the built-in dark or light theme.
+Saving a theme or settings file applies it straight away.
+
 ## Shortcuts
+
+All rebindable in settings except `Alt+1`…`9`.
 
 | Action | Shortcut |
 |---|---|
@@ -177,6 +208,8 @@ Right-click a terminal for Copy, Paste, Select all and Clear scrollback.
 | Go to tab 1–9 | `Alt+1` … `Alt+9` |
 | Next / previous project | Two-finger vertical swipe over the tab bar (or anywhere with `Alt` held), `Alt+↓` / `Alt+↑` |
 | Cast a new spell | `Ctrl+Shift+T` |
+| New empty tab | `Ctrl+Shift+N` |
+| Settings | `Ctrl+,` |
 | Copy / paste | `Ctrl+Shift+C` / `Ctrl+Shift+V` (`Cmd+C` / `Cmd+V` on macOS) |
 | Open a link or file | `Ctrl+click` (`Cmd+click` on macOS) |
 

@@ -17,6 +17,9 @@ export interface LinkTarget {
 const isMac = navigator.platform.toLowerCase().includes("mac");
 export const MOD_LABEL = isMac ? "Cmd" : "Ctrl";
 const modHeld = (e: MouseEvent) => (isMac ? e.metaKey : e.ctrlKey);
+let requireModifier = true;
+/** Settings → "Hold Ctrl to open links". */
+export const setLinksRequireModifier = (on: boolean) => (requireModifier = on);
 
 /** Normalise: local file URLs become paths so they open with the right app. */
 function target(url: string): LinkTarget {
@@ -38,7 +41,8 @@ export function revealTarget(t: LinkTarget) {
 let hint: HTMLElement | null = null;
 function showHint(e: MouseEvent, t: LinkTarget) {
   hint ??= document.body.appendChild(h("div.link-hint", { role: "tooltip" }));
-  hint.textContent = `${MOD_LABEL}+click to open ${t.kind === "url" ? "link" : "file"} · right-click for more`;
+  const how = requireModifier ? `${MOD_LABEL}+click` : "Click";
+  hint.textContent = `${how} to open ${t.kind === "url" ? "link" : "file"} · right-click for more`;
   hint.style.transform = `translate(${e.clientX + 12}px, ${e.clientY + 16}px)`;
   hint.hidden = false;
 }
@@ -90,7 +94,7 @@ export interface LinkHooks {
 
 export function installLinks(term: Terminal, hooks: LinkHooks) {
   const activate = (e: MouseEvent, t: LinkTarget) => {
-    if (modHeld(e)) openTarget(t);
+    if (!requireModifier || modHeld(e)) openTarget(t);
   };
   const hover = (e: MouseEvent, t: LinkTarget) => {
     hooks.hovered(t);
