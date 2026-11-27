@@ -203,6 +203,29 @@ spell = "shell"            # no branch: the main clone
 Leave `shape` out to fit the number of panes. Problems with a file show at
 the top of settings.
 
+## CLAUDE.md panel
+
+**CLAUDE.md** in the title bar (`Ctrl+Shift+M`) opens a panel listing the
+instruction files the focused session loads, in the order Claude Code loads
+them:
+
+- **Managed**: your organisation's policy file.
+- **You**: `~/.claude/CLAUDE.md` and `~/.claude/rules/`.
+- **Project**: `CLAUDE.md` and `.claude/CLAUDE.md` in the folder and every
+  folder above it.
+- **Rule**: `.claude/rules/*.md` (ones with `paths:` only load for matching
+  files, so they're greyed).
+- **Local**: `CLAUDE.local.md`.
+- **Import**: files pulled in with `@path`, nested under the file that
+  imports them.
+- **AGENTS.md**: for other agents. It's listed, but Claude reads it only
+  when imported.
+
+Each shows its size and a rough token count, and opens to a preview with
+**Edit** and **Show in folder**. If the project has no CLAUDE.md yet, the
+panel offers to create one at the top of the checkout. It refreshes every
+few seconds while open, so edits (yours or Claude's) show up.
+
 ## Links, copy and paste
 
 Web links, OSC 8 hyperlinks (Claude Code prints these for files) and file
@@ -263,6 +286,7 @@ under **Gestures & links** (defaults shown).
 | Cast a new spell | `Ctrl+Shift+T` |
 | New empty tab | `Ctrl+Shift+N` |
 | Settings | `Ctrl+,` |
+| CLAUDE.md panel | `Ctrl+Shift+M` |
 | Copy / paste | `Ctrl+Shift+C` / `Ctrl+Shift+V` (`Cmd+C` / `Cmd+V` on macOS) |
 | Open a link or file | `Ctrl+click` (`Cmd+click` on macOS) |
 

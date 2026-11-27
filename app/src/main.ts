@@ -21,6 +21,7 @@ import { renderTabs } from "./tabbar";
 import { Terminals } from "./terminals";
 import { config, type GestureId, loadConfig, onConfigChange, watchConfig } from "./config";
 import { GLOBAL_ACTIONS, actionFor } from "./keys";
+import { initInstructions, instructionsFocusChanged, toggleInstructions } from "./instructions";
 import { openSettings } from "./settings";
 import { cacheOf, fmtDuration, h, hexmark, setHome, stateText, toast, updateCache } from "./ui";
 
@@ -71,6 +72,7 @@ function renderChrome() {
 function renderAll(slide = 0) {
   renderChrome();
   renderGrid(stage, app, slide);
+  instructionsFocusChanged();
 }
 
 /** Keep elapsed times and cache timers moving without re-rendering. */
@@ -274,6 +276,9 @@ function onKey(e: KeyboardEvent) {
     case "settings":
       openSettings();
       break;
+    case "instructions":
+      toggleInstructions();
+      break;
     case "copy":
       if (!s) return;
       void app.terminals.copy(s);
@@ -367,6 +372,11 @@ function onDaemon(ev: DaemonEvent) {
 
 $<HTMLButtonElement>("#castBtn").addEventListener("click", () => app.openCast());
 $<HTMLButtonElement>("#settingsBtn").addEventListener("click", () => openSettings());
+$<HTMLButtonElement>("#instrBtn").addEventListener("click", () => toggleInstructions());
+initInstructions($<HTMLElement>("#instructions"), () => {
+  const id = focusedSession();
+  return (id && sessions.get(id)) || null;
+});
 window.addEventListener("keydown", onKey, true);
 const g = () => config.settings.gestures;
 const swipe = { threshold: () => g().swipe_distance };

@@ -10,7 +10,8 @@ export type Action =
   | "cast"
   | "copy"
   | "paste"
-  | "settings";
+  | "settings"
+  | "instructions";
 
 export const ACTIONS: { id: Action; label: string }[] = [
   { id: "next_tab", label: "Next tab" },
@@ -22,6 +23,7 @@ export const ACTIONS: { id: Action; label: string }[] = [
   { id: "copy", label: "Copy" },
   { id: "paste", label: "Paste" },
   { id: "settings", label: "Settings" },
+  { id: "instructions", label: "Show or hide CLAUDE.md panel" },
 ];
 
 /** Work even while typing in a text field. */
@@ -41,6 +43,7 @@ export function defaults(mac: boolean): Bindings {
     copy: [mac ? "Meta+C" : "Ctrl+Shift+C"],
     paste: [mac ? "Meta+V" : "Ctrl+Shift+V"],
     settings: [`${cmd}+,`],
+    instructions: [`${cmd}+Shift+M`],
   };
 }
 

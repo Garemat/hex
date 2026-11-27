@@ -115,7 +115,8 @@ by plan and over time.
       whole tab
 - [x] Settings: themes as TOML files (UI + state + ANSI colours, live
       reload), rebindable shortcuts, gestures, link behaviour
-- [ ] CLAUDE.md / AGENTS.md panel (driven by `InstructionsLoaded`/`CwdChanged`)
+- [x] CLAUDE.md / AGENTS.md panel (hexd mirrors Claude's lookup: managed,
+      user, ancestors, rules, local, `@imports`)
 - [x] Session manifests + restore after reboot (`claude --resume <id>`)
 - [ ] `alacritty_terminal`-backed scrollback
 - [x] `hex-hook install` writes the Claude settings for you

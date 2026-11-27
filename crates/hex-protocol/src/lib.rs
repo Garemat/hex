@@ -98,6 +98,51 @@ pub struct RepoInfo {
     pub branch: Option<String>,
 }
 
+/// Where an instruction file comes from, in Claude Code's terms.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InstructionScope {
+    /// Organisation-wide, set by an administrator.
+    Managed,
+    /// `~/.claude/CLAUDE.md` and `~/.claude/rules/`.
+    User,
+    /// `CLAUDE.md` / `.claude/CLAUDE.md` in the folder or one above it.
+    Project,
+    /// `.claude/rules/*.md` in the folder or one above it.
+    Rules,
+    /// `CLAUDE.local.md`: personal, usually git-ignored.
+    Local,
+    /// Pulled in by an `@path` line in another file.
+    Import,
+    /// `AGENTS.md`, read by other agents (Claude only if imported).
+    Agents,
+}
+
+/// One instruction file loaded for a folder.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstructionFile {
+    pub path: PathBuf,
+    pub scope: InstructionScope,
+    /// For imports, how deep (1 = imported by a top-level file).
+    pub depth: u8,
+    pub bytes: u64,
+    pub lines: u32,
+    /// The text, cut short at a limit (see `truncated`).
+    pub text: String,
+    pub truncated: bool,
+    /// Rules with `paths:` front matter only load for matching files.
+    pub conditional: bool,
+}
+
+/// The instruction files an agent started in `cwd` loads, in load order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Instructions {
+    pub cwd: PathBuf,
+    pub files: Vec<InstructionFile>,
+    /// Where a new project CLAUDE.md would go (the checkout's top folder).
+    pub suggested: PathBuf,
+}
+
 /// A git project found on disk (a main clone, not a linked worktree).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectInfo {
@@ -246,6 +291,16 @@ pub enum ClientMsg {
         req: u64,
         path: PathBuf,
     },
+    /// The instruction files (CLAUDE.md and friends) for an agent in `cwd`.
+    GetInstructions {
+        req: u64,
+        cwd: PathBuf,
+    },
+    /// Create `dir/CLAUDE.md` if it doesn't exist; replies `Created`.
+    CreateInstructions {
+        req: u64,
+        dir: PathBuf,
+    },
     /// Check `branch` out in a worktree next to the main clone (creating the
     /// branch from the main clone's HEAD if `new_branch`). For an existing
     /// branch that's already checked out somewhere, returns that folder.
@@ -305,6 +360,15 @@ pub enum DaemonMsg {
         req: u64,
         repo: RepoDetails,
     },
+    Instructions {
+        req: u64,
+        instructions: Instructions,
+    },
+    /// A file the client asked for now exists.
+    Created {
+        req: u64,
+        path: PathBuf,
+    },
     WorktreeReady {
         req: u64,
         path: PathBuf,
@@ -318,6 +382,8 @@ impl DaemonMsg {
             DaemonMsg::Spawned { req, .. }
             | DaemonMsg::Projects { req, .. }
             | DaemonMsg::Repo { req, .. }
+            | DaemonMsg::Instructions { req, .. }
+            | DaemonMsg::Created { req, .. }
             | DaemonMsg::WorktreeReady { req, .. } => Some(*req),
             DaemonMsg::Error { req, .. } => *req,
             _ => None,

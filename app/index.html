@@ -16,6 +16,7 @@
       </div>
       <div class="summary" id="summary"></div>
       <div class="spacer"></div>
+      <button class="btn ins-toggle" id="instrBtn" type="button" aria-pressed="false" title="Instructions this session loads (Ctrl+Shift+M)">CLAUDE.md</button>
       <button class="btn primary" id="castBtn" type="button">Cast <kbd>Ctrl ⇧ T</kbd></button>
       <button class="btn icon" id="settingsBtn" type="button" aria-label="Settings" title="Settings (Ctrl+,)">⚙</button>
     </header>
@@ -25,6 +26,7 @@
     </aside>
     <nav class="tabs" id="tabs" role="tablist" aria-label="Layout tabs"></nav>
     <main class="stage" id="stage" aria-label="Session grid"></main>
+    <aside class="ins-panel" id="instructions" aria-label="Instructions" hidden></aside>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

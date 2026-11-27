@@ -110,7 +110,7 @@ fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 /* ---------- Claude Code conversations ---------- */
 
 /// Where Claude Code keeps transcripts: `$CLAUDE_CONFIG_DIR` or `~/.claude`.
-fn claude_dir() -> Option<PathBuf> {
+pub fn claude_dir() -> Option<PathBuf> {
     match std::env::var_os("CLAUDE_CONFIG_DIR") {
         Some(dir) if !dir.is_empty() => Some(dir.into()),
         _ => dirs::home_dir().map(|h| h.join(".claude")),

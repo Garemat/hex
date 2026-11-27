@@ -6,7 +6,9 @@ mod gestures;
 mod system;
 
 use daemon::DaemonClient;
-use hex_protocol::{ProjectInfo, RepoDetails, SessionId, SessionInfo, SpawnRequest, Workspace};
+use hex_protocol::{
+    Instructions, ProjectInfo, RepoDetails, SessionId, SessionInfo, SpawnRequest, Workspace,
+};
 use std::path::PathBuf;
 use tauri::{
     Manager, State,
@@ -98,6 +100,21 @@ async fn get_repo(client: State<'_, DaemonClient>, path: PathBuf) -> CmdResult<R
     client.get_repo(path).await
 }
 
+/// The CLAUDE.md stack for an agent in `cwd`.
+#[tauri::command]
+async fn get_instructions(
+    client: State<'_, DaemonClient>,
+    cwd: PathBuf,
+) -> CmdResult<Instructions> {
+    client.get_instructions(cwd).await
+}
+
+/// Create `dir/CLAUDE.md` if missing; returns its path.
+#[tauri::command]
+async fn create_instructions(client: State<'_, DaemonClient>, dir: PathBuf) -> CmdResult<PathBuf> {
+    client.create_instructions(dir).await
+}
+
 /// Create (or find) the worktree for `branch`; returns its folder.
 #[tauri::command]
 async fn create_worktree(
@@ -139,6 +156,8 @@ fn main() {
             set_workspace,
             list_projects,
             get_repo,
+            get_instructions,
+            create_instructions,
             create_worktree,
             system::open_url,
             system::open_path,
