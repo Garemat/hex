@@ -518,9 +518,20 @@ fn vt_probe() {
     let a: Vec<String> = direct.lines().into_iter().map(|l| l.text).collect();
     let b: Vec<String> = copy.lines().into_iter().map(|l| l.text).collect();
     println!("{}", a.join("\n"));
-    println!("--- raw {} bytes, snapshot {} bytes, alt {}, same {}", raw.len(), direct.snapshot().len(),
-        direct.term.mode().contains(TermMode::ALT_SCREEN), a == b);
+    println!(
+        "--- raw {} bytes, snapshot {} bytes, alt {}, same {}",
+        raw.len(),
+        direct.snapshot().len(),
+        direct.term.mode().contains(TermMode::ALT_SCREEN),
+        a == b
+    );
     assert_eq!(a, b);
-    assert_eq!(copy.term.grid().cursor.point, direct.term.grid().cursor.point);
-    assert_eq!(*copy.term.mode() & !TermMode::VI, *direct.term.mode() & !TermMode::VI);
+    assert_eq!(
+        copy.term.grid().cursor.point,
+        direct.term.grid().cursor.point
+    );
+    assert_eq!(
+        *copy.term.mode() & !TermMode::VI,
+        *direct.term.mode() & !TermMode::VI
+    );
 }
