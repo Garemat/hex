@@ -104,6 +104,8 @@ body.resizing-y, body.resizing-y * { cursor: row-resize !important; user-select:
 .ring .track { fill: none; stroke: var(--line); stroke-width: 2.4; }
 .ring .fill { fill: none; stroke: var(--cache-fresh); stroke-width: 2.4; stroke-linecap: round; stroke-dasharray: 100; transition: stroke-dashoffset 1s linear, stroke 1s linear; }
 .cache.cold { color: var(--faint); }
+.ctx { font: 500 11px var(--mono); color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ctx .u { color: var(--faint); }
 .cache.cold .track { stroke-dasharray: 3 3; }
 
 /* ---------- sidebar ---------- */
@@ -222,6 +224,15 @@ body.resizing-y, body.resizing-y * { cursor: row-resize !important; user-select:
   cursor: grab; user-select: none; touch-action: none;
 }
 .pane-head .title { min-width: 0; display: flex; align-items: baseline; gap: 7px; overflow: hidden; white-space: nowrap; }
+/* Narrow panes give way right to left: context size, then the state text
+   shortens, then the timer's digits. The name and close button always stay. */
+.pane-head { container: pane-head / inline-size; }
+.pane-head .title { flex: 0 1 auto; min-width: 3.5em; }
+.pane-head > .icon-btn, .pane-head > .cache { flex: none; }
+.pane-head > .chip { flex: 0 1 auto; min-width: 0; overflow: hidden; }
+.pane-head > .chip > span { overflow: hidden; text-overflow: ellipsis; }
+@container pane-head (max-width: 470px) { .ctx { display: none; } }
+@container pane-head (max-width: 300px) { .pane-head .cache .t { display: none; } }
 .pane-head .proj { font-weight: 600; }
 .pane-head .br { font: 500 12px var(--mono); color: var(--muted); overflow: hidden; text-overflow: ellipsis; }
 .chip {

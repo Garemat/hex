@@ -81,6 +81,15 @@ reads the reports from the session's output, so state works for every
 session, with or without a window attached, and for any other agent that
 speaks the protocol.
 
+### Prompt cache and tokens
+
+For Claude sessions hex also reads the conversation's transcript. The
+hexagon timer counts down the real prompt cache: from the last request, for
+the hour or five minutes that request's cache lasts. The pane header shows
+how big the conversation is (`273k ctx`), and hovering either one shows the
+model, the totals for the conversation (requests, input, output, cache reads
+and writes) and the cache length.
+
 ### Optional: Claude Code hooks
 
 Hooks add a few things OSC 7501 doesn't carry, like Claude's own session id

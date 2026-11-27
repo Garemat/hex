@@ -1,7 +1,8 @@
 use crate::{
-    hooks, osc, repo,
+    hooks, osc, repo, restore,
     scrollback::Scrollback,
     spells::{Adapter, Launch, Spell},
+    usage,
 };
 use bytes::Bytes;
 use hex_protocol::{
@@ -33,6 +34,9 @@ pub struct Session {
     master: Mutex<Box<dyn MasterPty + Send>>,
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
     scrollback: Mutex<Scrollback>,
+    /// The child process (for Claude, its `sessions/<pid>.json`).
+    pid: Option<u32>,
+    usage: Mutex<usage::Tracker>,
     output: broadcast::Sender<Bytes>,
     events: broadcast::Sender<DaemonMsg>,
 }
@@ -94,6 +98,7 @@ impl Session {
         let reader = pty.master.try_clone_reader()?;
         let writer = pty.master.take_writer()?;
         let killer = child.clone_killer();
+        let pid = child.process_id();
 
         let now = now_ms();
         let repo = cwd.as_deref().and_then(repo::detect);
@@ -112,6 +117,7 @@ impl Session {
             agent_session_id,
             created_ms: now,
             repo,
+            usage: None,
         };
 
         let (output, _) = broadcast::channel(1024);
@@ -121,6 +127,8 @@ impl Session {
             master: Mutex::new(pty.master),
             killer: Mutex::new(killer),
             scrollback: Mutex::new(Scrollback::new(SCROLLBACK_BYTES)),
+            pid,
+            usage: Mutex::default(),
             output,
             events,
         });
@@ -270,6 +278,32 @@ impl Session {
             return hooks::Outcome::default();
         }
         hooks::apply(&mut info, &value, now_ms())
+    }
+
+    /// Follow a Claude session's conversation and read new usage from its
+    /// transcript (blocking file IO). Returns whether the session changed.
+    pub fn refresh_usage(&self) -> bool {
+        let (cwd, known) = {
+            let info = self.info.lock();
+            if matches!(info.state, AgentState::Exited { .. }) {
+                return false;
+            }
+            (info.cwd.clone(), info.agent_session_id.clone())
+        };
+        let Some(cwd) = cwd else { return false };
+        let Some(conversation) = self.pid.and_then(restore::live_conversation).or(known) else {
+            return false;
+        };
+        let Some(path) = restore::transcript_path(&cwd, &conversation) else {
+            return false;
+        };
+        let usage = self.usage.lock().poll(&path);
+        let mut info = self.info.lock();
+        let changed =
+            info.agent_session_id.as_deref() != Some(&conversation) || info.usage != usage;
+        info.agent_session_id = Some(conversation);
+        info.usage = usage;
+        changed
     }
 
     /// Re-read the git branch/repo for the session's cwd (runs git, so call

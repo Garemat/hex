@@ -127,60 +127,47 @@ fn project_key(cwd: &Path) -> String {
         .collect()
 }
 
-/// Transcripts (conversation id, modified ms) for sessions run in `cwd`.
-fn transcripts(root: &Path, cwd: &Path) -> Vec<(String, u64)> {
-    let Ok(dir) = std::fs::read_dir(root.join("projects").join(project_key(cwd))) else {
-        return Vec::new();
-    };
-    dir.flatten()
-        .filter_map(|entry| {
-            let path = entry.path();
-            if path.extension()? != "jsonl" {
-                return None;
-            }
-            let id = path.file_stem()?.to_str()?.to_owned();
-            let modified = entry.metadata().ok()?.modified().ok()?;
-            let ms = modified
-                .duration_since(std::time::UNIX_EPOCH)
-                .ok()?
-                .as_millis() as u64;
-            Some((id, ms))
-        })
-        .collect()
+/// Where Claude keeps conversation `id` for a session run in `cwd`.
+pub fn transcript_path(cwd: &Path, id: &str) -> Option<PathBuf> {
+    Some(
+        claude_dir()?
+            .join("projects")
+            .join(project_key(cwd))
+            .join(format!("{id}.jsonl")),
+    )
+}
+
+/// The conversation a running Claude process is on right now. Claude keeps
+/// `sessions/<pid>.json` up to date, including after `/clear`.
+pub fn live_conversation(pid: u32) -> Option<String> {
+    live_conversation_in(&claude_dir()?, pid)
+}
+
+fn live_conversation_in(root: &Path, pid: u32) -> Option<String> {
+    let text = std::fs::read_to_string(root.join("sessions").join(format!("{pid}.json"))).ok()?;
+    let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+    (v["pid"].as_u64() == Some(u64::from(pid)))
+        .then(|| v["sessionId"].as_str().map(str::to_owned))
+        .flatten()
 }
 
 /// The conversation to resume for `session`, or `None` to start fresh (it
-/// never got as far as a transcript). `all` is every saved session, so that
-/// sessions sharing a folder don't take each other's conversations.
-pub fn claude_conversation(session: &Saved, all: &[Saved]) -> Option<String> {
-    claude_conversation_in(&claude_dir()?, session, all)
+/// never got as far as a transcript).
+pub fn claude_conversation(session: &Saved) -> Option<String> {
+    claude_conversation_in(&claude_dir()?, session)
 }
 
-fn claude_conversation_in(root: &Path, session: &Saved, all: &[Saved]) -> Option<String> {
+fn claude_conversation_in(root: &Path, session: &Saved) -> Option<String> {
     let cwd = session.cwd.as_deref()?;
-    let own = session
+    let id = session
         .conversation
         .clone()
         .unwrap_or_else(|| session.id.to_string());
-    let found = transcripts(root, cwd);
-    let neighbours: Vec<&Saved> = all
-        .iter()
-        .filter(|s| {
-            s.id != session.id && s.cwd.as_deref().map(project_key) == Some(project_key(cwd))
-        })
-        .collect();
-    // Alone in its folder: a newer transcript since it started means the
-    // conversation moved on (`/clear` starts a new one), so follow it.
-    if neighbours.is_empty() {
-        let latest = found
-            .iter()
-            .filter(|(_, ms)| *ms + 1_000 >= session.created_ms)
-            .max_by_key(|(_, ms)| *ms);
-        if let Some((id, _)) = latest {
-            return Some(id.clone());
-        }
-    }
-    found.iter().any(|(id, _)| *id == own).then_some(own)
+    let path = root
+        .join("projects")
+        .join(project_key(cwd))
+        .join(format!("{id}.jsonl"));
+    path.is_file().then_some(id)
 }
 
 #[cfg(test)]
@@ -214,61 +201,44 @@ mod tests {
     }
 
     #[test]
-    fn picks_the_right_conversation() {
+    fn resumes_its_own_conversation_if_it_has_one() {
         let root = tempfile::tempdir().unwrap();
         let work = tempfile::tempdir().unwrap();
-        let (a, b) = (work.path().join("a"), work.path().join("b"));
-        std::fs::create_dir_all(&a).unwrap();
-        std::fs::create_dir_all(&b).unwrap();
-
-        // Never wrote a transcript: start fresh.
-        let fresh = saved(&a, 0, Some("c0"));
+        let s = saved(work.path(), 0, Some("c0"));
+        assert_eq!(claude_conversation_in(root.path(), &s), None);
+        transcript(root.path(), work.path(), "c0");
         assert_eq!(
-            claude_conversation_in(root.path(), &fresh, std::slice::from_ref(&fresh)),
-            None
-        );
-
-        // Its own transcript.
-        transcript(root.path(), &a, "c0");
-        assert_eq!(
-            claude_conversation_in(root.path(), &fresh, std::slice::from_ref(&fresh)).as_deref(),
+            claude_conversation_in(root.path(), &s).as_deref(),
             Some("c0")
         );
-
-        // Alone in the folder, it follows a newer conversation (after /clear)...
-        let later = saved(&a, 0, Some("c0"));
-        std::thread::sleep(std::time::Duration::from_millis(20));
-        transcript(root.path(), &a, "c1");
+        // A neighbour's newer conversation in the same folder isn't ours.
+        transcript(root.path(), work.path(), "c1");
         assert_eq!(
-            claude_conversation_in(root.path(), &later, std::slice::from_ref(&later)).as_deref(),
-            Some("c1")
-        );
-
-        // ...but with a neighbour in the same folder it keeps its own.
-        let other = saved(&a, 0, Some("c1"));
-        let both = [later.clone(), other.clone()];
-        assert_eq!(
-            claude_conversation_in(root.path(), &later, &both).as_deref(),
+            claude_conversation_in(root.path(), &s).as_deref(),
             Some("c0")
         );
-        assert_eq!(
-            claude_conversation_in(root.path(), &other, &both).as_deref(),
-            Some("c1")
-        );
+    }
 
-        // Transcripts from before the session started aren't its own.
-        let newer = saved(&a, u64::MAX / 2, Some("zz"));
+    #[test]
+    fn reads_the_live_conversation_by_pid() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(root.path().join("sessions")).unwrap();
+        std::fs::write(
+            root.path().join("sessions/42.json"),
+            r#"{"pid":42,"sessionId":"abc","cwd":"/x"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.path().join("sessions/43.json"),
+            r#"{"pid":7,"sessionId":"stale"}"#,
+        )
+        .unwrap();
         assert_eq!(
-            claude_conversation_in(root.path(), &newer, std::slice::from_ref(&newer)),
-            None
+            live_conversation_in(root.path(), 42).as_deref(),
+            Some("abc")
         );
-
-        // Another folder's transcripts don't count.
-        let elsewhere = saved(&b, 0, None);
-        assert_eq!(
-            claude_conversation_in(root.path(), &elsewhere, std::slice::from_ref(&elsewhere)),
-            None
-        );
+        assert_eq!(live_conversation_in(root.path(), 43), None);
+        assert_eq!(live_conversation_in(root.path(), 44), None);
     }
 
     #[test]

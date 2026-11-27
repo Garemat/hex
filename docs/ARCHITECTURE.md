@@ -61,13 +61,18 @@ Sources, from most to least precise:
    prompt marks, and patterns configured per spell (see ccmanager's
    strategies).
 
-### Cache countdown
+### Cache countdown and usage
 
-`last_activity_ms` is bumped by events that bracket a model API call. The GUI
-currently assumes a 5-minute TTL. Planned: read `usage.cache_creation` from
-the transcript (`ephemeral_5m_input_tokens` vs `ephemeral_1h_input_tokens`)
-and use whichever bucket was written, because the TTL Claude Code uses varies
-by plan and over time.
+`hexd` finds each Claude session's conversation from Claude's own
+`sessions/<pid>.json` (it follows `/clear`), then reads the transcript
+incrementally every 2s. Each API response line carries `usage`, the model,
+a timestamp and `promptCacheRequested`; responses repeat per content block,
+so usage is kept per `requestId`, and sidechain (subagent) requests are left
+out. The session gets `usage`: context size (prompt of the last request),
+totals, the last request time and the cache TTL (from
+`promptCacheRequested`, else whichever `cache_creation` bucket was written).
+The GUI's timer counts down from that; before a transcript exists it falls
+back to `last_activity_ms` and 5 minutes.
 
 ## Decisions
 
@@ -103,7 +108,7 @@ by plan and over time.
       keyboard switching, dock badge
 - [x] OSC 7501 program status in the daemon (answers the probe, parses reports)
 - [ ] Heuristic adapter for agents without hooks or OSC 7501
-- [ ] Real cache TTL from transcripts
+- [x] Real cache TTL from transcripts, plus context size and token totals
 - [x] Projects: sidebar groups sessions by repo (worktrees under their main
       clone), "Needs you" queue
 - [x] Layout tabs (renamable) holding split grids; drag to split, resizable
