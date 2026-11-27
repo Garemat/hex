@@ -155,3 +155,19 @@ describe("openDoc", () => {
     expect(paneShowingDoc(ws, "/w/REVIEW.md")!.tab).toBe(0);
   });
 });
+
+describe("work panes", () => {
+  it("follow their work, and stay when the planner goes", async () => {
+    const { attachWork, forgetSession, paneForWork, sanitize, pane } = await import("./layout");
+    const p = pane("planner");
+    const ws = sanitize({ tabs: [{ id: "t", name: "a", layout: p, focused: p.id }], active: 0 });
+    const work = { id: "w1", folder: "/w", repo: null, title: "", stage: "planning" as const, planner: "planner", reviewer: null, builder: null, plan: null, reviewed: false, created_ms: 0 };
+    expect(attachWork(ws, work)).toBe(true);
+    expect(paneForWork(ws, "w1")!.pane).toMatchObject({ id: p.id, work: "w1", session: "planner" });
+    expect(attachWork(ws, work)).toBe(false);
+    // Building: the same pane now shows the builder; ending the planner keeps it.
+    attachWork(ws, { ...work, stage: "building", builder: "builder" });
+    forgetSession(ws, "planner");
+    expect(paneForWork(ws, "w1")!.pane).toMatchObject({ id: p.id, session: "builder" });
+  });
+});

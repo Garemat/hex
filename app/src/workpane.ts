@@ -1,0 +1,159 @@
+// A piece of work's slot in the grid. One slot follows the work through its
+// stages, so attention stays in one place even with several in a tab:
+//
+//   planning      the planner
+//   reviewing     the planner and the reviewer, side by side
+//   reconciling   the planner, folding the review in
+//   ready         the review first (to settle what the models disagree on),
+//                 then the plan, with Build
+//   building      the builder (the planner has ended; the plan and review
+//                 are in the sidebar)
+
+import { invoke } from "@tauri-apps/api/core";
+import type { App } from "./app";
+import { buildDocPane } from "./docpane";
+import type { PaneNode, SessionInfo, Stage, WorkInfo } from "./protocol";
+import { h, hexmark, stateKey, stateText, toast } from "./ui";
+
+type Face = "review" | "plan" | "planner";
+/** At "ready", which face each work shows (the review comes first). */
+const faces = new Map<string, Face>();
+
+const join = (folder: string, name: string) => `${folder.replace(/[\\/]+$/, "")}/${name}`;
+export const planPath = (w: WorkInfo) => join(w.folder, "PLAN.md");
+export const reviewPath = (w: WorkInfo) => join(w.folder, "REVIEW.md");
+
+const STAGE_TEXT: Record<Stage, string> = {
+  planning: "Planning",
+  reviewing: "Second opinion running",
+  reconciling: "Folding in the review",
+  ready: "Ready to build",
+  building: "Building",
+  done: "Built",
+};
+
+function face(w: WorkInfo): Face {
+  const f = faces.get(w.id);
+  if (f) return f;
+  return w.reviewed ? "review" : "plan";
+}
+
+function terminal(app: App, s: SessionInfo | undefined, label?: string): HTMLElement {
+  if (!s) return h("div.work-gone", {}, "This session has ended.");
+  const host = h("div.pane-body");
+  host.append(app.terminals.get(s.id).el);
+  app.terminals.revealed(s.id);
+  if (!label) return host;
+  return h(
+    "div.work-col",
+    {},
+    h("div.work-col-head", {}, h(`span.chip.st-${stateKey(s)}`, {}, hexmark(), label), h("span.sub", {}, stateText(s))),
+    host,
+  );
+}
+
+function stepper(w: WorkInfo): HTMLElement {
+  const steps: { name: string; state: "done" | "now" | "todo" }[] = [];
+  const at = (stages: Stage[]) => stages.includes(w.stage);
+  steps.push({ name: "Plan", state: at(["planning", "reconciling"]) ? "now" : "done" });
+  if (w.reviewed || w.reviewer || w.stage === "reviewing") {
+    steps.push({ name: "Review", state: w.stage === "reviewing" ? "now" : at(["planning"]) ? "todo" : "done" });
+  }
+  steps.push({ name: "Build", state: w.stage === "building" ? "now" : w.stage === "done" ? "done" : "todo" });
+  return h(
+    "ol.work-steps",
+    { "aria-label": "Stage" },
+    ...steps.map((s, i) => h(`li.${s.state}`, {}, i ? h("span.arrow", {}, "▸") : "", s.name)),
+  );
+}
+
+export function buildWorkPane(app: App, node: PaneNode, w: WorkInfo, focused: boolean): HTMLElement {
+  const planner = w.planner ? app.sessions.get(w.planner) : undefined;
+  const reviewer = w.reviewer ? app.sessions.get(w.reviewer) : undefined;
+  const builder = w.builder ? app.sessions.get(w.builder) : undefined;
+  const current = w.stage === "building" || w.stage === "done" ? builder : planner;
+  const el = h(`section.pane.work-pane.stage-${w.stage}${current ? `.st-${stateKey(current)}` : ""}${focused ? ".focused" : ""}`, {
+    "data-pid": node.id,
+    "data-work": w.id,
+  });
+  el.addEventListener("pointerdown", () => app.focusPane(node.id), true);
+
+  const close = h("button.icon-btn", { type: "button", "aria-label": "Close pane", title: "Close pane (the work carries on; it's in the sidebar)" }, "×");
+  close.addEventListener("click", () => app.closePane(node.id));
+  const switcher: HTMLElement[] = [];
+  if (w.stage === "ready") {
+    const tab = (f: Face, label: string, show: boolean) => {
+      if (!show) return null;
+      const b = h("button.work-face", { type: "button", "aria-pressed": String(face(w) === f) }, label);
+      b.addEventListener("click", () => {
+        faces.set(w.id, f);
+        app.layoutChanged();
+      });
+      return b;
+    };
+    switcher.push(
+      h(
+        "div.work-faces",
+        { role: "group", "aria-label": "Show" },
+        ...[tab("review", "Review", w.reviewed), tab("plan", "Plan", true), tab("planner", "Planner", !!planner)].filter((b): b is HTMLButtonElement => !!b),
+      ),
+    );
+  }
+  const head = h(
+    "header.pane-head.work-head",
+    { title: w.folder },
+    h("div.title", {}, h("span.proj", {}, w.repo?.name ?? w.folder.split(/[\\/]/).pop() ?? ""), h("span.br", {}, w.title || "New plan")),
+    stepper(w),
+    h("div.spacer"),
+    ...switcher,
+    h(`span.chip.work-stage`, {}, STAGE_TEXT[w.stage]),
+    close,
+  );
+
+  let body: HTMLElement;
+  switch (w.stage) {
+    case "planning":
+    case "reconciling":
+      body = terminal(app, planner);
+      break;
+    case "reviewing":
+      body = h("div.work-split", {}, terminal(app, planner, "Planner"), terminal(app, reviewer, "Second opinion"));
+      break;
+    case "ready": {
+      const f = face(w);
+      if (f === "planner") {
+        body = terminal(app, planner);
+        break;
+      }
+      const doc = buildDocPane(app, { ...node, doc: { path: f === "review" ? reviewPath(w) : planPath(w), session: w.planner } }, focused, {
+        embedded: true,
+        build:
+          f === "plan"
+            ? {
+                enabled: true,
+                why: "End the planner and start building from this plan, here",
+                run: () => void invoke("build_work", { work: w.id }).catch((e) => toast(`Couldn't start the build: ${e}`)),
+              }
+            : undefined,
+      });
+      if (f === "review") {
+        const next = h("button.btn.small.primary", { type: "button" }, "Continue to the plan");
+        next.addEventListener("click", () => {
+          faces.set(w.id, "plan");
+          app.layoutChanged();
+        });
+        body = h(
+          "div.work-doc",
+          {},
+          h("div.doc-note.old", {}, "Read the second opinion first: settle anything the models disagree on with the planner, then go on to the plan.", next),
+          doc,
+        );
+      } else body = h("div.work-doc", {}, doc);
+      break;
+    }
+    default:
+      body = terminal(app, builder);
+  }
+  el.append(head, body);
+  return el;
+}

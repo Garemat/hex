@@ -170,11 +170,19 @@ async function send(app: App, st: DocState, session: string) {
   }
 }
 
-export function buildDocPane(app: App, node: PaneNode, focused: boolean): HTMLElement {
+/** How a doc pane sits: on its own, or inside a piece of work's slot. */
+export interface DocOptions {
+  /** Inside a work pane: no close button of its own. */
+  embedded?: boolean;
+  /** What Build does (a work builds through hexd); without it, an embedded doc has no Build. */
+  build?: { enabled: boolean; why: string; run: () => void };
+}
+
+export function buildDocPane(app: App, node: PaneNode, focused: boolean, opts: DocOptions = {}): HTMLElement {
   const doc = node.doc!;
   const st = state(doc.path);
   const session = doc.session ? app.sessions.get(doc.session) : undefined;
-  const el = h(`section.pane.doc-pane${focused ? ".focused" : ""}`, { "data-pid": node.id, "data-doc": doc.path });
+  const el = h(`section.pane.doc-pane${opts.embedded ? ".embedded" : ""}${focused ? ".focused" : ""}`, { "data-pid": node.id, "data-doc": doc.path });
   el.addEventListener("pointerdown", () => app.focusPane(node.id), true);
 
   const editing = st.draft !== null;
@@ -209,7 +217,13 @@ export function buildDocPane(app: App, node: PaneNode, focused: boolean): HTMLEl
   }
   if (isPlan(doc.path) && !editing && st.loaded) {
     const which = st.viewing ? `revision ${st.viewing.n}` : "this plan";
-    actions.push(btn(st.viewing ? `Build rev ${st.viewing.n}` : "Build", () => void build(app, st, node.id, session), !unsent(st), `Start a builder session from ${which}, below this pane`));
+    if (opts.build) {
+      const b = btn("Build", opts.build.run, !unsent(st), opts.build.why);
+      if (!opts.build.enabled || st.viewing) (b as HTMLButtonElement).disabled = true;
+      actions.push(b);
+    } else if (!opts.embedded) {
+      actions.push(btn(st.viewing ? `Build rev ${st.viewing.n}` : "Build", () => void build(app, st, node.id, session), !unsent(st), `Start a builder session from ${which}, below this pane`));
+    }
   }
   if (st.viewing) {
     // Looking at an older revision: read-only.
@@ -242,7 +256,7 @@ export function buildDocPane(app: App, node: PaneNode, focused: boolean): HTMLEl
     ),
     h("div.spacer"),
     ...actions,
-    close,
+    opts.embedded ? "" : close,
   );
 
   const body = h("div.pane-body.doc-body");

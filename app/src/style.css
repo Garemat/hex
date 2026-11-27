@@ -708,3 +708,31 @@ fieldset .appr-choice { margin-top: 8px; }
 .routes .settext { font-family: var(--ui); }
 .route-acts { display: flex; gap: 8px; margin-top: 8px; }
 .routes th { text-align: left; font-weight: 600; font-size: 12px; color: var(--muted); }
+
+/* ---------- work panes ---------- */
+.work-pane .pane-body { position: relative; flex: 1; min-height: 0; }
+.work-head { gap: 10px; }
+.work-steps { display: flex; gap: 6px; list-style: none; margin: 0; padding: 0; font-size: 12px; color: var(--faint); white-space: nowrap; }
+.work-steps li { display: inline-flex; align-items: center; gap: 6px; }
+.work-steps li.done { color: var(--muted); }
+.work-steps li.now { color: var(--fg); font-weight: 600; }
+.work-steps .arrow { color: var(--faint); font-weight: 400; }
+.work-stage { font-size: 11.5px; white-space: nowrap; }
+.work-faces { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+.work-face { border: none; background: none; padding: 2px 9px; font-size: 12px; color: var(--muted); cursor: pointer; }
+.work-face + .work-face { border-left: 1px solid var(--line); }
+.work-face[aria-pressed="true"] { background: var(--select); color: var(--fg); }
+.work-split { flex: 1; min-height: 0; display: grid; grid-template-columns: 1fr 1fr; }
+.work-col { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.work-col + .work-col { border-left: 1px solid var(--line); }
+.work-col-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 10px; font-size: 12px; border-bottom: 1px solid var(--line); }
+.work-doc { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.work-doc > .doc-pane.embedded { flex: 1; min-height: 0; border: none; border-radius: 0; }
+.work-gone { padding: 16px; color: var(--muted); }
+.row .role {
+  margin-left: 6px; padding: 0 5px; border-radius: 4px; border: 1px solid var(--line);
+  font: 600 10px var(--ui); letter-spacing: .04em; text-transform: uppercase; color: var(--muted); vertical-align: 1px;
+}
+.doc-row .branch { display: flex; align-items: center; gap: 6px; }
+.doc-icon { width: 13px; height: 13px; flex: none; }
+.doc-icon path { fill: none; stroke: var(--muted); stroke-width: 1.2; stroke-linejoin: round; }

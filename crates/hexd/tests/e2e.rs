@@ -303,6 +303,7 @@ async fn workspace_is_shared_and_persisted() {
                 id: "p1".into(),
                 session: None,
                 doc: None,
+                work: None,
             }),
             focused: Some("p1".into()),
         }],

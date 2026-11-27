@@ -348,6 +348,10 @@ pub enum Layout {
         /// A document shown in the pane instead of a session.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         doc: Option<DocRef>,
+        /// The piece of work the pane follows (its face changes with the
+        /// stage: planner, reviewer beside it, plan, builder).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        work: Option<String>,
     },
     Split {
         dir: SplitDir,
@@ -879,6 +883,7 @@ mod tests {
                             id: "p1".into(),
                             session: Some(SessionId::new()),
                             doc: None,
+                            work: None,
                         },
                         Layout::Pane {
                             id: "p2".into(),
@@ -887,6 +892,7 @@ mod tests {
                                 path: "/w/PLAN.md".into(),
                                 session: None,
                             }),
+                            work: None,
                         },
                     ],
                     sizes: vec![0.6, 0.4],

@@ -2,19 +2,23 @@
 // dialog) read from and call into. Implemented in main.ts.
 
 import type { Preset, Zone } from "./layout";
-import type { Layout, SessionInfo, SpellInfo, TeamInfo, Workspace } from "./protocol";
+import type { Layout, SessionInfo, SpellInfo, TeamInfo, WorkInfo, Workspace } from "./protocol";
 import type { Terminals } from "./terminals";
 
 export interface App {
   sessions: Map<string, SessionInfo>;
   spells: SpellInfo[];
   teams: TeamInfo[];
+  /** Pieces of work (plan → review → build), by id. */
+  works: Map<string, WorkInfo>;
   ws: Workspace;
   /** Sessions that went idle or started waiting while you weren't looking at them. */
   unseen: Set<string>;
   terminals: Terminals;
 
   show(session: string): void;
+  /** Open a document in a pane beside its session (or the focused pane). */
+  openDocument(path: string, session: string | null): void;
   place(session: string, pane: string | null, zone: Zone): void;
   focusPane(pane: string): void;
   closePane(pane: string): void;

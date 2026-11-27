@@ -3,6 +3,7 @@
 
 import type { App } from "./app";
 import { buildDocPane } from "./docpane";
+import { buildWorkPane } from "./workpane";
 import { activeTab, resizeAt, sizesOf } from "./layout";
 import type { Layout, PaneNode, SessionInfo, SplitNode } from "./protocol";
 import { cacheRing, contextChip, h, modelChip, hexmark, openMenu, projectName, sessionLabel, stateKey, stateText } from "./ui";
@@ -50,6 +51,10 @@ function build(app: App, node: Layout, path: number[]): HTMLElement {
 function buildPane(app: App, node: PaneNode): HTMLElement {
   const tab = activeTab(app.ws);
   const focused = node.id === tab.focused;
+  if (node.work) {
+    const work = app.works.get(node.work);
+    if (work) return buildWorkPane(app, node, work, focused);
+  }
   if (node.doc) return buildDocPane(app, node, focused);
   const s = node.session ? app.sessions.get(node.session) : undefined;
 

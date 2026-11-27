@@ -111,9 +111,14 @@ const app: App = {
   sessions,
   spells: [],
   teams: [],
+  works: new Map(),
   ws: L.sanitize(null),
   unseen: new Set(),
   terminals: new Terminals(status, (id) => sessions.get(id)?.cwd ?? null),
+
+  openDocument(path, session) {
+    openDocument(path, session);
+  },
 
   show(session) {
     const before = app.ws.active;
@@ -344,7 +349,9 @@ function onDaemon(ev: DaemonEvent) {
       sessions.set(ev.session.id, ev.session);
       noteStateChange(prev, ev.session);
       renderChrome();
-      if (prev) updatePane(stage, app, ev.session);
+      // A piece of work's slot shows its sessions' state in its own way.
+      if (ev.session.work && prev?.state.kind !== ev.session.state.kind) renderGrid(stage, app);
+      else if (prev) updatePane(stage, app, ev.session);
       else renderGrid(stage, app); // a pane may already be waiting for it
       break;
     }
@@ -375,12 +382,26 @@ function onDaemon(ev: DaemonEvent) {
       resolveApproval(ev.id);
       break;
     case "show_session":
-      if (sessions.has(ev.session)) app.show(ev.session);
+      // Work the assistant started opens beside what you're looking at.
+      if (sessions.has(ev.session) && L.tabShowing(app.ws, ev.session) < 0) {
+        app.place(ev.session, L.activeTab(app.ws).focused, L.activeTab(app.ws).layout ? "right" : "center");
+      } else if (sessions.has(ev.session)) app.show(ev.session);
+      break;
+    case "works":
+      app.works = new Map(ev.works.map((w) => [w.id, w]));
+      if (ev.works.map((w) => L.attachWork(app.ws, w)).some(Boolean)) persist();
+      renderAll();
+      break;
+    case "work_updated":
+      app.works.set(ev.work.id, ev.work);
+      if (L.attachWork(app.ws, ev.work)) persist();
+      renderAll();
       break;
     case "doc_updated":
       // A new plan or review opens beside its session when that's on
       // screen (else a card offers it); edits just refresh open panes.
-      if (ev.kind !== "edit") {
+      // A piece of work shows its own documents in its slot.
+      if (ev.kind !== "edit" && !(ev.session && sessions.get(ev.session)?.work)) {
         if (ev.session && L.tabShowing(app.ws, ev.session) >= 0) openDocument(ev.path, ev.session);
         else if (!L.paneShowingDoc(app.ws, ev.path)) {
           const s = ev.session ? sessions.get(ev.session) : undefined;
@@ -447,7 +468,10 @@ $<HTMLButtonElement>("#instrBtn").addEventListener("click", () => toggleInstruct
 $<HTMLButtonElement>("#searchBtn").addEventListener("click", () => openSearch(app));
 $<HTMLButtonElement>("#askBtn").addEventListener("click", () => toggleAssistant());
 initDocPanes((path) =>
-  refreshDocPanes(
+  // A document inside a piece of work's slot redraws with the slot.
+  stage.querySelector(`.work-pane .doc-pane[data-doc="${CSS.escape(path)}"]`)
+    ? renderGrid(stage, app)
+    : refreshDocPanes(
     stage,
     app,
     path,

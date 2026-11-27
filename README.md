@@ -393,6 +393,28 @@ itself.
 Edit, add or remove rules there; a rule can name any spell (Codex too),
 team and model.
 
+#### From plan to build, in one slot
+
+A planning team starts a **piece of work**, which keeps one slot in the
+grid from planning through to building, so several can run in one tab
+without scattering panes. The slot's header shows where it is (Plan ▸
+Review ▸ Build), and what it shows follows along:
+
+- **Planning:** the planner.
+- **Second opinion:** the planner and the reviewer side by side, both
+  live, so you can watch Codex (or Claude Code) work through the plan.
+- **Ready:** once the planner has folded the review in and gone idle,
+  the review comes first, to settle anything the models disagree on, then
+  the plan. A switcher flips between Review, Plan and the planner.
+- **Building:** **Build** ends the planner (its conversation can be
+  resumed from the ledger) and the builder takes the slot. Build is only
+  offered once the planner and the review are done.
+
+Plans and reviews stay in the sidebar under their project, with a document
+icon; sessions show their role (planner, reviewer, builder). Each project
+keeps a ledger (`ledger.jsonl` in hex's data folder) of what happened and
+which session, and which agent conversation, did it.
+
 #### Plans and reviews in the grid
 
 When a team saves a plan, or a second opinion comes back, the document

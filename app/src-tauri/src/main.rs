@@ -188,6 +188,12 @@ async fn read_plan(
     client.read_plan(folder, revision).await
 }
 
+/// Build a piece of work that's ready: its planner ends, a builder starts.
+#[tauri::command]
+async fn build_work(client: State<'_, DaemonClient>, work: String) -> CmdResult<SessionInfo> {
+    client.build_work(work).await
+}
+
 /// Start a builder from a plan revision (the latest when absent).
 #[tauri::command]
 async fn build_from_plan(
@@ -282,6 +288,7 @@ fn main() {
             plan_revisions,
             read_plan,
             build_from_plan,
+            build_work,
             restart_daemon,
             assistant::assistant_ask,
             assistant::assistant_stop,

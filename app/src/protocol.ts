@@ -29,6 +29,8 @@ export interface SessionInfo {
   repo?: RepoInfo | null;
   /** Token use from the agent's transcript (Claude Code only). */
   usage?: Usage | null;
+  /** The piece of work it belongs to, and its role there. */
+  work?: WorkTag | null;
 }
 
 export interface ModelUsage {
@@ -130,6 +132,31 @@ export interface PaneNode {
   session: string | null;
   /** A document shown instead of a session. */
   doc?: DocRef | null;
+  /** The piece of work the pane follows; its face changes with the stage. */
+  work?: string | null;
+}
+
+/** A session's place in a piece of work. */
+export interface WorkTag {
+  id: string;
+  role: "planner" | "reviewer" | "builder";
+}
+
+export type Stage = "planning" | "reviewing" | "reconciling" | "ready" | "building" | "done";
+
+/** A piece of work: planned, maybe reviewed, then built, in one folder. */
+export interface WorkInfo {
+  id: string;
+  folder: string;
+  repo: RepoInfo | null;
+  title: string;
+  stage: Stage;
+  planner: string | null;
+  reviewer: string | null;
+  builder: string | null;
+  plan: number | null;
+  reviewed: boolean;
+  created_ms: number;
 }
 
 /** A document in a pane: a plan or review an agent wrote. */
@@ -192,6 +219,8 @@ export type DaemonEvent =
   | { type: "show_session"; session: string }
   | { type: "doc_updated"; path: string; session: string | null; kind: "plan" | "review" | "edit" }
   | { type: "task"; task: TaskInfo }
+  | { type: "works"; works: WorkInfo[] }
+  | { type: "work_updated"; work: WorkInfo }
   | { type: "connected" }
   | { type: "disconnected" };
 

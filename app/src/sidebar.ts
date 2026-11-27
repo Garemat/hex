@@ -3,7 +3,8 @@
 
 import type { App } from "./app";
 import { activeTab, paneShowing, tabShowing } from "./layout";
-import type { SessionInfo } from "./protocol";
+import type { SessionInfo, WorkInfo } from "./protocol";
+import { planPath, reviewPath } from "./workpane";
 import { basename, cacheRing, fmtDuration, h, hexmark, openMenu, sessionLabel, stateKey, stateText, tilde, worst } from "./ui";
 
 const COLLAPSED_KEY = "hex.collapsedGroups";
@@ -29,20 +30,34 @@ interface Group {
   name: string;
   path: string;
   sessions: SessionInfo[];
+  works: WorkInfo[];
 }
 
-function groups(sessions: SessionInfo[]): Group[] {
+function groups(sessions: SessionInfo[], works: WorkInfo[] = []): Group[] {
   const by = new Map<string, Group>();
   for (const s of sessions) {
     const key = s.repo?.root ?? "";
     let g = by.get(key);
     if (!g) {
-      g = { key, name: s.repo?.name ?? "No repo", path: s.repo ? tilde(s.repo.root) : "", sessions: [] };
+      g = { key, name: s.repo?.name ?? "No repo", path: s.repo ? tilde(s.repo.root) : "", sessions: [], works: [] };
       by.set(key, g);
     }
     g.sessions.push(s);
   }
-  for (const g of by.values()) g.sessions.sort((a, b) => a.created_ms - b.created_ms);
+  for (const w of works) {
+    if (w.plan === null) continue;
+    const key = w.repo?.root ?? "";
+    let g = by.get(key);
+    if (!g) {
+      g = { key, name: w.repo?.name ?? "No repo", path: w.repo ? tilde(w.repo.root) : "", sessions: [], works: [] };
+      by.set(key, g);
+    }
+    g.works.push(w);
+  }
+  for (const g of by.values()) {
+    g.sessions.sort((a, b) => a.created_ms - b.created_ms);
+    g.works.sort((a, b) => b.created_ms - a.created_ms);
+  }
   return [...by.values()].sort((a, b) => (a.key === "") !== (b.key === "") ? (a.key === "" ? 1 : -1) : a.name.localeCompare(b.name));
 }
 
@@ -67,7 +82,7 @@ export function renderSidebar(el: HTMLElement, app: App) {
   );
 
   const list = h("section.groups");
-  for (const g of groups(all)) {
+  for (const g of groups(all, [...app.works.values()])) {
     const open = !collapsed.has(g.key);
     const head = h(
       `button.group-head.st-${worst(g.sessions)}`,
@@ -82,7 +97,14 @@ export function renderSidebar(el: HTMLElement, app: App) {
       save();
       renderSidebar(el, app);
     });
-    list.append(h("div.group", { "data-open": open }, head, h("div.rows", {}, ...g.sessions.map((s) => row(app, s)))));
+    list.append(
+      h(
+        "div.group",
+        { "data-open": open },
+        head,
+        h("div.rows", {}, ...g.sessions.map((s) => row(app, s)), ...g.works.flatMap((w) => docRows(app, w))),
+      ),
+    );
   }
   if (all.length === 0) list.append(h("div.queue-empty", {}, "No sessions yet. Press Ctrl ⇧ T to cast one."));
 
@@ -112,7 +134,12 @@ function row(app: App, s: SessionInfo) {
     `div.${cls}`,
     { role: "button", tabindex: 0, "data-drag-session": s.id, title: `${s.spell} · ${tilde(s.cwd)}${where}` },
     app.unseen.has(s.id) ? h("span.new", { title: "Changed while you were away" }) : null,
-    h("div.main", {}, h("div.branch", {}, sessionLabel(s)), h("div.state", {}, hexmark(), h("span.label", { "data-since": s.id }, stateText(s)))),
+    h(
+      "div.main",
+      {},
+      h("div.branch", {}, sessionLabel(s), s.work ? h("span.role", { title: `The ${s.work.role} in a piece of work (${s.work.id})` }, s.work.role) : ""),
+      h("div.state", {}, hexmark(), h("span.label", { "data-since": s.id }, stateText(s))),
+    ),
     cacheRing(s),
   );
   activate(el, () => app.show(s.id));
@@ -126,6 +153,36 @@ function row(app: App, s: SessionInfo) {
     ]);
   });
   return el;
+}
+
+/** A document's icon: a page with a folded corner (no state, unlike sessions). */
+function docIcon(): SVGSVGElement {
+  const NS = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(NS, "svg");
+  svg.setAttribute("viewBox", "0 0 16 16");
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("class", "doc-icon");
+  const path = document.createElementNS(NS, "path");
+  path.setAttribute("d", "M4 1.5h5.5L13 5v9.5H4z M9.5 1.5V5H13");
+  svg.append(path);
+  return svg;
+}
+
+/** A piece of work's plan (and review) as document rows under its project. */
+function docRows(app: App, w: WorkInfo): HTMLElement[] {
+  const item = (label: string, sub: string, path: string) => {
+    const el = h(
+      "div.row.doc-row",
+      { role: "button", tabindex: 0, title: `${path}\nWork ${w.id}` },
+      h("div.main", {}, h("div.branch", {}, docIcon(), label), h("div.state", {}, h("span.label", {}, sub))),
+    );
+    activate(el, () => app.openDocument(path, null));
+    return el;
+  };
+  const title = w.title || "Plan";
+  const out = [item(title, `Plan · revision ${w.plan}${w.stage === "building" ? " · building" : w.stage === "done" ? " · built" : ""}`, planPath(w))];
+  if (w.reviewed) out.push(item(title, "Second opinion", reviewPath(w)));
+  return out;
 }
 
 function activate(el: HTMLElement, run: () => void) {

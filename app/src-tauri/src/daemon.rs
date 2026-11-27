@@ -302,6 +302,20 @@ impl DaemonClient {
         }
     }
 
+    /// Build a piece of work that's ready (ends its planner).
+    pub async fn build_work(&self, work: String) -> Result<SessionInfo, String> {
+        match self
+            .request(Duration::from_secs(30), |req| ClientMsg::BuildWork {
+                req,
+                work,
+            })
+            .await?
+        {
+            DaemonMsg::Spawned { session, .. } => Ok(session),
+            other => Err(unexpected(&other)),
+        }
+    }
+
     /// Type `text` into a session for the user.
     pub async fn send_text(&self, session: SessionId, text: String) -> Result<(), String> {
         match self
