@@ -41,6 +41,29 @@ export interface BranchInfo {
   last_commit_ms: number | null;
 }
 
+export type InstructionScope = "managed" | "user" | "project" | "rules" | "local" | "import" | "agents";
+
+export interface InstructionFile {
+  path: string;
+  scope: InstructionScope;
+  /** For imports, how deep (1 = imported by a top-level file). */
+  depth: number;
+  bytes: number;
+  lines: number;
+  text: string;
+  truncated: boolean;
+  /** A rule with `paths:` front matter: loads only for matching files. */
+  conditional: boolean;
+}
+
+/** The instruction files an agent started in `cwd` loads, in load order. */
+export interface Instructions {
+  cwd: string;
+  files: InstructionFile[];
+  /** Where a new project CLAUDE.md would go. */
+  suggested: string;
+}
+
 export interface RepoDetails {
   root: string;
   name: string;

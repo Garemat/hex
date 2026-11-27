@@ -5,6 +5,7 @@
 
 mod daemon;
 mod hooks;
+mod instructions;
 mod login_env;
 mod osc;
 mod repo;

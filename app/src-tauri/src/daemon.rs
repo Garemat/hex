@@ -8,8 +8,8 @@
 use anyhow::Context;
 use futures::{SinkExt, StreamExt};
 use hex_protocol::{
-    AgentState, ClientMsg, DaemonMsg, PROTOCOL_VERSION, ProjectInfo, RepoDetails, SessionId,
-    SessionInfo, SpawnRequest, Workspace, transport,
+    AgentState, ClientMsg, DaemonMsg, Instructions, PROTOCOL_VERSION, ProjectInfo, RepoDetails,
+    SessionId, SessionInfo, SpawnRequest, Workspace, transport,
 };
 use parking_lot::Mutex;
 use serde_json::json;
@@ -144,6 +144,31 @@ impl DaemonClient {
             .await?
         {
             DaemonMsg::Projects { projects, .. } => Ok(projects),
+            other => Err(unexpected(&other)),
+        }
+    }
+
+    pub async fn get_instructions(&self, cwd: PathBuf) -> Result<Instructions, String> {
+        match self
+            .request(Duration::from_secs(10), |req| ClientMsg::GetInstructions {
+                req,
+                cwd,
+            })
+            .await?
+        {
+            DaemonMsg::Instructions { instructions, .. } => Ok(instructions),
+            other => Err(unexpected(&other)),
+        }
+    }
+
+    pub async fn create_instructions(&self, dir: PathBuf) -> Result<PathBuf, String> {
+        match self
+            .request(Duration::from_secs(10), |req| {
+                ClientMsg::CreateInstructions { req, dir }
+            })
+            .await?
+        {
+            DaemonMsg::Created { path, .. } => Ok(path),
             other => Err(unexpected(&other)),
         }
     }

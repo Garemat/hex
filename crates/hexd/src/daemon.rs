@@ -1,5 +1,5 @@
 use crate::{
-    repo,
+    instructions, repo,
     restore::{self, Saved},
     session::{self, Session, Start},
     spells::{Resume, Spells},
@@ -367,6 +367,18 @@ impl Daemon {
                 Ok(DaemonMsg::Projects {
                     req,
                     projects: repo::find_projects(&home, PROJECT_SCAN_DEPTH, &extra),
+                })
+            }),
+            ClientMsg::GetInstructions { req, cwd } => blocking(tx, req, move || {
+                Ok(DaemonMsg::Instructions {
+                    req,
+                    instructions: instructions::find(&cwd),
+                })
+            }),
+            ClientMsg::CreateInstructions { req, dir } => blocking(tx, req, move || {
+                Ok(DaemonMsg::Created {
+                    req,
+                    path: instructions::create(&dir)?,
                 })
             }),
             ClientMsg::GetRepo { req, path } => blocking(tx, req, move || {
