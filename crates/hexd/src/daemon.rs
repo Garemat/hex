@@ -50,6 +50,27 @@ fn blocking(
     });
 }
 
+/// Reply to a message we can't decode. Echo its `req` when it has one, so a
+/// client waiting on it fails at once instead of timing out; most often the
+/// client is newer than this hexd.
+fn unknown_request(frame: &[u8], error: &str) -> DaemonMsg {
+    #[derive(serde::Deserialize)]
+    struct Probe {
+        req: Option<u64>,
+        #[serde(rename = "type")]
+        kind: Option<String>,
+    }
+    let probe: Option<Probe> = transport::decode(frame).ok();
+    let (req, kind) = probe.map(|p| (p.req, p.kind)).unwrap_or_default();
+    let message = match kind {
+        Some(kind) if error.contains("unknown variant") => format!(
+            "this hexd doesn't know '{kind}': it's older than the app. Restart hexd to update it."
+        ),
+        _ => format!("bad message: {error}"),
+    };
+    DaemonMsg::Error { req, message }
+}
+
 impl Daemon {
     /// Start the daemon, bringing back the previous hexd's sessions. Must run
     /// inside the tokio runtime.
@@ -196,10 +217,7 @@ impl Daemon {
             match transport::decode::<ClientMsg>(&frame) {
                 Ok(msg) => self.handle(msg, &tx, &mut attachments),
                 Err(e) => {
-                    let _ = tx.send(DaemonMsg::Error {
-                        req: None,
-                        message: format!("bad message: {e}"),
-                    });
+                    let _ = tx.send(unknown_request(&frame, &e.to_string()));
                 }
             }
         }
@@ -408,6 +426,36 @@ impl Daemon {
                     origin: Some(origin),
                 });
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unknown_requests_fail_fast_with_a_hint() {
+        #[derive(serde::Serialize)]
+        struct Future {
+            #[serde(rename = "type")]
+            kind: &'static str,
+            req: u64,
+        }
+        let frame = transport::encode(&Future {
+            kind: "from_the_future",
+            req: 9,
+        })
+        .unwrap();
+        let err = transport::decode::<ClientMsg>(&frame)
+            .unwrap_err()
+            .to_string();
+        match unknown_request(&frame, &err) {
+            DaemonMsg::Error { req, message } => {
+                assert_eq!(req, Some(9));
+                assert!(message.contains("Restart hexd"), "{message}");
+            }
+            other => panic!("{other:?}"),
         }
     }
 }
