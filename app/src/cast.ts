@@ -1,13 +1,18 @@
-// The cast dialog: pick a folder (recent ones are one click) and a spell.
-// Worktree creation and project search come in the next round.
+// The cast dialog: where (recent projects, search, or any folder), which
+// branch (a new worktree, an existing branch, or none), and which spell.
 
 import { invoke } from "@tauri-apps/api/core";
+import { open as pickFolder } from "@tauri-apps/plugin-dialog";
 import type { App } from "./app";
-import type { SessionInfo } from "./protocol";
+import { findPane } from "./layout";
+import { CONVENTION, branchProblem, worktreePath } from "./branches";
+import type { ProjectInfo, RepoDetails, SessionInfo } from "./protocol";
 import { basename, h, tilde } from "./ui";
 
 const RECENT_KEY = "hex.recentFolders";
 const RECENT_MAX = 12;
+
+type Mode = "new" | "existing" | "here";
 
 function recents(): string[] {
   try {
@@ -27,98 +32,283 @@ function remember(folder: string) {
   }
 }
 
-/** Remembered folders first, then folders of running sessions. */
-function candidates(app: App): string[] {
-  const seen = new Set<string>();
-  const out: string[] = [];
-  const add = (f: string | null | undefined) => {
-    if (f && !seen.has(f)) {
-      seen.add(f);
-      out.push(f);
-    }
-  };
-  recents().forEach(add);
-  [...app.sessions.values()].sort((a, b) => b.created_ms - a.created_ms).forEach((s) => add(s.repo?.worktree ?? s.cwd));
-  return out;
-}
-
 let dialog: HTMLDialogElement | null = null;
 
 export function openCast(app: App, onCast: (s: SessionInfo) => void) {
   dialog?.remove();
-  const folders = candidates(app);
-  const state = { folder: folders[0] ?? "", spell: app.spells.find((s) => s.name === "claude")?.name ?? app.spells[0]?.name ?? "" };
+  const focusedRepo = (() => {
+    const t = app.ws.tabs[app.ws.active];
+    const sid = t.focused ? findPane(t.layout, t.focused)?.session : null;
+    return sid ? (app.sessions.get(sid)?.repo?.root ?? null) : null;
+  })();
+  const recent = recents();
+
+  const state = {
+    folder: (focusedRepo ?? recent[0] ?? null) as string | null,
+    repo: null as RepoDetails | null,
+    loadingRepo: false,
+    projects: [] as ProjectInfo[],
+    loadingProjects: true,
+    query: "",
+    mode: "new" as Mode,
+    newBranch: "",
+    existing: "",
+    spell: app.spells.find((s) => s.name === "claude")?.name ?? app.spells[0]?.name ?? "",
+    busy: "",
+    error: "",
+  };
+
+  /* ---------- elements that keep focus across re-renders ---------- */
+  const search = h("input.field", { id: "castSearch", placeholder: "Search projects…", spellcheck: "false", autocomplete: "off" });
+  const branchInput = h("input.field.mono", { id: "castBranch", placeholder: "feat/what-youre-building", spellcheck: "false", autocomplete: "off", "aria-label": "New branch name" });
+  const chips = h("div.chips", { role: "radiogroup", "aria-label": "Recent projects" });
+  const results = h("div.results", { role: "radiogroup", "aria-label": "Projects" });
+  const modes = h("div.modes", { role: "radiogroup", "aria-label": "Branch" });
+  const detail = h("div.detail");
+  const spells = h("div.spells", { role: "radiogroup", "aria-label": "Spell" });
+  const error = h("div.error", { role: "alert" });
+  const go = h("button.btn.primary", { type: "submit" });
 
   const dlg = h("dialog.cast", { "aria-labelledby": "castTitle" });
   dialog = dlg;
-  const form = h("form", { method: "dialog" });
-  const error = h("div.error", { role: "alert", hidden: true });
 
-  const chips = h("div.chips", { role: "radiogroup", "aria-label": "Recent folders" });
-  const input = h("input.field.mono", { id: "castFolder", placeholder: "Folder (empty: your home folder)", spellcheck: "false", autocomplete: "off", list: "castFolders", value: state.folder });
-  const datalist = h("datalist", { id: "castFolders" }, ...folders.map((f) => h("option", { value: f })));
-  const spells = h("div.spells", { role: "radiogroup", "aria-label": "Spell" });
-  const go = h("button.btn.primary", { type: "submit" });
+  /* ---------- data ---------- */
+  const extra = [...new Set([...recent, ...[...app.sessions.values()].map((s) => s.repo?.worktree ?? s.cwd ?? "")].filter(Boolean))];
+  invoke<ProjectInfo[]>("list_projects", { extra })
+    .then((p) => (state.projects = p))
+    .catch((e) => (state.error = `Couldn't list projects: ${e}`))
+    .finally(() => {
+      state.loadingProjects = false;
+      render();
+    });
 
-  const render = () => {
+  /** The user chose "No worktree" themselves (vs. it being forced by a plain folder). */
+  let wasHere = false;
+  let firstLoad = true;
+
+  async function select(folder: string | null) {
+    state.folder = folder;
+    state.repo = null;
+    state.error = "";
+    state.loadingRepo = folder !== null;
+    render();
+    if (!folder) return;
+    try {
+      const repo = await invoke<RepoDetails>("get_repo", { path: folder });
+      if (state.folder !== folder) return; // picked something else meanwhile
+      state.repo = repo;
+      state.existing = repo.branches.find((b) => b.name !== repo.head)?.name ?? repo.head ?? "";
+      if (state.mode === "here" && !wasHere) state.mode = "new";
+    } catch {
+      if (state.folder !== folder) return;
+      state.mode = "here"; // a plain folder: no branches to pick
+    } finally {
+      if (state.folder === folder) {
+        state.loadingRepo = false;
+        render();
+        if (firstLoad && state.repo && state.mode === "new") branchInput.focus();
+        firstLoad = false;
+      }
+    }
+  }
+
+  /* ---------- render ---------- */
+  const projectName = (folder: string) => state.projects.find((p) => p.root === folder)?.name ?? basename(folder);
+
+  function render() {
+    // Where
+    const top = (recent.length ? recent : state.projects.map((p) => p.root)).slice(0, 3);
     chips.replaceChildren(
-      ...folders.slice(0, 3).map((f) => {
-        const b = h("button.pick", { type: "button", role: "radio", "aria-checked": state.folder === f ? "true" : "false", title: f }, basename(f) || f, h("span.sub", {}, tilde(f)));
-        b.addEventListener("click", () => {
-          state.folder = f;
-          input.value = f;
+      ...top.map((f) => pick(`${projectName(f)}`, tilde(f), state.folder === f, () => select(f), f)),
+      ...(top.length ? [] : [h("span.sub", {}, state.loadingProjects ? "Looking for projects…" : "Projects you cast into show up here.")]),
+    );
+
+    const q = state.query.toLowerCase();
+    const list = state.projects.filter((p) => (q ? p.name.toLowerCase().includes(q) || p.root.toLowerCase().includes(q) : !top.includes(p.root)));
+    const browse = h("button.result", { type: "button" }, h("span", {}, "Browse…"), h("span.sub", {}, "any folder"));
+    browse.addEventListener("click", async () => {
+      const chosen = await pickFolder({ directory: true, multiple: false, defaultPath: state.folder ?? undefined }).catch(() => null);
+      if (typeof chosen === "string") select(chosen);
+    });
+    const home = h("button.result", { type: "button", role: "radio", "aria-checked": state.folder === null ? "true" : "false" }, h("span", {}, "Home folder"), h("span.sub", {}, "~ · no project"));
+    home.addEventListener("click", () => select(null));
+    results.replaceChildren(
+      ...list.map((p) => {
+        const b = h("button.result", { type: "button", role: "radio", "aria-checked": state.folder === p.root ? "true" : "false" }, h("span", {}, p.name), h("span.sub", {}, tilde(p.root)));
+        b.addEventListener("click", () => select(p.root));
+        return b;
+      }),
+      ...(q && !list.length && !state.loadingProjects ? [h("div.sub.pad", {}, `No projects match "${state.query}".`)] : []),
+      ...(q ? [] : [home]),
+      browse,
+    );
+
+    // Branch
+    const repo = state.repo;
+    const isRepo = !!repo;
+    if (!isRepo) state.mode = "here";
+    const modeDefs: [Mode, string, string][] = [
+      ["new", "New worktree", repo ? `branch off ${repo.head ?? "HEAD"}` : "needs a git project"],
+      ["existing", "Existing branch", repo ? `${repo.branches.length} branch${repo.branches.length === 1 ? "" : "es"}` : "needs a git project"],
+      ["here", "No worktree", repo ? "use the main clone" : "run in this folder"],
+    ];
+    modes.replaceChildren(
+      ...modeDefs.map(([m, label, sub]) => {
+        const b = pick(label, sub, state.mode === m, () => {
+          state.mode = m;
+          wasHere = m === "here";
           render();
+          if (m === "new") branchInput.focus();
         });
+        if (!isRepo && m !== "here") b.disabled = true;
         return b;
       }),
     );
-    if (!folders.length) chips.append(h("span.sub", {}, "Folders you cast into show up here."));
+
+    let ready = !!state.spell && !state.loadingRepo;
+    const where = state.folder ?? "~";
+    if (state.loadingRepo) {
+      detail.replaceChildren(h("div.preview", {}, "Reading branches…"));
+    } else if (state.mode === "new" && repo) {
+      const name = state.newBranch.trim();
+      const problem = branchProblem(name, repo.branches);
+      ready &&= !problem;
+      detail.replaceChildren(
+        branchInput,
+        problem
+          ? h(name ? "div.error" : "div.preview", {}, problem)
+          : h("div.preview", {}, "Creates ", h("b", {}, tilde(worktreePath(repo.root, name))), " on ", h("b", {}, name), ` from ${repo.head ?? "HEAD"}`),
+        name && !problem && !CONVENTION.test(name) ? h("div.hint", {}, "Tip: type/kebab-name, e.g. feat/cast-dialog") : "",
+      );
+    } else if (state.mode === "existing" && repo) {
+      const select_ = h("select.field.mono", { id: "castExisting", "aria-label": "Existing branch" });
+      for (const b of repo.branches) {
+        const opt = h("option", { value: b.name }, b.name);
+        opt.selected = b.name === state.existing;
+        select_.append(opt);
+      }
+      select_.addEventListener("change", () => {
+        state.existing = select_.value;
+        render();
+      });
+      const b = repo.branches.find((x) => x.name === state.existing);
+      ready &&= !!b;
+      detail.replaceChildren(
+        select_,
+        b
+          ? h(
+              "div.preview",
+              {},
+              ...(b.worktree
+                ? ["Opens ", h("b", {}, tilde(b.worktree)), b.worktree === repo.root ? " (the main clone)" : ""]
+                : ["Creates ", h("b", {}, tilde(worktreePath(repo.root, b.name))), " for it"]),
+            )
+          : h("div.preview", {}, "This project has no branches yet."),
+      );
+    } else {
+      detail.replaceChildren(h("div.preview", {}, "Runs in ", h("b", {}, tilde(repo?.root ?? where))));
+    }
+
+    // Spell
     spells.replaceChildren(
-      ...app.spells.map((sp) => {
-        const b = h("button.pick", { type: "button", role: "radio", "aria-checked": state.spell === sp.name ? "true" : "false" }, h("span", {}, sp.name), h("span.sub", {}, sp.description ?? ""));
-        b.addEventListener("click", () => {
+      ...app.spells.map((sp) =>
+        pick(sp.name, sp.description ?? "", state.spell === sp.name, () => {
           state.spell = sp.name;
           render();
-        });
-        return b;
-      }),
+        }),
+      ),
     );
-    const where = state.folder ? basename(state.folder) || state.folder : "~";
-    go.textContent = `Cast ${state.spell} into ${where}`;
-    go.disabled = !state.spell;
-  };
-  input.addEventListener("input", () => {
-    state.folder = input.value.trim();
+
+    error.textContent = state.error;
+    error.hidden = !state.error;
+    const label = repo?.name ?? (state.folder ? basename(state.folder) : "~");
+    go.textContent = state.busy || `Cast ${state.spell} into ${label}`;
+    go.disabled = !ready || !!state.busy;
+  }
+
+  function pick(label: string, sub: string, checked: boolean, run: () => void, title?: string) {
+    const b = h("button.pick", { type: "button", role: "radio", "aria-checked": checked ? "true" : "false", title }, h("span", {}, label), h("span.sub", {}, sub));
+    b.addEventListener("click", run);
+    return b;
+  }
+
+  /* ---------- submit ---------- */
+  async function cast() {
+    const repo = state.repo;
+    state.error = "";
+    try {
+      let cwd: string | null = repo?.root ?? state.folder;
+      if (repo && state.mode === "new") {
+        state.busy = "Creating worktree…";
+        render();
+        cwd = await invoke<string>("create_worktree", { repo: repo.root, branch: state.newBranch.trim(), newBranch: true });
+      } else if (repo && state.mode === "existing") {
+        const b = repo.branches.find((x) => x.name === state.existing);
+        cwd = b?.worktree ?? null;
+        if (!cwd) {
+          state.busy = "Creating worktree…";
+          render();
+          cwd = await invoke<string>("create_worktree", { repo: repo.root, branch: state.existing, newBranch: false });
+        }
+      }
+      state.busy = "Casting…";
+      render();
+      const session = await invoke<SessionInfo>("spawn_session", { spell: state.spell, cwd, cols: 80, rows: 24 });
+      remember(repo?.root ?? state.folder ?? "");
+      dlg.close();
+      onCast(session);
+    } catch (e) {
+      state.error = String(e);
+      state.busy = "";
+      render();
+    }
+  }
+
+  /* ---------- assemble ---------- */
+  search.addEventListener("input", () => {
+    state.query = search.value.trim();
+    render();
+  });
+  search.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      results.querySelector<HTMLButtonElement>("button.result")?.click();
+    }
+  });
+  branchInput.addEventListener("input", () => {
+    state.newBranch = branchInput.value;
     render();
   });
 
   const close = h("button.icon-btn", { type: "button", "aria-label": "Close" }, "×");
   close.addEventListener("click", () => dlg.close());
+  const runtime = h(
+    "div.chips",
+    { role: "radiogroup", "aria-label": "Runtime" },
+    pick("Host", "your machine", true, () => {}),
+    (() => {
+      const b = pick("Docker sandbox", "later", false, () => {});
+      b.disabled = true;
+      return b;
+    })(),
+  );
+  const form = h("form", { method: "dialog" });
   form.append(
     h("div.cast-head", {}, h("h2", { id: "castTitle" }, "Cast a spell"), close),
     h(
       "div.cast-body",
       {},
-      h("fieldset", {}, h("legend", {}, "Where"), chips, input, datalist),
+      h("fieldset", {}, h("legend", {}, "Where"), chips, search, results),
+      h("fieldset", {}, h("legend", {}, "Branch"), modes, detail),
       h("fieldset", {}, h("legend", {}, "Spell"), spells),
+      h("fieldset", {}, h("legend", {}, "Runtime"), runtime),
       error,
     ),
     h("div.cast-foot", {}, h("span.hint", {}, "Opens beside the focused pane · ", h("kbd", {}, "Esc"), " to cancel"), go),
   );
-  form.addEventListener("submit", async (e) => {
+  form.addEventListener("submit", (e) => {
     e.preventDefault();
-    go.disabled = true;
-    error.hidden = true;
-    try {
-      const session = await invoke<SessionInfo>("spawn_session", { spell: state.spell, cwd: state.folder || null, cols: 80, rows: 24 });
-      if (state.folder) remember(state.folder);
-      dlg.close();
-      onCast(session);
-    } catch (err) {
-      error.textContent = String(err);
-      error.hidden = false;
-      go.disabled = false;
-    }
+    if (!go.disabled) void cast();
   });
   dlg.addEventListener("close", () => dlg.remove());
   dlg.addEventListener("keydown", (e) => e.stopPropagation());
@@ -126,5 +316,6 @@ export function openCast(app: App, onCast: (s: SessionInfo) => void) {
   render();
   document.body.append(dlg);
   dlg.showModal();
-  (folders.length ? go : input).focus();
+  search.focus();
+  void select(state.folder);
 }

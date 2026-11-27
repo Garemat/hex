@@ -1,4 +1,4 @@
-use crate::{session::Session, spells::Spells, workspace};
+use crate::{repo, session::Session, spells::Spells, workspace};
 use futures::{SinkExt, StreamExt};
 use hex_protocol::{ClientMsg, DaemonMsg, PROTOCOL_VERSION, SessionId, SessionInfo, transport};
 use interprocess::local_socket::tokio::Stream;
@@ -19,6 +19,26 @@ pub struct Daemon {
 }
 
 type Outbox = mpsc::UnboundedSender<DaemonMsg>;
+
+/// How many folders below home to look for git projects.
+const PROJECT_SCAN_DEPTH: usize = 3;
+
+/// Run `work` (which may block, e.g. on git) off the runtime and send its
+/// reply, or an error tagged with `req`.
+fn blocking(
+    tx: &Outbox,
+    req: u64,
+    work: impl FnOnce() -> anyhow::Result<DaemonMsg> + Send + 'static,
+) {
+    let tx = tx.clone();
+    tokio::task::spawn_blocking(move || {
+        let msg = work().unwrap_or_else(|e| DaemonMsg::Error {
+            req: Some(req),
+            message: format!("{e:#}"),
+        });
+        let _ = tx.send(msg);
+    });
+}
 
 impl Daemon {
     pub fn new(spells: Spells, socket_addr: String) -> Arc<Self> {
@@ -248,6 +268,29 @@ impl Daemon {
                     self.publish(DaemonMsg::SessionUpdated { session: s.info() });
                 }
             }
+            ClientMsg::ListProjects { req, extra } => blocking(tx, req, move || {
+                let home = dirs::home_dir().unwrap_or_default();
+                Ok(DaemonMsg::Projects {
+                    req,
+                    projects: repo::find_projects(&home, PROJECT_SCAN_DEPTH, &extra),
+                })
+            }),
+            ClientMsg::GetRepo { req, path } => blocking(tx, req, move || {
+                Ok(DaemonMsg::Repo {
+                    req,
+                    repo: repo::details(&path)?,
+                })
+            }),
+            ClientMsg::CreateWorktree {
+                req,
+                repo,
+                branch,
+                new_branch,
+            } => blocking(tx, req, move || {
+                let path = repo::create_worktree(&repo, &branch, new_branch)?;
+                tracing::info!(path = %path.display(), %branch, "worktree ready");
+                Ok(DaemonMsg::WorktreeReady { req, path })
+            }),
             ClientMsg::GetWorkspace => reply(DaemonMsg::Workspace {
                 workspace: self.workspace.get(),
                 origin: None,

@@ -98,6 +98,32 @@ pub struct RepoInfo {
     pub branch: Option<String>,
 }
 
+/// A git project found on disk (a main clone, not a linked worktree).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectInfo {
+    pub root: PathBuf,
+    pub name: String,
+}
+
+/// What the cast dialog needs to pick a branch in a project.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoDetails {
+    pub root: PathBuf,
+    pub name: String,
+    /// Branch checked out in the main clone.
+    pub head: Option<String>,
+    /// Local branches, most recently committed first.
+    pub branches: Vec<BranchInfo>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BranchInfo {
+    pub name: String,
+    /// Where it's checked out, if anywhere (the main clone or a worktree).
+    pub worktree: Option<PathBuf>,
+    pub last_commit_ms: Option<u64>,
+}
+
 /// The GUI's tabs and split layouts. The daemon stores and shares it so it
 /// survives GUI restarts and stays in sync between windows; it doesn't
 /// interpret it.
@@ -208,6 +234,28 @@ pub enum ClientMsg {
         workspace: Workspace,
         origin: String,
     },
+    /// Find git projects: scanned under the home folder, plus the repos that
+    /// `extra` folders (e.g. recently used ones) belong to.
+    ListProjects {
+        req: u64,
+        #[serde(default)]
+        extra: Vec<PathBuf>,
+    },
+    /// Branches and worktrees of the repo containing `path`.
+    GetRepo {
+        req: u64,
+        path: PathBuf,
+    },
+    /// Check `branch` out in a worktree next to the main clone (creating the
+    /// branch from the main clone's HEAD if `new_branch`). For an existing
+    /// branch that's already checked out somewhere, returns that folder.
+    CreateWorktree {
+        req: u64,
+        repo: PathBuf,
+        branch: String,
+        #[serde(default)]
+        new_branch: bool,
+    },
 }
 
 /// Daemon → client.
@@ -249,6 +297,32 @@ pub enum DaemonMsg {
         workspace: Workspace,
         origin: Option<String>,
     },
+    Projects {
+        req: u64,
+        projects: Vec<ProjectInfo>,
+    },
+    Repo {
+        req: u64,
+        repo: RepoDetails,
+    },
+    WorktreeReady {
+        req: u64,
+        path: PathBuf,
+    },
+}
+
+impl DaemonMsg {
+    /// The request this answers, for replies to requests that carry a `req`.
+    pub fn req(&self) -> Option<u64> {
+        match self {
+            DaemonMsg::Spawned { req, .. }
+            | DaemonMsg::Projects { req, .. }
+            | DaemonMsg::Repo { req, .. }
+            | DaemonMsg::WorktreeReady { req, .. } => Some(*req),
+            DaemonMsg::Error { req, .. } => *req,
+            _ => None,
+        }
+    }
 }
 
 #[cfg(test)]
