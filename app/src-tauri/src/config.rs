@@ -544,25 +544,83 @@ impl Default for Settings {
     }
 }
 
+/// What a swipe steps through. "Next" is down the sidebar or right along the tabs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Nav {
+    Sessions,
+    Tabs,
+    Projects,
+    Off,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Modifier {
+    Alt,
+    Ctrl,
+}
+
+/// Trackpad swipes. Each gesture picks a [`Nav`]; ids listed in `reverse`
+/// run the other way.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Gestures {
-    /// Two-finger sideways swipe over the grid steps through sessions in
-    /// sidebar order.
-    pub swipe_sessions: bool,
-    /// Three-finger sideways swipe (Linux), or two fingers over the tab bar,
-    /// switches tabs.
-    pub swipe_tabs: bool,
-    /// Pixels of travel before a swipe fires.
+    /// Two fingers sideways over the grid.
+    pub grid: Nav,
+    /// Two fingers sideways over the tab bar.
+    pub tab_bar: Nav,
+    /// Two fingers up/down anywhere while `modifier` is held (without it they
+    /// scroll the terminal).
+    pub vertical: Nav,
+    pub modifier: Modifier,
+    /// Three fingers sideways / up-down. Linux only; elsewhere the system keeps them.
+    pub three_sideways: Nav,
+    pub three_vertical: Nav,
+    /// Gesture ids (`grid`, `tab_bar`, ...) whose direction is flipped.
+    pub reverse: Vec<String>,
+    /// Pixels of travel before a two-finger swipe fires.
     pub swipe_distance: u32,
+
+    // Earlier on/off switches, read once and folded into the fields above.
+    #[serde(skip_serializing)]
+    swipe_sessions: Option<bool>,
+    #[serde(skip_serializing)]
+    swipe_tabs: Option<bool>,
+    #[serde(skip_serializing)]
+    swipe_projects: Option<bool>,
 }
 
 impl Default for Gestures {
     fn default() -> Self {
         Self {
-            swipe_sessions: true,
-            swipe_tabs: true,
+            grid: Nav::Sessions,
+            tab_bar: Nav::Tabs,
+            vertical: Nav::Projects,
+            modifier: Modifier::Alt,
+            three_sideways: Nav::Tabs,
+            three_vertical: Nav::Off,
+            reverse: Vec::new(),
             swipe_distance: 140,
+            swipe_sessions: None,
+            swipe_tabs: None,
+            swipe_projects: None,
+        }
+    }
+}
+
+impl Gestures {
+    /// Turn off what an older settings file switched off.
+    fn migrate(&mut self) {
+        if self.swipe_sessions.take() == Some(false) {
+            self.grid = Nav::Off;
+        }
+        if self.swipe_tabs.take() == Some(false) {
+            self.tab_bar = Nav::Off;
+            self.three_sideways = Nav::Off;
+        }
+        if self.swipe_projects.take() == Some(false) {
+            self.vertical = Nav::Off;
         }
     }
 }
@@ -596,8 +654,11 @@ pub struct LoadedSettings {
 
 pub fn read_settings(path: Option<&Path>) -> LoadedSettings {
     let (settings, problem) = match path.map(std::fs::read_to_string) {
-        Some(Ok(text)) => match toml::from_str(&text) {
-            Ok(s) => (s, None),
+        Some(Ok(text)) => match toml::from_str::<Settings>(&text) {
+            Ok(mut s) => {
+                s.gestures.migrate();
+                (s, None)
+            }
             Err(e) => (Settings::default(), Some(format!("settings.toml: {e}"))),
         },
         _ => (Settings::default(), None),
@@ -774,9 +835,12 @@ mod tests {
         .unwrap();
         let s = read_settings(Some(&path)).settings;
         assert_eq!(s.theme, "tide");
-        assert!(!s.gestures.swipe_tabs);
-        assert!(s.gestures.swipe_sessions);
+        // An older file's `swipe_tabs = false` turns both tab gestures off.
+        assert_eq!(s.gestures.tab_bar, Nav::Off);
+        assert_eq!(s.gestures.three_sideways, Nav::Off);
+        assert_eq!(s.gestures.grid, Nav::Sessions);
         assert_eq!(s.gestures.swipe_distance, 140);
+        assert!(!toml::to_string(&s).unwrap().contains("swipe_tabs"));
         assert_eq!(s.keys["next_tab"], ["Alt+L"]);
         assert!(s.links.require_modifier);
 

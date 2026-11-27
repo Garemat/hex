@@ -209,9 +209,15 @@ theme = "graphite"
 next_tab = ["Alt+L", "Ctrl+Tab"]
 
 [gestures]
-swipe_sessions = true       # two fingers sideways over the grid
-swipe_tabs = true           # three fingers sideways (Linux), or two over the tab bar
-swipe_distance = 140        # px of travel before a swipe fires
+# Each gesture steps through "sessions", "tabs", "projects", or is "off".
+grid = "sessions"           # two fingers sideways over the grid
+tab_bar = "tabs"            # two fingers sideways over the tab bar
+vertical = "projects"       # two fingers up/down while holding `modifier`
+modifier = "alt"            # alt | ctrl
+three_sideways = "tabs"     # three fingers (Linux only)
+three_vertical = "off"
+reverse = []                # gesture names to flip, e.g. ["vertical"]
+swipe_distance = 140        # px of travel before a two-finger swipe fires
 
 [links]
 require_modifier = true     # Ctrl/Cmd+click to open links
@@ -226,13 +232,15 @@ Saving a theme or settings file applies it straight away.
 
 ## Shortcuts
 
-All rebindable in settings except `Alt+1`…`9`.
+All rebindable in settings except `Alt+1`…`9`. Swipes are set per gesture
+under **Gestures & links** (defaults shown).
 
 | Action | Shortcut |
 |---|---|
-| Next / previous tab | Three-finger sideways swipe (Linux) or two-finger over the tab bar, `Alt+→` / `Alt+←`, `Ctrl+Tab` / `Ctrl+Shift+Tab`, `Ctrl+PgDn` / `Ctrl+PgUp` |
+| Next / previous tab | Two-finger sideways swipe over the tab bar, three-finger sideways (Linux), `Alt+→` / `Alt+←`, `Ctrl+Tab` / `Ctrl+Shift+Tab`, `Ctrl+PgDn` / `Ctrl+PgUp` |
 | Go to tab 1–9 | `Alt+1` … `Alt+9` |
 | Next / previous session (sidebar order) | Two-finger sideways swipe over the grid, `Alt+↓` / `Alt+↑` |
+| Next / previous project | Two-finger swipe down / up with `Alt` held |
 | Cast a new spell | `Ctrl+Shift+T` |
 | New empty tab | `Ctrl+Shift+N` |
 | Settings | `Ctrl+,` |
