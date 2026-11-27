@@ -156,6 +156,9 @@ back to `last_activity_ms` and 5 minutes.
 - Assistant that acts, with confirmation: cast sessions, send prompts, and
   route requests ("plan a big new app" → a fresh session in a new folder on
   a planning model)
+- Fall back across subscriptions: when Claude reports its plan limit (5h /
+  weekly), offer to continue the work on Codex (or another configured
+  agent), using the same teams, `PLAN.md` handoff and agent-agnostic tools
 
 - Plugins: user-added pane-header / terminal buttons and actions (e.g. a
   copy-last-output or paste-snippet button)
