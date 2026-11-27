@@ -295,6 +295,27 @@ Narrow it with filters at the start (or the chips under the box):
 They combine: `in:lunachron me: calendar` finds what you asked about the
 calendar in lunachron sessions.
 
+## Ask hex
+
+Click the hex logo (or press `Ctrl+Shift+A`) to ask about your sessions:
+"what's waiting on me?", "how far did we get on lunachron?", "which session
+was fixing the sync crash?". The assistant looks before it answers: it lists
+sessions, searches them, and reads Claude conversations and terminals, then
+links the sessions it mentions so you can jump to them.
+
+Pick its model once under **Settings → Assistant**:
+
+- **Claude API** with an API key (Haiku is the default: quick and cheap).
+- **An OpenAI-compatible server**: OpenAI, or one you run, such as Ollama
+  (`http://host:11434/v1`), LM Studio, llama.cpp or vLLM. The model needs
+  tool calling.
+
+Keys are kept in the system keychain, never in `settings.toml`;
+`ANTHROPIC_API_KEY` / `OPENAI_API_KEY` work too. The first time you open it,
+hex reminds you that the assistant reads every session's terminal and Claude
+conversation and sends what it reads to that model. For now it only reads;
+it can't type into sessions or start them.
+
 ## CLAUDE.md panel
 
 **CLAUDE.md** in the title bar (`Ctrl+Shift+M`) opens a panel listing the
@@ -381,6 +402,7 @@ under **Gestures & links** (defaults shown).
 | Settings | `Ctrl+,` |
 | CLAUDE.md panel | `Ctrl+Shift+M` |
 | Search every session | `Ctrl+Shift+F` |
+| Ask hex about your sessions | `Ctrl+Shift+A`, or click the hex logo |
 | Copy / paste | `Ctrl+Shift+C` / `Ctrl+Shift+V` (`Cmd+C` / `Cmd+V` on macOS) |
 | Open a link or file | `Ctrl+click` (`Cmd+click` on macOS) |
 

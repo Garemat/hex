@@ -2,11 +2,11 @@
 // saves straight to settings.toml; editing the files by hand works too.
 
 import { invoke } from "@tauri-apps/api/core";
-import { config, type GestureId, isLinux, isMac, type Nav, onConfigChange, updateSettings } from "./config";
+import { type AssistantSettings, config, type GestureId, isLinux, isMac, type Nav, onConfigChange, type Provider, updateSettings } from "./config";
 import { ACTIONS, type Action, comboOf, conflicts, defaults, pretty } from "./keys";
 import { h, tilde, toast } from "./ui";
 
-type Section = "appearance" | "keys" | "gestures" | "layouts" | "usage" | "startup";
+export type Section = "appearance" | "keys" | "gestures" | "layouts" | "usage" | "assistant" | "startup";
 let section: Section = "appearance";
 /** The action waiting for a key press, if any. */
 let capturing: Action | null = null;
@@ -23,8 +23,12 @@ function open(path: string | null | undefined) {
   if (path) invoke("open_path", { path }).catch((e) => toast(String(e)));
 }
 
-export function openSettings() {
-  if (dialog?.open) return;
+export function openSettings(start?: Section) {
+  if (start) section = start;
+  if (dialog?.open) {
+    rerender?.();
+    return;
+  }
   dialog?.remove();
   const dlg = h("dialog.settings", { "aria-labelledby": "setTitle" });
   dialog = dlg;
@@ -40,6 +44,7 @@ export function openSettings() {
           ["gestures", "Gestures & links"],
           ["layouts", "Project layouts"],
           ["usage", "Usage"],
+          ["assistant", "Assistant"],
           ["startup", "Startup"],
         ] as [Section, string][]
       ).map(([id, label]) => {
@@ -55,7 +60,7 @@ export function openSettings() {
     const problems = config.problems.length
       ? h("div.problems", { role: "alert" }, h("b", {}, "Problems in your config files"), ...config.problems.map((p) => h("div", {}, p)))
       : null;
-    body.replaceChildren(...[problems, ...(section === "appearance" ? appearance() : section === "keys" ? keyboard() : section === "layouts" ? layouts() : section === "usage" ? usage() : section === "startup" ? startup() : gestures())].filter((x): x is HTMLElement => !!x));
+    body.replaceChildren(...[problems, ...(section === "appearance" ? appearance() : section === "keys" ? keyboard() : section === "layouts" ? layouts() : section === "usage" ? usage() : section === "assistant" ? assistant() : section === "startup" ? startup() : gestures())].filter((x): x is HTMLElement => !!x));
   };
   rerender = render;
 
@@ -295,6 +300,115 @@ function startup(): HTMLElement[] {
       h("label.setrow", {}, h("span", {}, h("span", {}, "Start hex sessions at login"), detail), box),
       command,
       h("div.preview", {}, "Closing the hex window never ends your sessions; they keep running in hexd until you end them or log out."),
+    ),
+  ];
+}
+
+/* ---------- assistant ---------- */
+
+const MODELS: Record<Provider, string[]> = {
+  anthropic: ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5"],
+  openai: ["gpt-5-mini", "llama3.1", "qwen3", "mistral-small"],
+};
+const DEFAULT_MODEL: Record<Provider, string> = { anthropic: "claude-haiku-5-5", openai: "" };
+
+interface KeyStatus {
+  saved: boolean;
+  env: string | null;
+  problem: string | null;
+}
+
+function assistant(): HTMLElement[] {
+  const a = config.settings.assistant;
+  const set = (change: (a: AssistantSettings) => void) => save((s) => change(s.assistant));
+  const provider = select(
+    a.provider,
+    [
+      ["anthropic", "Claude API"],
+      ["openai", "OpenAI-compatible server"],
+    ],
+    "Provider",
+    (v) =>
+      set((x) => {
+        x.provider = v;
+        x.model = DEFAULT_MODEL[v];
+        x.base_url = "";
+      }),
+  );
+
+  const text = (value: string, label: string, placeholder: string, list: string | null, apply: (v: string) => void) => {
+    const el = h("input.settext", { type: "text", value, placeholder, "aria-label": label, spellcheck: false, autocomplete: "off", list }) as HTMLInputElement;
+    el.addEventListener("change", () => apply(el.value.trim()));
+    return el;
+  };
+  const models = h("datalist", { id: "askModels" }, ...MODELS[a.provider].map((m) => h("option", { value: m })));
+  const model = text(a.model, "Model", a.provider === "anthropic" ? "claude-haiku-5-5" : "e.g. llama3.1", "askModels", (v) => set((x) => (x.model = v)));
+  const server = text(a.base_url, "Server address", "http://192.168.1.20:11434/v1", null, (v) => set((x) => (x.base_url = v)));
+
+  // The key goes to the system keychain, never to settings.toml.
+  const keyState = h("span.sub.block", {}, "Checking the keychain…");
+  const key = h("input.settext", { type: "password", placeholder: "Paste a key", "aria-label": "API key", autocomplete: "off" }) as HTMLInputElement;
+  const saveKey = h("button.btn", { type: "button" }, "Save key");
+  const removeKey = h("button.btn", { type: "button", hidden: true }, "Remove");
+  const showKey = (k: KeyStatus) => {
+    removeKey.hidden = !k.saved;
+    keyState.textContent = k.problem
+      ? k.problem
+      : k.saved
+        ? "A key is saved in your system keychain."
+        : k.env
+          ? `Using ${k.env} from the environment.`
+          : a.provider === "anthropic"
+            ? "No key yet. Create one at platform.claude.com; a Claude subscription doesn't include API use."
+            : "No key saved. Local servers usually don't need one.";
+  };
+  const refreshKey = () =>
+    invoke<KeyStatus>("assistant_key_status", { settings: config.settings.assistant })
+      .then(showKey)
+      .catch((e) => (keyState.textContent = String(e)));
+  saveKey.addEventListener("click", () => {
+    if (!key.value.trim()) return key.focus();
+    invoke("assistant_set_key", { settings: config.settings.assistant, key: key.value })
+      .then(() => {
+        key.value = "";
+        toast("Key saved to your keychain");
+        return refreshKey();
+      })
+      .catch((e) => toast(String(e)));
+  });
+  removeKey.addEventListener("click", () =>
+    invoke("assistant_set_key", { settings: config.settings.assistant, key: null })
+      .then(refreshKey)
+      .catch((e) => toast(String(e))),
+  );
+  void refreshKey();
+
+  const result = h("div.preview", { "aria-live": "polite" });
+  const test = h("button.btn", { type: "button" }, "Test");
+  test.addEventListener("click", () => {
+    test.disabled = true;
+    result.textContent = "Asking the model…";
+    invoke<string>("assistant_test", { settings: config.settings.assistant })
+      .then((reply) => (result.textContent = `Connected. ${config.settings.assistant.model} replied “${reply.slice(0, 80)}”.`))
+      .catch((e) => (result.textContent = String(e)))
+      .finally(() => (test.disabled = false));
+  });
+
+  const row = (label: string, sub: string, ...controls: HTMLElement[]) =>
+    h("label.setrow", {}, h("span", {}, h("span", {}, label), sub ? h("span.sub.block", {}, sub) : ""), h("span.setctl", {}, ...controls));
+
+  return [
+    h(
+      "fieldset",
+      {},
+      h("legend", {}, "Assistant"),
+      h("div.preview", {}, "Click the hex logo (or press Ctrl+Shift+A) to ask about your sessions. The assistant reads their terminals and Claude conversations and sends what it reads to this model."),
+      row("Provider", a.provider === "anthropic" ? "Anthropic's API, with your API key" : "OpenAI, or a server you run: Ollama, LM Studio, llama.cpp, vLLM", provider),
+      row("Model", a.provider === "anthropic" ? "Haiku is quick and cheap, and enough for most questions" : "The model name as your server knows it", model, models),
+      ...(a.provider === "openai" ? [row("Server", "Leave empty for OpenAI. Ollama: http://host:11434/v1", server)] : []),
+      h("div.setrow", {}, h("span", {}, h("span", {}, "API key"), keyState), h("span.setctl", {}, key, saveKey, removeKey)),
+      h("div.setrow", {}, h("span", {}, h("span", {}, "Check the connection"), h("span.sub.block", {}, "Sends one tiny request.")), h("span.setctl", {}, test)),
+      result,
     ),
   ];
 }

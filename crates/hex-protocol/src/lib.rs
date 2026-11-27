@@ -155,6 +155,24 @@ pub enum HitSource {
     Agent,
 }
 
+/// What `ReadSession` reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReadWhat {
+    /// Prompts and replies from the agent's transcript (Claude Code only).
+    Conversation,
+    /// Lines of terminal output (scrollback and screen).
+    Terminal,
+}
+
+/// One message (or terminal line) from `ReadSession`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TextEntry {
+    pub source: HitSource,
+    pub text: String,
+    pub time_ms: Option<u64>,
+}
+
 /// A line of terminal text, or a message, that matched a search.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SearchHit {
@@ -383,6 +401,18 @@ pub enum ClientMsg {
         #[serde(default)]
         sessions: Vec<SessionId>,
     },
+    /// Read a session's conversation or terminal text (oldest first), for
+    /// the assistant. Replies `SessionText`.
+    ReadSession {
+        req: u64,
+        session: SessionId,
+        what: ReadWhat,
+        /// How many messages (or lines) to return...
+        limit: u32,
+        /// ...after skipping this many of the newest.
+        #[serde(default)]
+        skip: u32,
+    },
     /// The instruction files (CLAUDE.md and friends) for an agent in `cwd`.
     GetInstructions {
         req: u64,
@@ -463,6 +493,13 @@ pub enum DaemonMsg {
         req: u64,
         hits: Vec<SearchHit>,
     },
+    /// Reply to `ReadSession`. `total` counts every message (or line) there
+    /// is, so the reader knows how far back it can go.
+    SessionText {
+        req: u64,
+        total: u32,
+        entries: Vec<TextEntry>,
+    },
     /// A file the client asked for now exists.
     Created {
         req: u64,
@@ -483,6 +520,7 @@ impl DaemonMsg {
             | DaemonMsg::Repo { req, .. }
             | DaemonMsg::Instructions { req, .. }
             | DaemonMsg::SearchResults { req, .. }
+            | DaemonMsg::SessionText { req, .. }
             | DaemonMsg::Created { req, .. }
             | DaemonMsg::WorktreeReady { req, .. } => Some(*req),
             DaemonMsg::Error { req, .. } => *req,

@@ -22,6 +22,7 @@ import { Terminals } from "./terminals";
 import { config, type GestureId, loadConfig, onConfigChange, watchConfig } from "./config";
 import { GLOBAL_ACTIONS, actionFor } from "./keys";
 import { initInstructions, instructionsFocusChanged, toggleInstructions } from "./instructions";
+import { initAssistant, toggleAssistant } from "./assistant";
 import { openSearch } from "./search";
 import { openSettings } from "./settings";
 import { renderUsageFoot } from "./usagefoot";
@@ -282,6 +283,9 @@ function onKey(e: KeyboardEvent) {
     case "instructions":
       toggleInstructions();
       break;
+    case "assistant":
+      toggleAssistant();
+      break;
     case "search": {
       // Start from the terminal's selection, if there is one.
       const selected = s ? app.terminals.selection(s) : "";
@@ -399,6 +403,7 @@ $<HTMLButtonElement>("#castBtn").addEventListener("click", () => app.openCast())
 $<HTMLButtonElement>("#settingsBtn").addEventListener("click", () => openSettings());
 $<HTMLButtonElement>("#instrBtn").addEventListener("click", () => toggleInstructions());
 $<HTMLButtonElement>("#searchBtn").addEventListener("click", () => openSearch(app));
+$<HTMLButtonElement>("#askBtn").addEventListener("click", () => toggleAssistant());
 initInstructions($<HTMLElement>("#instructions"), () => {
   const id = focusedSession();
   return (id && sessions.get(id)) || null;
@@ -440,6 +445,7 @@ onConfigChange(() => {
   renderChrome();
 });
 await loadConfig().catch((e) => status(`Couldn't load settings: ${e}`));
+initAssistant(app, $<HTMLElement>("#assistant"), focusedSession);
 await watchConfig();
 renderAll();
 await listen<DaemonEvent>(DAEMON_EVENT, (e) => onDaemon(e.payload));

@@ -532,6 +532,7 @@ pub struct Settings {
     pub gestures: Gestures,
     pub links: Links,
     pub usage: UsageSettings,
+    pub assistant: AssistantSettings,
 }
 
 impl Default for Settings {
@@ -542,6 +543,42 @@ impl Default for Settings {
             gestures: Gestures::default(),
             links: Links::default(),
             usage: UsageSettings::default(),
+            assistant: AssistantSettings::default(),
+        }
+    }
+}
+
+/// Who answers the assistant's questions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Provider {
+    /// The Claude API.
+    #[default]
+    Anthropic,
+    /// Anything that speaks OpenAI's chat completions: OpenAI, or a local
+    /// server such as Ollama, LM Studio, llama.cpp or vLLM.
+    Openai,
+}
+
+/// The assistant's model. Its API key lives in the system keychain.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AssistantSettings {
+    pub provider: Provider,
+    pub model: String,
+    /// The server; empty for the provider's own.
+    pub base_url: String,
+    /// The user has been told what the assistant reads and sends.
+    pub acknowledged: bool,
+}
+
+impl Default for AssistantSettings {
+    fn default() -> Self {
+        Self {
+            provider: Provider::Anthropic,
+            model: "claude-haiku-5-5".into(),
+            base_url: String::new(),
+            acknowledged: false,
         }
     }
 }

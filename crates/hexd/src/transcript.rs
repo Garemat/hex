@@ -70,6 +70,33 @@ pub fn search(path: &Path, query: &str, limit: usize, (you, agent): (bool, bool)
     hits
 }
 
+/// A message from [`messages`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Message {
+    pub role: Role,
+    pub text: String,
+    pub time_ms: Option<u64>,
+}
+
+/// Every prompt and reply in the transcript at `path`, oldest first.
+pub fn messages(path: &Path) -> Vec<Message> {
+    let Ok(bytes) = std::fs::read(path) else {
+        return Vec::new();
+    };
+    bytes
+        .split(|&b| b == b'\n')
+        .filter_map(|line| serde_json::from_slice::<Value>(line).ok())
+        .filter_map(|v| {
+            let (role, text) = message_text(&v)?;
+            Some(Message {
+                role,
+                text,
+                time_ms: v["timestamp"].as_str().and_then(parse_time_ms),
+            })
+        })
+        .collect()
+}
+
 /// The readable text of a user prompt or an assistant reply; `None` for
 /// everything else (tool calls and results, subagents, metadata).
 fn message_text(v: &Value) -> Option<(Role, String)> {
@@ -128,5 +155,10 @@ mod tests {
             Role::Agent
         );
         assert!(search(&dir.path().join("missing.jsonl"), "x", 5, (true, true)).is_empty());
+
+        let all = messages(&path);
+        assert_eq!(all.len(), 2, "tool results and subagents are left out");
+        assert_eq!(all[0].role, Role::You);
+        assert_eq!(all[1].text, "Done.\nThe lunachron view now shows weeks.");
     }
 }

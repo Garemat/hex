@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod assistant;
 mod autostart;
 mod config;
 mod daemon;
@@ -177,6 +178,7 @@ fn main() {
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             app.manage(DaemonClient::start(app.handle().clone()));
+            app.manage(assistant::Assistant::default());
             config::watch(app.handle().clone());
             if let Some(window) = app.get_webview_window("main") {
                 gestures::install(&window);
@@ -199,6 +201,12 @@ fn main() {
             search,
             app_build,
             restart_daemon,
+            assistant::assistant_ask,
+            assistant::assistant_stop,
+            assistant::assistant_reset,
+            assistant::assistant_test,
+            assistant::assistant_key_status,
+            assistant::assistant_set_key,
             autostart::autostart_status,
             autostart::set_autostart,
             create_instructions,

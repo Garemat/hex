@@ -207,7 +207,9 @@ function fileRow(f: InstructionFile, root: string): HTMLElement {
     get: (key: string) => st!.sections.get(`${f.path}::${key}`),
     set: (key: string, open: boolean) => void st!.sections.set(`${f.path}::${key}`, open),
   };
-  const openLink = (url: string) => void invoke("open_url", { url }).catch((e) => toast(String(e)));
+  const openLink = (url: string) => {
+    if (!url.startsWith("#")) void invoke("open_url", { url }).catch((e) => toast(String(e)));
+  };
   const preview = !f.text.trim()
     ? h("div.ins-text", {}, "(empty)")
     : raw || !/\.(md|markdown)$/i.test(f.path)

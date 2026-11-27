@@ -18,7 +18,7 @@
 ```
 ┌──────────── GUI client (Tauri 2 + TypeScript + xterm.js) ─────────────┐
 │ project groups → tabs → grid panes · state badges · cache countdown    │
-│ CLAUDE.md panel · gestures · dock/taskbar badge                        │
+│ CLAUDE.md panel · gestures · dock/taskbar badge · assistant (LLM)     │
 └──────────────▲────────────────────────────────────────────────────────┘
                │ hex-protocol: MessagePack frames over a local socket
                │ (unix socket on macOS/Linux, named pipe on Windows)
@@ -38,6 +38,16 @@
   means adding fields doesn't break older peers. The GUI backend forwards
   non-output messages to TypeScript as JSON events. PTY output goes over a
   Tauri `Channel` as raw bytes.
+- **The assistant** runs in the GUI backend (`app/src-tauri/src/assistant`),
+  not in hexd, so API keys stay with the app (in the system keychain). It
+  is a plain tool-use loop over a provider client: the Claude Messages API
+  or OpenAI-style chat completions, both streamed, with the conversation
+  kept in the provider's own format so thinking blocks go back unchanged.
+  Its tools read through hexd (`Search`, `ReadSession`) and the session
+  list. Tools are read-only for now; acting tools (cast a session, type into
+  one, route a request to a fresh session on a stronger model) are meant to
+  join the same loop, each one shown in the panel for the user to confirm
+  before it runs.
 - **`hex-hook`** is configured as a Claude Code command hook. Each session's
   environment carries `HEX_SESSION_ID` and `HEX_SOCKET`, so the hook knows
   which session it belongs to and where to report.
@@ -131,11 +141,17 @@ back to `last_activity_ms` and 5 minutes.
 - [x] `hex-hook install` writes the Claude settings for you
 - [x] CI on macOS / Linux / Windows; installers on `v*` tags
 
+**v0.2**
+
+- [x] Assistant ("Ask hex"): ask about running sessions with a model you
+      choose (Claude API, or any OpenAI-compatible server, local or not),
+      from the hex logo; reads conversations, terminals and search
+
 **Later**
 
-- "hex LLM": ask about running sessions ("how far did we get on X") with a
-  configurable model (Claude, local, any API endpoint), opened from the hex
-  logo; reads transcripts and terminal text
+- Assistant that acts, with confirmation: cast sessions, send prompts, and
+  route requests ("plan a big new app" → a fresh session in a new folder on
+  a planning model)
 
 - Plugins: user-added pane-header / terminal buttons and actions (e.g. a
   copy-last-output or paste-snippet button)

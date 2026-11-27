@@ -59,6 +59,19 @@ export interface Settings {
     context_windows: Record<string, number>;
     prices: Record<string, Price>;
   };
+  assistant: AssistantSettings;
+}
+
+/** Who answers the assistant: the Claude API, or any OpenAI-compatible server. */
+export type Provider = "anthropic" | "openai";
+
+export interface AssistantSettings {
+  provider: Provider;
+  model: string;
+  /** The server; empty for the provider's own. */
+  base_url: string;
+  /** The user has been told what the assistant reads and sends. */
+  acknowledged: boolean;
 }
 
 export const isMac = navigator.platform.toLowerCase().includes("mac");
@@ -81,6 +94,7 @@ export const DEFAULT_SETTINGS: Settings = {
   },
   links: { require_modifier: true },
   usage: { footer: "tokens", context_windows: {}, prices: {} },
+  assistant: { provider: "anthropic", model: "claude-haiku-5-5", base_url: "", acknowledged: false },
 };
 
 export const config = {
@@ -138,6 +152,7 @@ export async function loadConfig() {
     gestures: { ...d.gestures, ...got.gestures },
     links: { ...d.links, ...got.links },
     usage: { ...d.usage, ...got.usage },
+    assistant: { ...d.assistant, ...got.assistant },
   };
   config.settingsPath = loaded.path;
   config.problems = [...(loaded.problem ? [loaded.problem] : []), ...themes.problems, ...layouts.problems];

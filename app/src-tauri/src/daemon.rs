@@ -9,7 +9,8 @@ use anyhow::Context;
 use futures::{SinkExt, StreamExt};
 use hex_protocol::{
     AgentState, ClientMsg, DaemonMsg, HitSource, Instructions, PROTOCOL_VERSION, ProjectInfo,
-    RepoDetails, SearchHit, SessionId, SessionInfo, SpawnRequest, Workspace, transport,
+    ReadWhat, RepoDetails, SearchHit, SessionId, SessionInfo, SpawnRequest, TextEntry, Workspace,
+    transport,
 };
 use parking_lot::Mutex;
 use serde_json::json;
@@ -166,6 +167,35 @@ impl DaemonClient {
             .await?
         {
             DaemonMsg::SearchResults { hits, .. } => Ok(hits),
+            other => Err(unexpected(&other)),
+        }
+    }
+
+    /// The sessions as last reported by hexd.
+    pub fn sessions(&self) -> Vec<SessionInfo> {
+        self.shared.sessions.lock().values().cloned().collect()
+    }
+
+    /// Part of a session's conversation or terminal text; also returns how
+    /// many messages (or lines) there are in all.
+    pub async fn read_session(
+        &self,
+        session: SessionId,
+        what: ReadWhat,
+        limit: u32,
+        skip: u32,
+    ) -> Result<(u32, Vec<TextEntry>), String> {
+        match self
+            .request(Duration::from_secs(15), |req| ClientMsg::ReadSession {
+                req,
+                session,
+                what,
+                limit,
+                skip,
+            })
+            .await?
+        {
+            DaemonMsg::SessionText { total, entries, .. } => Ok((total, entries)),
             other => Err(unexpected(&other)),
         }
     }

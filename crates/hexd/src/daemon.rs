@@ -5,10 +5,11 @@ use crate::{
     spells::{Resume, Spells},
     transcript, vt, workspace,
 };
+use anyhow::Context;
 use futures::{SinkExt, StreamExt};
 use hex_protocol::{
-    ClientMsg, DaemonMsg, HitSource, PROTOCOL_VERSION, SearchHit, SessionId, SessionInfo,
-    SpawnRequest, transport,
+    ClientMsg, DaemonMsg, HitSource, PROTOCOL_VERSION, ReadWhat, SearchHit, SessionId, SessionInfo,
+    SpawnRequest, TextEntry, transport,
 };
 use interprocess::local_socket::tokio::Stream;
 use parking_lot::Mutex;
@@ -36,6 +37,67 @@ const PROJECT_SCAN_DEPTH: usize = 3;
 
 /// Run `work` (which may block, e.g. on git) off the runtime and send its
 /// reply, or an error tagged with `req`.
+/// Longest message `ReadSession` returns whole; longer ones keep their
+/// start and end.
+const READ_MESSAGE_CHARS: usize = 6000;
+
+/// `limit` messages (or lines) of `session`, oldest first, ending `skip`
+/// before the newest; plus how many there are in all.
+fn read_session(
+    session: &Session,
+    what: ReadWhat,
+    limit: usize,
+    skip: usize,
+) -> anyhow::Result<(u32, Vec<TextEntry>)> {
+    let entries: Vec<TextEntry> = match what {
+        ReadWhat::Conversation => {
+            let path = session
+                .transcript()
+                .context("this session has no conversation to read (only Claude Code sessions do); read its terminal instead")?;
+            transcript::messages(&path)
+                .into_iter()
+                .map(|m| TextEntry {
+                    source: match m.role {
+                        transcript::Role::You => HitSource::You,
+                        transcript::Role::Agent => HitSource::Agent,
+                    },
+                    text: shorten(&m.text, READ_MESSAGE_CHARS),
+                    time_ms: m.time_ms,
+                })
+                .collect()
+        }
+        ReadWhat::Terminal => {
+            let mut lines = session.text();
+            while lines.last().is_some_and(|l| l.trim().is_empty()) {
+                lines.pop();
+            }
+            lines
+                .into_iter()
+                .map(|text| TextEntry {
+                    source: HitSource::Terminal,
+                    text,
+                    time_ms: None,
+                })
+                .collect()
+        }
+    };
+    let total = entries.len();
+    let end = total.saturating_sub(skip);
+    let start = end.saturating_sub(limit.clamp(1, 2000));
+    Ok((total as u32, entries[start..end].to_vec()))
+}
+
+/// `text` cut to about `max` characters, keeping its start and end.
+fn shorten(text: &str, max: usize) -> String {
+    let count = text.chars().count();
+    if count <= max {
+        return text.to_owned();
+    }
+    let head: String = text.chars().take(max * 2 / 3).collect();
+    let tail: String = text.chars().skip(count - max / 3).collect();
+    format!("{head}\n[… {} characters left out …]\n{tail}", count - max)
+}
+
 fn blocking(
     tx: &Outbox,
     req: u64,
@@ -492,6 +554,24 @@ impl Daemon {
                     }
                     hits.truncate(limit);
                     Ok(DaemonMsg::SearchResults { req, hits })
+                });
+            }
+            ClientMsg::ReadSession {
+                req,
+                session,
+                what,
+                limit,
+                skip,
+            } => {
+                let found = self.sessions.lock().get(&session).cloned();
+                blocking(tx, req, move || {
+                    let s = found.context("no such session")?;
+                    let (total, entries) = read_session(&s, what, limit as usize, skip as usize)?;
+                    Ok(DaemonMsg::SessionText {
+                        req,
+                        total,
+                        entries,
+                    })
                 });
             }
             ClientMsg::GetInstructions { req, cwd } => blocking(tx, req, move || {
