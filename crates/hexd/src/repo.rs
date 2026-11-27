@@ -67,7 +67,7 @@ const MAX_DIRS_VISITED: usize = 20_000;
 pub fn find_projects(root: &Path, depth: usize, extra: &[PathBuf]) -> Vec<ProjectInfo> {
     let mut found = std::collections::BTreeMap::<PathBuf, ProjectInfo>::new();
     let mut add = |root: PathBuf| {
-        let root = root.canonicalize().unwrap_or(root);
+        let root = dunce::canonicalize(&root).unwrap_or(root);
         if let Some(name) = root.file_name().map(|n| n.to_string_lossy().into_owned()) {
             found
                 .entry(root.clone())
