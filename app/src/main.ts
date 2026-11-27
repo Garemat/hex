@@ -363,8 +363,13 @@ const g = () => config.settings.gestures;
 const swipe = { threshold: () => g().swipe_distance };
 installSwipe(stage, stepTab, { ...swipe, when: () => g().swipe_tabs });
 installSwipe(tabsEl, stepTab, { ...swipe, when: () => g().swipe_tabs });
-installSwipe(tabsEl, cycleProject, { ...swipe, axis: "y", when: () => g().swipe_projects });
-installSwipe(stage, cycleProject, { ...swipe, axis: "y", when: (e) => e.altKey && g().swipe_projects });
+// Vertical: fingers up goes to the project above in the sidebar. Over the tab bar
+// or a pane's title bar it always switches; over a terminal only with Alt, since
+// there it scrolls the scrollback.
+const stepProject = (d: 1 | -1) => cycleProject(d === 1 ? -1 : 1);
+const onPaneHead = (e: WheelEvent) => e.target instanceof Element && e.target.closest(".pane-head") !== null;
+installSwipe(tabsEl, stepProject, { ...swipe, axis: "y", when: () => g().swipe_projects });
+installSwipe(stage, stepProject, { ...swipe, axis: "y", when: (e) => g().swipe_projects && (e.altKey || onPaneHead(e)) });
 installDrag(app);
 setInterval(tick, 1000);
 

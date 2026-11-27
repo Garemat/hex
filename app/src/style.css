@@ -191,7 +191,6 @@ body.resizing-y, body.resizing-y * { cursor: row-resize !important; user-select:
   background: var(--term); border: 1px solid var(--accent); border-radius: 4px; outline: none;
 }
 .tab-add { align-self: center; flex: none; font-size: 17px; padding: 2px 8px; }
-.tab-hint { align-self: center; font-size: 11px; color: var(--faint); white-space: nowrap; padding-right: 4px; }
 
 /* ---------- grid ---------- */
 .stage { grid-area: stage; position: relative; min-width: 0; min-height: 0; padding: 8px; display: flex; overflow: hidden; }
@@ -408,5 +407,4 @@ legend { padding: 0; margin-bottom: 8px; font: 600 10.5px var(--ui); letter-spac
   .set-wrap { grid-template-columns: minmax(0, 1fr); }
   .set-nav { flex-direction: row; flex-wrap: wrap; border-right: none; border-bottom: 1px solid var(--line); }
   body { grid-template-columns: 220px minmax(0, 1fr); }
-  .tab-hint { display: none; }
 }

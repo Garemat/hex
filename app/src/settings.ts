@@ -242,7 +242,7 @@ function gestures(): HTMLElement[] {
         "Swipe up or down to switch projects",
         g.swipe_projects,
         (v) => save((s) => (s.gestures.swipe_projects = v)),
-        "Over the tab bar, or anywhere while holding Alt (elsewhere it scrolls the terminal)",
+        "Over the tab bar or a session's title bar, or anywhere while holding Alt. Up goes to the project above.",
       ),
       h("label.setrow", {}, h("span", {}, h("span", {}, "Swipe distance "), distanceValue, h("span.sub.block", {}, "How far to swipe before it switches")), distance),
     ),
