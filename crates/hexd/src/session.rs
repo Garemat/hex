@@ -33,6 +33,8 @@ pub struct Session {
     /// The child process (for Claude, its `sessions/<pid>.json`).
     pid: Option<u32>,
     usage: Mutex<usage::Tracker>,
+    /// The agent's transcript, once found (Claude Code).
+    transcript: Mutex<Option<std::path::PathBuf>>,
     output: broadcast::Sender<Bytes>,
     events: broadcast::Sender<DaemonMsg>,
 }
@@ -125,6 +127,7 @@ impl Session {
             screen: Mutex::new(vt::Screen::new(req.cols, req.rows)),
             pid,
             usage: Mutex::default(),
+            transcript: Mutex::default(),
             output,
             events,
         });
@@ -219,6 +222,10 @@ impl Session {
         (screen.snapshot(), rx)
     }
 
+    pub fn transcript(&self) -> Option<std::path::PathBuf> {
+        self.transcript.lock().clone()
+    }
+
     /// Lines of output (wrapped rows joined), oldest first.
     pub fn text(&self) -> Vec<String> {
         let lines = self.screen.lock().lines();
@@ -301,6 +308,7 @@ impl Session {
             return false;
         };
         let usage = self.usage.lock().poll(&path);
+        *self.transcript.lock() = Some(path);
         let mut info = self.info.lock();
         let changed =
             info.agent_session_id.as_deref() != Some(&conversation) || info.usage != usage;

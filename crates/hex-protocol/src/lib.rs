@@ -142,12 +142,32 @@ pub struct RepoInfo {
     pub branch: Option<String>,
 }
 
-/// A line of terminal text that matched a search.
+/// Where a search hit was found.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HitSource {
+    /// The session's terminal (scrollback and screen).
+    #[default]
+    Terminal,
+    /// Something you said to the agent (from its transcript).
+    You,
+    /// Something the agent replied (from its transcript).
+    Agent,
+}
+
+/// A line of terminal text, or a message, that matched a search.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SearchHit {
     pub session: SessionId,
-    /// Lines from the bottom of the session's output (0 = the last line).
+    /// Where the text comes from.
+    #[serde(default)]
+    pub source: HitSource,
+    /// For terminal hits: lines from the bottom of the session's output
+    /// (0 = the last line).
     pub lines_ago: u32,
+    /// For conversation hits: when the message was written (Unix ms).
+    #[serde(default)]
+    pub time_ms: Option<u64>,
     /// The whole line (wrapped rows joined), cut short around the match.
     pub text: String,
     /// Where the match starts in `text`, in characters.

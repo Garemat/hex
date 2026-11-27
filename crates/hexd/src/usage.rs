@@ -203,7 +203,7 @@ impl Tracker {
 
 /// `2026-11-27T10:53:31.117Z` → Unix ms. Only UTC (`Z`), which is what
 /// Claude Code writes.
-fn parse_time_ms(s: &str) -> Option<u64> {
+pub fn parse_time_ms(s: &str) -> Option<u64> {
     let s = s.strip_suffix('Z')?;
     let (date, time) = s.split_once('T')?;
     let mut d = date.splitn(3, '-').map(|p| p.parse::<i64>().ok());

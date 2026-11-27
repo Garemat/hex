@@ -68,6 +68,17 @@ export interface BranchInfo {
   last_commit_ms: number | null;
 }
 
+export interface SearchHit {
+  session: string;
+  /** terminal: the session's screen and scrollback; you / agent: its Claude conversation. */
+  source: "terminal" | "you" | "agent";
+  lines_ago: number;
+  time_ms: number | null;
+  text: string;
+  /** Where the match starts in `text`, in characters. */
+  at: number;
+}
+
 export type InstructionScope = "managed" | "user" | "project" | "rules" | "local" | "import" | "agents";
 
 export interface InstructionFile {

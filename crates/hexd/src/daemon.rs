@@ -3,12 +3,12 @@ use crate::{
     restore::{self, Saved},
     session::{self, Session, Start},
     spells::{Resume, Spells},
-    vt, workspace,
+    transcript, vt, workspace,
 };
 use futures::{SinkExt, StreamExt};
 use hex_protocol::{
-    ClientMsg, DaemonMsg, PROTOCOL_VERSION, SearchHit, SessionId, SessionInfo, SpawnRequest,
-    transport,
+    ClientMsg, DaemonMsg, HitSource, PROTOCOL_VERSION, SearchHit, SessionId, SessionInfo,
+    SpawnRequest, transport,
 };
 use interprocess::local_socket::tokio::Stream;
 use parking_lot::Mutex;
@@ -423,19 +423,37 @@ impl Daemon {
                 let sessions: Vec<Arc<Session>> = self.sessions.lock().values().cloned().collect();
                 blocking(tx, req, move || {
                     let limit = limit.clamp(1, 1000) as usize;
+                    // Each session's newest matches, a share of the limit each.
+                    let per_session = limit.div_ceil(sessions.len().max(1)).max(20);
                     let mut hits = Vec::new();
                     for s in sessions {
-                        let id = s.info().id;
-                        for (lines_ago, text, at) in vt::find(&s.text(), &query, limit, 200) {
+                        let session = s.info().id;
+                        if let Some(path) = s.transcript() {
+                            for h in transcript::search(&path, &query, per_session) {
+                                hits.push(SearchHit {
+                                    session,
+                                    source: match h.role {
+                                        transcript::Role::You => HitSource::You,
+                                        transcript::Role::Agent => HitSource::Agent,
+                                    },
+                                    lines_ago: 0,
+                                    time_ms: h.time_ms,
+                                    text: h.text,
+                                    at: h.at,
+                                });
+                            }
+                        }
+                        for (lines_ago, text, at) in vt::find(&s.text(), &query, per_session, 200) {
                             hits.push(SearchHit {
-                                session: id,
+                                session,
+                                source: HitSource::Terminal,
                                 lines_ago,
+                                time_ms: None,
                                 text,
                                 at,
                             });
                         }
                     }
-                    hits.sort_by_key(|h| h.lines_ago);
                     hits.truncate(limit);
                     Ok(DaemonMsg::SearchResults { req, hits })
                 });

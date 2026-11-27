@@ -101,6 +101,16 @@ async fn get_repo(client: State<'_, DaemonClient>, path: PathBuf) -> CmdResult<R
     client.get_repo(path).await
 }
 
+/// Find text across every session (terminals and Claude conversations).
+#[tauri::command]
+async fn search(
+    client: State<'_, DaemonClient>,
+    query: String,
+    limit: u32,
+) -> CmdResult<Vec<hex_protocol::SearchHit>> {
+    client.search(query, limit).await
+}
+
 /// The CLAUDE.md stack for an agent in `cwd`.
 #[tauri::command]
 async fn get_instructions(
@@ -184,6 +194,7 @@ fn main() {
             list_projects,
             get_repo,
             get_instructions,
+            search,
             app_build,
             restart_daemon,
             autostart::autostart_status,

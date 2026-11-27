@@ -262,6 +262,16 @@ spell = "shell"            # no branch: the main clone
 Leave `shape` out to fit the number of panes. Problems with a file show at
 the top of settings.
 
+## Search
+
+The magnifier in the title bar (`Ctrl+Shift+F`) searches every session at
+once: each terminal's screen and scrollback, and for Claude sessions the
+conversation itself (what you asked and what Claude replied), since Claude
+draws full-screen and keeps its history in its transcript. Results are
+grouped by session; pick one (arrows and Enter work) to jump there. Terminal
+matches are scrolled to and highlighted. With text selected in a terminal,
+the search starts from it.
+
 ## CLAUDE.md panel
 
 **CLAUDE.md** in the title bar (`Ctrl+Shift+M`) opens a panel listing the
@@ -347,6 +357,7 @@ under **Gestures & links** (defaults shown).
 | New empty tab | `Ctrl+Shift+N` |
 | Settings | `Ctrl+,` |
 | CLAUDE.md panel | `Ctrl+Shift+M` |
+| Search every session | `Ctrl+Shift+F` |
 | Copy / paste | `Ctrl+Shift+C` / `Ctrl+Shift+V` (`Cmd+C` / `Cmd+V` on macOS) |
 | Open a link or file | `Ctrl+click` (`Cmd+click` on macOS) |
 

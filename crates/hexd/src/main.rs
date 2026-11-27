@@ -12,6 +12,7 @@ mod repo;
 mod restore;
 mod session;
 mod spells;
+mod transcript;
 mod usage;
 mod vt;
 mod workspace;

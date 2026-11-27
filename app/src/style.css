@@ -526,3 +526,32 @@ legend { padding: 0; margin-bottom: 8px; font: 600 10.5px var(--ui); letter-spac
 .md-body { padding: 2px 0 4px 16px; }
 .md-sec.l1 > .md-body { padding-left: 4px; }
 @media (prefers-reduced-motion: reduce) { .md-sec > summary::before { transition: none; } }
+
+/* ---------- search ---------- */
+dialog.search {
+  width: min(720px, calc(100% - 32px)); max-height: min(70vh, 640px);
+  margin: 10vh auto auto; padding: 0;
+  border: 1px solid var(--line); border-radius: 12px;
+  background: var(--panel); color: var(--fg); box-shadow: 0 30px 80px var(--shadow);
+  display: flex; flex-direction: column;
+}
+dialog.search:not([open]) { display: none; }
+dialog.search::backdrop { background: color-mix(in oklch, var(--win) 60%, transparent); }
+.search-bar { display: flex; align-items: center; gap: 10px; padding: 12px 14px; border-bottom: 1px solid var(--line); }
+.search-input { flex: 1; min-width: 0; border: none; background: none; outline: none; font: 15px var(--ui); }
+.search-meta { padding: 8px 16px 4px; font-size: 12px; color: var(--muted); }
+.search-results { overflow-y: auto; padding: 4px 8px 10px; display: flex; flex-direction: column; gap: 8px; }
+.search-session { display: flex; align-items: baseline; gap: 8px; padding: 6px 8px 2px; font-size: 12.5px; }
+.search-session .mono { color: var(--muted); }
+.search-session .dot { align-self: center; display: inline-flex; }
+.search-hit {
+  width: 100%; display: grid; grid-template-columns: 70px minmax(0, 1fr) auto; align-items: baseline; gap: 10px;
+  padding: 5px 8px; border: none; border-radius: 6px; background: none; text-align: left; cursor: pointer;
+}
+.search-hit[aria-selected="true"] { background: var(--raised); }
+.search-hit .src { font: 600 10px var(--ui); letter-spacing: .05em; text-transform: uppercase; color: var(--faint); }
+.search-hit .src-you { color: var(--working); }
+.search-hit .src-agent { color: var(--accent); }
+.search-hit .snippet { font: 12px var(--mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--muted); }
+.search-hit mark { background: color-mix(in oklch, var(--attention) 35%, transparent); color: var(--fg); border-radius: 2px; }
+.search-hit .when { font: 11px var(--mono); color: var(--faint); white-space: nowrap; }

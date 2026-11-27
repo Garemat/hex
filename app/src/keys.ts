@@ -11,7 +11,8 @@ export type Action =
   | "copy"
   | "paste"
   | "settings"
-  | "instructions";
+  | "instructions"
+  | "search";
 
 export const ACTIONS: { id: Action; label: string }[] = [
   { id: "next_tab", label: "Next tab" },
@@ -24,10 +25,11 @@ export const ACTIONS: { id: Action; label: string }[] = [
   { id: "paste", label: "Paste" },
   { id: "settings", label: "Settings" },
   { id: "instructions", label: "Show or hide CLAUDE.md panel" },
+  { id: "search", label: "Search every session" },
 ];
 
 /** Work even while typing in a text field. */
-export const GLOBAL_ACTIONS: Action[] = ["cast", "settings"];
+export const GLOBAL_ACTIONS: Action[] = ["cast", "settings", "search"];
 
 export type Bindings = Record<Action, string[]>;
 
@@ -44,6 +46,7 @@ export function defaults(mac: boolean): Bindings {
     paste: [mac ? "Meta+V" : "Ctrl+Shift+V"],
     settings: [`${cmd}+,`],
     instructions: [`${cmd}+Shift+M`],
+    search: [`${cmd}+Shift+F`],
   };
 }
 

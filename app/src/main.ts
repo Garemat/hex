@@ -22,6 +22,7 @@ import { Terminals } from "./terminals";
 import { config, type GestureId, loadConfig, onConfigChange, watchConfig } from "./config";
 import { GLOBAL_ACTIONS, actionFor } from "./keys";
 import { initInstructions, instructionsFocusChanged, toggleInstructions } from "./instructions";
+import { openSearch } from "./search";
 import { openSettings } from "./settings";
 import { renderUsageFoot } from "./usagefoot";
 import { cacheOf, fmtDuration, h, hexmark, setHome, stateText, toast, updateCache } from "./ui";
@@ -281,6 +282,12 @@ function onKey(e: KeyboardEvent) {
     case "instructions":
       toggleInstructions();
       break;
+    case "search": {
+      // Start from the terminal's selection, if there is one.
+      const selected = s ? app.terminals.selection(s) : "";
+      openSearch(app, selected.includes("\n") ? "" : selected);
+      break;
+    }
     case "copy":
       if (!s) return;
       void app.terminals.copy(s);
@@ -391,6 +398,7 @@ async function checkBuild(pid: number, theirs: string) {
 $<HTMLButtonElement>("#castBtn").addEventListener("click", () => app.openCast());
 $<HTMLButtonElement>("#settingsBtn").addEventListener("click", () => openSettings());
 $<HTMLButtonElement>("#instrBtn").addEventListener("click", () => toggleInstructions());
+$<HTMLButtonElement>("#searchBtn").addEventListener("click", () => openSearch(app));
 initInstructions($<HTMLElement>("#instructions"), () => {
   const id = focusedSession();
   return (id && sessions.get(id)) || null;

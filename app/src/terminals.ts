@@ -3,6 +3,7 @@
 // panes, so switching tabs or rearranging never loses scrollback.
 
 import { Channel, invoke } from "@tauri-apps/api/core";
+import { SearchAddon } from "@xterm/addon-search";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { Terminal, type ITheme } from "@xterm/xterm";
@@ -13,6 +14,7 @@ import { type MenuItem, openMenu, toast } from "./ui";
 export interface View {
   term: Terminal;
   fit: FitAddon;
+  search: SearchAddon;
   /** Host element the grid places inside a pane body. */
   el: HTMLElement;
   /** The link under the mouse, for the right-click menu. */
@@ -88,6 +90,8 @@ export class Terminals {
     });
     const fit = new FitAddon();
     term.loadAddon(fit);
+    const search = new SearchAddon();
+    term.loadAddon(search);
     term.open(el);
     try {
       const webgl = new WebglAddon();
@@ -101,7 +105,7 @@ export class Terminals {
     term.onResize(({ cols, rows }) => void invoke("resize_session", { session: id, cols, rows }).catch(() => {}));
     this.observer.observe(el);
 
-    const view: View = { term, fit, el, link: null };
+    const view: View = { term, fit, search, el, link: null };
     installLinks(term, { cwd: () => this.cwdOf(id), hovered: (t) => (view.link = t) });
     el.addEventListener("contextmenu", (e) => {
       e.preventDefault();
@@ -110,6 +114,28 @@ export class Terminals {
     this.views.set(id, view);
     this.attach(id, view);
     return view;
+  }
+
+  /** The selected text in a session's terminal, or "". */
+  selection(id: string): string {
+    return this.views.get(id)?.term.getSelection() ?? "";
+  }
+
+  /** Highlight the newest match of `query` in a session's terminal and scroll to it. */
+  reveal(id: string, query: string) {
+    const view = this.views.get(id);
+    if (!view) return;
+    view.term.scrollToBottom();
+    view.search.clearDecorations();
+    view.search.findPrevious(query, {
+      caseSensitive: false,
+      decorations: {
+        matchBackground: "#d9b45e55",
+        matchOverviewRuler: "#d9b45e",
+        activeMatchBackground: "#d9b45eaa",
+        activeMatchColorOverviewRuler: "#d9b45e",
+      },
+    });
   }
 
   /** (Re)attach to the daemon's output stream. The daemon replays scrollback first. */
