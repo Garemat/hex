@@ -8,6 +8,14 @@ export type AgentState =
   | { kind: "idle" }
   | { kind: "exited"; code: number | null };
 
+export interface RepoInfo {
+  /** The main clone; worktrees of one repo share it. */
+  root: string;
+  name: string;
+  worktree: string;
+  branch: string | null;
+}
+
 export interface SessionInfo {
   id: string;
   spell: string;
@@ -18,11 +26,42 @@ export interface SessionInfo {
   last_activity_ms: number | null;
   agent_session_id: string | null;
   created_ms: number;
+  repo?: RepoInfo | null;
 }
 
 export interface SpellInfo {
   name: string;
   description: string | null;
+}
+
+export type SplitDir = "row" | "col";
+
+export interface PaneNode {
+  type: "pane";
+  id: string;
+  session: string | null;
+}
+
+export interface SplitNode {
+  type: "split";
+  dir: SplitDir;
+  children: Layout[];
+  /** Fractions per child; equal split when missing or mismatched. */
+  sizes?: number[];
+}
+
+export type Layout = PaneNode | SplitNode;
+
+export interface Tab {
+  id: string;
+  name: string;
+  layout: Layout | null;
+  focused: string | null;
+}
+
+export interface Workspace {
+  tabs: Tab[];
+  active: number;
 }
 
 export type DaemonEvent =
@@ -32,6 +71,7 @@ export type DaemonEvent =
   | { type: "session_updated"; session: SessionInfo }
   | { type: "session_removed"; session: string }
   | { type: "error"; req: number | null; message: string }
+  | { type: "workspace"; workspace: Workspace; origin: string | null }
   | { type: "connected" }
   | { type: "disconnected" };
 

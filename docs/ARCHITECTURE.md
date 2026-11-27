@@ -103,9 +103,16 @@ by plan and over time.
       keyboard switching, dock badge
 - [ ] OSC 7501 parsing in the daemon, plus the heuristic adapter
 - [ ] Real cache TTL from transcripts
-- [ ] Projects: group sessions by repo, new-session dialog with worktree
-      creation
-- [ ] Tab drag-to-grid layout
+- [x] Projects: sidebar groups sessions by repo (worktrees under their main
+      clone), "Needs you" queue
+- [x] Layout tabs (renamable) holding split grids; drag to split, resizable
+      dividers, grid presets; stored in hexd so they survive restarts
+- [ ] Cast dialog: project search, worktree creation, recent folders (partly
+      done: recent folders)
+- [ ] Project layout files (`~/.config/hex/layouts/*.toml`) that cast a
+      whole tab
+- [ ] Settings: themes as TOML files (UI + state + ANSI colours), keybinds,
+      gestures
 - [ ] CLAUDE.md / AGENTS.md panel (driven by `InstructionsLoaded`/`CwdChanged`)
 - [ ] Session manifests + restore after reboot (`claude --resume <id>`)
 - [ ] `alacritty_terminal`-backed scrollback

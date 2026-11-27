@@ -1,0 +1,217 @@
+// Small DOM and formatting helpers shared by the views.
+
+import type { SessionInfo } from "./protocol";
+
+// Until we read the real TTL from transcripts (5m vs 1h buckets), assume 5m.
+export const CACHE_TTL_MS = 5 * 60 * 1000;
+
+const HEX = "12,2 20.66,7 20.66,17 12,22 3.34,17 3.34,7";
+
+type Attrs = Record<string, string | number | boolean | null | undefined>;
+type Child = Node | string | null | undefined | false;
+
+/** `h("div.row.focused", {title: "x"}, child, …)`: a tiny element builder. */
+export function h<K extends keyof HTMLElementTagNameMap>(
+  spec: K | `${K}.${string}`,
+  attrs: Attrs = {},
+  ...children: Child[]
+): HTMLElementTagNameMap[K] {
+  const [tag, ...classes] = spec.split(".");
+  const el = document.createElement(tag as K);
+  if (classes.length) el.className = classes.join(" ");
+  for (const [k, v] of Object.entries(attrs)) {
+    if (v === null || v === undefined || v === false) continue;
+    el.setAttribute(k, v === true ? "" : String(v));
+  }
+  for (const c of children) if (c) el.append(c);
+  return el;
+}
+
+const SVG = "http://www.w3.org/2000/svg";
+function svg(cls: string, ...polys: [string, Attrs?][]): SVGSVGElement {
+  const s = document.createElementNS(SVG, "svg");
+  s.setAttribute("viewBox", "0 0 24 24");
+  s.setAttribute("aria-hidden", "true");
+  s.setAttribute("class", cls);
+  for (const [c, attrs = {}] of polys) {
+    const p = document.createElementNS(SVG, "polygon");
+    p.setAttribute("points", HEX);
+    p.setAttribute("class", c);
+    for (const [k, v] of Object.entries(attrs)) p.setAttribute(k, String(v));
+    s.append(p);
+  }
+  return s;
+}
+
+/** The small filled hexagon that marks a state. */
+export const hexmark = () => svg("hexmark", ["m"]);
+
+export type StateKey = "working" | "attention" | "idle" | "starting" | "untracked" | "exited";
+
+export function stateKey(s: SessionInfo): StateKey {
+  switch (s.state.kind) {
+    case "needs_attention":
+      return "attention";
+    default:
+      return s.state.kind;
+  }
+}
+
+/** Most urgent first; used for tab and group headers. */
+export const URGENCY: StateKey[] = ["attention", "working", "starting", "idle", "untracked", "exited"];
+export function worst(list: SessionInfo[]): StateKey {
+  let best = URGENCY.length - 1;
+  for (const s of list) best = Math.min(best, URGENCY.indexOf(stateKey(s)));
+  return URGENCY[best];
+}
+
+export function fmtDuration(ms: number): string {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m}m ${String(s % 60).padStart(2, "0")}s`;
+  return `${Math.floor(m / 60)}h ${m % 60}m`;
+}
+
+export function stateText(s: SessionInfo, now = Date.now()): string {
+  const t = fmtDuration(now - s.state_since_ms);
+  switch (s.state.kind) {
+    case "working":
+      return `Working · ${t}`;
+    case "needs_attention":
+      return `${capitalise(s.state.reason ?? "Needs you")} · ${t}`;
+    case "idle":
+      return `Idle · ${t}`;
+    case "starting":
+      return "Starting…";
+    case "exited":
+      return s.state.code === null || s.state.code === 0 ? "Exited" : `Exited (${s.state.code})`;
+    default:
+      return s.spell === "shell" ? "Shell" : s.spell;
+  }
+}
+
+const capitalise = (t: string) => t.charAt(0).toUpperCase() + t.slice(1);
+
+let home: string | null = null;
+export const setHome = (dir: string | null) => (home = dir?.replace(/\/+$/, "") ?? null);
+/** `/home/me/x` → `~/x`. */
+export function tilde(path: string | null | undefined): string {
+  if (!path) return "";
+  if (home && (path === home || path.startsWith(home + "/"))) return "~" + path.slice(home.length);
+  return path;
+}
+export const basename = (path: string | null | undefined) => (path ?? "").replace(/\/+$/, "").split(/[/\\]/).pop() ?? "";
+
+/** What to call a session in one line: its branch, else its folder, else its title. */
+export function sessionLabel(s: SessionInfo): string {
+  return s.repo?.branch ?? (s.repo ? "detached" : basename(s.cwd) || s.title);
+}
+export const projectName = (s: SessionInfo) => s.repo?.name ?? "No repo";
+
+export interface Cache {
+  frac: number;
+  cold: boolean;
+  text: string;
+}
+export function cacheOf(s: SessionInfo, now = Date.now()): Cache | null {
+  if (s.last_activity_ms === null || s.state.kind === "exited") return null;
+  const left = s.last_activity_ms + CACHE_TTL_MS - now;
+  const frac = Math.max(0, Math.min(1, left / CACHE_TTL_MS));
+  let text = "cold";
+  if (left > 0) {
+    text =
+      left >= 10 * 60_000
+        ? `${Math.ceil(left / 60_000)}m`
+        : `${Math.floor(left / 60_000)}:${String(Math.floor((left % 60_000) / 1000)).padStart(2, "0")}`;
+  }
+  return { frac, cold: left <= 0, text };
+}
+
+/** Fresh → late through the theme's own colours (mixing in OKLCH passes through amber). */
+const cacheColor = (frac: number) =>
+  `color-mix(in oklch, var(--cache-fresh) ${Math.round(frac * 100)}%, var(--cache-late))`;
+
+/** The hexagon cache timer. Kept up to date by `updateCache`. */
+export function cacheRing(s: SessionInfo): HTMLElement | null {
+  const c = cacheOf(s);
+  if (!c) return null;
+  const el = h("span.cache", { "data-cache": s.id, title: "Prompt cache (assumes a 5 minute TTL)" });
+  el.append(svg("ring", ["track"], ["fill", { pathLength: 100 }]), h("span.t"));
+  updateCache(el, c);
+  return el;
+}
+
+export function updateCache(el: HTMLElement, c: Cache) {
+  el.classList.toggle("cold", c.cold);
+  el.style.color = c.cold || c.frac >= 0.35 ? "" : cacheColor(c.frac);
+  const fill = el.querySelector<SVGElement>(".fill");
+  if (fill) {
+    fill.style.strokeDashoffset = String(100 * (1 - c.frac));
+    fill.style.stroke = cacheColor(c.frac);
+  }
+  const t = el.querySelector(".t");
+  if (t) t.textContent = c.text;
+}
+
+/* ---------- context menu ---------- */
+
+export interface MenuItem {
+  label: string;
+  run: () => void;
+  danger?: boolean;
+  disabled?: boolean;
+}
+
+let openMenuEl: HTMLElement | null = null;
+export function closeMenu() {
+  openMenuEl?.remove();
+  openMenuEl = null;
+}
+document.addEventListener("pointerdown", (e) => {
+  if (openMenuEl && !openMenuEl.contains(e.target as Node)) closeMenu();
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") closeMenu();
+});
+
+/** Show a menu at (x, y), or anchored under `anchor`. Items may be a custom element. */
+export function openMenu(at: { x: number; y: number } | HTMLElement, items: (MenuItem | HTMLElement)[]) {
+  closeMenu();
+  const menu = h("div.menu", { role: "menu" });
+  for (const item of items) {
+    if (item instanceof HTMLElement) {
+      menu.append(item);
+      continue;
+    }
+    const b = h(`button.menu-item${item.danger ? ".danger" : ""}`, { type: "button", role: "menuitem", disabled: item.disabled }, item.label);
+    b.addEventListener("click", () => {
+      closeMenu();
+      item.run();
+    });
+    menu.append(b);
+  }
+  document.body.append(menu);
+  const r = at instanceof HTMLElement ? at.getBoundingClientRect() : null;
+  const x = r ? r.left : (at as { x: number }).x;
+  const y = r ? r.bottom + 4 : (at as { y: number }).y;
+  menu.style.left = `${Math.max(8, Math.min(x, innerWidth - menu.offsetWidth - 8))}px`;
+  menu.style.top = `${Math.max(8, Math.min(y, innerHeight - menu.offsetHeight - 8))}px`;
+  openMenuEl = menu;
+  menu.querySelector<HTMLElement>("button:not([disabled])")?.focus();
+}
+
+/* ---------- toast ---------- */
+
+let toastTimer: number | undefined;
+export function toast(message: string) {
+  let el = document.getElementById("toast");
+  if (!el) {
+    el = h("div.toast", { id: "toast", role: "status" });
+    document.body.append(el);
+  }
+  el.textContent = message;
+  el.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => (el!.hidden = true), 2600);
+}

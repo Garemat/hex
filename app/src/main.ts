@@ -1,282 +1,341 @@
-import { Channel, invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
-import { FitAddon } from "@xterm/addon-fit";
-import { WebglAddon } from "@xterm/addon-webgl";
-import { Terminal } from "@xterm/xterm";
-import "@xterm/xterm/css/xterm.css";
-import { installSwipe } from "./gestures";
-import { DAEMON_EVENT, type DaemonEvent, type SessionInfo, type SpellInfo } from "./protocol";
+import "@fontsource/ibm-plex-sans/400.css";
+import "@fontsource/ibm-plex-sans/500.css";
+import "@fontsource/ibm-plex-sans/600.css";
+import "@fontsource/jetbrains-mono/400.css";
+import "@fontsource/jetbrains-mono/500.css";
+import "@fontsource/jetbrains-mono/700.css";
 import "./style.css";
 
-// Until we read the real TTL from transcripts (5m vs 1h buckets), assume 5m.
-const CACHE_TTL_MS = 5 * 60 * 1000;
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { homeDir } from "@tauri-apps/api/path";
+import type { App } from "./app";
+import { openCast } from "./cast";
+import { installDrag } from "./drag";
+import { installSwipe } from "./gestures";
+import { renderGrid, updatePane } from "./grid";
+import * as L from "./layout";
+import { DAEMON_EVENT, type DaemonEvent, type SessionInfo } from "./protocol";
+import { renderSidebar, sidebarOrder } from "./sidebar";
+import { renderTabs } from "./tabbar";
+import { Terminals } from "./terminals";
+import { cacheOf, fmtDuration, h, hexmark, setHome, stateText, toast, updateCache } from "./ui";
 
-interface View {
-  term: Terminal;
-  fit: FitAddon;
-  el: HTMLElement;
-}
-
-const sessions = new Map<string, SessionInfo>();
-const views = new Map<string, View>();
-let spells: SpellInfo[] = [];
-let active: string | null = null;
-let reattachPending = false;
+/** Identifies this window's workspace writes so it can ignore their echo. */
+const CLIENT_ID = L.newId("gui");
+const PERSIST_DEBOUNCE_MS = 250;
 
 const $ = <T extends HTMLElement>(sel: string) => document.querySelector(sel) as T;
 const stage = $<HTMLElement>("#stage");
-const list = $<HTMLUListElement>("#sessions");
-const spellSelect = $<HTMLSelectElement>("#spell");
-const cwdInput = $<HTMLInputElement>("#cwd");
-const statusBar = $<HTMLElement>("#status");
+const sidebarEl = $<HTMLElement>("#sessions");
+const tabsEl = $<HTMLElement>("#tabs");
+const summaryEl = $<HTMLElement>("#summary");
+const statusEl = $<HTMLElement>("#status");
+const connEl = $<HTMLElement>("#conn");
 
-function ordered(): SessionInfo[] {
-  return [...sessions.values()].sort((a, b) => a.created_ms - b.created_ms);
+const sessions = new Map<string, SessionInfo>();
+/** Don't write the workspace back until we've seen the daemon's copy. */
+let workspaceLoaded = false;
+let reattachPending = false;
+let persistTimer: number | undefined;
+
+const status = (text: string) => (statusEl.textContent = text);
+
+function persist() {
+  if (!workspaceLoaded) return;
+  clearTimeout(persistTimer);
+  persistTimer = window.setTimeout(() => {
+    invoke("set_workspace", { workspace: app.ws, origin: CLIENT_ID }).catch((e) => status(String(e)));
+  }, PERSIST_DEBOUNCE_MS);
 }
 
-function viewFor(id: string): View {
-  const existing = views.get(id);
-  if (existing) return existing;
+/* ---------- rendering ---------- */
 
-  const el = document.createElement("div");
-  el.className = "term";
-  el.hidden = true;
-  stage.append(el);
-
-  const term = new Terminal({
-    allowProposedApi: true,
-    cursorBlink: true,
-    fontFamily: '"JetBrains Mono", "Cascadia Code", Menlo, "DejaVu Sans Mono", monospace',
-    fontSize: 13,
-    scrollback: 10000,
-    theme: { background: "#14121a", foreground: "#e6e1ef", cursor: "#c9a7ff" },
-  });
-  const fit = new FitAddon();
-  term.loadAddon(fit);
-  term.open(el);
-  try {
-    term.loadAddon(new WebglAddon());
-  } catch (err) {
-    console.warn("WebGL renderer unavailable, using DOM renderer", err);
-  }
-
-  term.attachCustomKeyEventHandler((e) => !handleShortcut(e));
-  term.onData((data) => void invoke("write_input", { session: id, data }).catch(() => {}));
-  term.onResize(({ cols, rows }) => void invoke("resize_session", { session: id, cols, rows }).catch(() => {}));
-
-  const view = { term, fit, el };
-  views.set(id, view);
-  attach(id, view);
-  return view;
+function renderSummary() {
+  const all = [...sessions.values()];
+  const n = (kind: string) => all.filter((s) => s.state.kind === kind).length;
+  const part = (cls: string, count: number, label: string) =>
+    h(`span.st-${cls}`, {}, hexmark(), h("b", {}, String(count)), ` ${label}`);
+  summaryEl.replaceChildren(part("working", n("working"), "working"), part("attention", n("needs_attention"), "need you"), part("idle", n("idle"), "idle"));
 }
 
-/** (Re)attach a view to its session. The daemon replays scrollback first. */
-function attach(id: string, view: View) {
-  view.term.reset();
-  const onOutput = new Channel<ArrayBuffer | number[]>();
-  onOutput.onmessage = (chunk) => view.term.write(new Uint8Array(chunk));
-  invoke("attach_session", { session: id, onOutput })
-    .then(() => invoke("resize_session", { session: id, cols: view.term.cols, rows: view.term.rows }))
-    .catch((err) => (statusBar.textContent = String(err)));
+function renderChrome() {
+  renderSummary();
+  renderTabs(tabsEl, app);
+  renderSidebar(sidebarEl, app);
 }
 
-function select(id: string | null) {
-  active = id;
-  for (const [vid, v] of views) v.el.hidden = vid !== id;
-  $<HTMLElement>("#empty").hidden = id !== null;
-  if (id) {
-    const v = viewFor(id);
-    v.el.hidden = false;
-    requestAnimationFrame(() => {
-      v.fit.fit();
-      v.term.focus();
-    });
-  }
-  render();
+function renderAll(slide = 0) {
+  renderChrome();
+  renderGrid(stage, app, slide);
 }
 
-function cycle(direction: 1 | -1) {
-  const ids = ordered().map((s) => s.id);
-  if (ids.length === 0) return;
-  const i = active ? ids.indexOf(active) : -1;
-  select(ids[(i + direction + ids.length) % ids.length]);
-}
-
-/** Returns true if the key event was a hex shortcut (and was handled). */
-function handleShortcut(e: KeyboardEvent): boolean {
-  if (e.type !== "keydown") return false;
-  if (e.ctrlKey && e.key === "Tab") {
-    cycle(e.shiftKey ? -1 : 1);
-  } else if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === "t") {
-    spellSelect.focus();
-  } else if (e.ctrlKey && (e.key === "PageDown" || e.key === "PageUp")) {
-    cycle(e.key === "PageDown" ? 1 : -1);
-  } else {
-    return false;
-  }
-  e.preventDefault();
-  return true;
-}
-
-function fmtDuration(ms: number): string {
-  const s = Math.max(0, Math.floor(ms / 1000));
-  if (s < 60) return `${s}s`;
-  const m = Math.floor(s / 60);
-  if (m < 60) return `${m}m ${String(s % 60).padStart(2, "0")}s`;
-  return `${Math.floor(m / 60)}h ${m % 60}m`;
-}
-
-function stateLabel(s: SessionInfo): string {
-  switch (s.state.kind) {
-    case "needs_attention":
-      return s.state.reason ?? "needs you";
-    case "exited":
-      return s.state.code === null ? "exited" : `exited (${s.state.code})`;
-    case "untracked":
-      return "";
-    default:
-      return s.state.kind;
-  }
-}
-
-function cacheBadge(s: SessionInfo, now: number): HTMLElement | null {
-  if (s.last_activity_ms === null || s.state.kind === "exited") return null;
-  const left = s.last_activity_ms + CACHE_TTL_MS - now;
-  const el = document.createElement("span");
-  el.className = left > 0 ? (left < 60_000 ? "cache cooling" : "cache warm") : "cache cold";
-  el.textContent = left > 0 ? `cache ${fmtDuration(left)}` : "cache cold";
-  return el;
-}
-
-function render() {
+/** Keep elapsed times and cache timers moving without re-rendering. */
+function tick() {
   const now = Date.now();
-  list.replaceChildren(
-    ...ordered().map((s) => {
-      const li = document.createElement("li");
-      li.className = `session state-${s.state.kind}${s.id === active ? " active" : ""}`;
-      li.onclick = () => select(s.id);
-
-      const dot = document.createElement("span");
-      dot.className = "dot";
-      const title = document.createElement("span");
-      title.className = "title";
-      title.textContent = s.title;
-      title.title = s.cwd ?? "";
-      const meta = document.createElement("span");
-      meta.className = "meta";
-      const label = stateLabel(s);
-      meta.textContent = label ? `${label} · ${fmtDuration(now - s.state_since_ms)}` : "";
-
-      const close = document.createElement("button");
-      close.className = "close";
-      close.textContent = "×";
-      close.title = s.state.kind === "exited" ? "Remove" : "Kill";
-      close.onclick = (e) => {
-        e.stopPropagation();
-        void invoke("kill_session", { session: s.id });
-      };
-
-      li.append(dot, title, close, meta);
-      const cache = cacheBadge(s, now);
-      if (cache) li.append(cache);
-      return li;
-    }),
-  );
-}
-
-function renderSpells() {
-  spellSelect.replaceChildren(
-    ...spells.map((sp) => {
-      const opt = document.createElement("option");
-      opt.value = sp.name;
-      opt.textContent = sp.name;
-      opt.title = sp.description ?? "";
-      return opt;
-    }),
-  );
-}
-
-function removeSession(id: string) {
-  sessions.delete(id);
-  const v = views.get(id);
-  if (v) {
-    v.term.dispose();
-    v.el.remove();
-    views.delete(id);
+  for (const el of document.querySelectorAll<HTMLElement>("[data-since]")) {
+    const s = sessions.get(el.dataset.since!);
+    if (s) el.textContent = stateText(s, now);
   }
-  if (active === id) select(ordered()[0]?.id ?? null);
+  for (const el of document.querySelectorAll<HTMLElement>("[data-wait]")) {
+    const s = sessions.get(el.dataset.wait!);
+    if (s) el.textContent = fmtDuration(now - s.state_since_ms);
+  }
+  for (const el of document.querySelectorAll<HTMLElement>("[data-cache]")) {
+    const s = sessions.get(el.dataset.cache!);
+    const c = s && cacheOf(s, now);
+    if (c) updateCache(el, c);
+  }
+}
+
+/* ---------- the controller the views call ---------- */
+
+function focusedSession(): string | null {
+  const tab = L.activeTab(app.ws);
+  return (tab.focused && L.findPane(tab.layout, tab.focused)?.session) || null;
+}
+
+const app: App = {
+  sessions,
+  spells: [],
+  ws: L.sanitize(null),
+  unseen: new Set(),
+  terminals: new Terminals(status),
+
+  show(session) {
+    const before = app.ws.active;
+    const moved = L.show(app.ws, session);
+    app.unseen.delete(session);
+    persist();
+    renderAll(moved ? Math.sign(app.ws.active - before) : 0);
+  },
+
+  place(session, pane, zone) {
+    L.place(app.ws, session, pane, zone);
+    app.unseen.delete(session);
+    persist();
+    renderAll();
+  },
+
+  focusPane(pane) {
+    const tab = L.activeTab(app.ws);
+    if (tab.focused === pane) return;
+    const live = (id: string | null) => {
+      const s = id && L.findPane(tab.layout, id)?.session;
+      return s && sessions.has(s) ? s : null;
+    };
+    const wasLive = live(tab.focused);
+    tab.focused = pane;
+    const session = live(pane);
+    persist();
+    if (session) app.unseen.delete(session);
+    if (!session || !wasLive) {
+      // An empty slot's hint text depends on focus.
+      renderAll();
+      return;
+    }
+    for (const el of stage.querySelectorAll<HTMLElement>(".pane")) el.classList.toggle("focused", el.dataset.pid === pane);
+    renderChrome();
+  },
+
+  closePane(pane) {
+    L.closePane(app.ws, pane);
+    persist();
+    renderAll();
+  },
+
+  switchTab(index, direction = 0) {
+    if (index === app.ws.active || !app.ws.tabs[index]) return;
+    const dir = direction || Math.sign(index - app.ws.active);
+    app.ws.active = index;
+    const s = focusedSession();
+    if (s) app.unseen.delete(s);
+    persist();
+    renderAll(dir);
+  },
+
+  newTab(preset) {
+    L.addTab(app.ws, L.newTab(L.nextTabName(app.ws), preset ? L.PRESETS[preset]() : null));
+    persist();
+    renderAll(1);
+  },
+
+  closeTab(index) {
+    const t = app.ws.tabs[index];
+    const count = L.panes(t?.layout ?? null).filter((p) => p.session && sessions.has(p.session)).length;
+    L.closeTab(app.ws, index);
+    persist();
+    renderAll();
+    if (count) toast(`Closed "${t.name}". Its ${count === 1 ? "session keeps" : `${count} sessions keep`} running in the sidebar.`);
+  },
+
+  renameTab(index, name) {
+    const t = app.ws.tabs[index];
+    if (!t) return;
+    t.name = name;
+    persist();
+    renderChrome();
+  },
+
+  layoutChanged() {
+    persist();
+    renderGrid(stage, app);
+  },
+
+  openCast(slot = null) {
+    openCast(app, (s) => {
+      sessions.set(s.id, s);
+      const tab = L.activeTab(app.ws);
+      const focused = tab.focused ? L.findPane(tab.layout, tab.focused) : undefined;
+      if (slot && L.findPane(tab.layout, slot)) L.place(app.ws, s.id, slot, "center");
+      else if (focused && (!focused.session || !sessions.has(focused.session))) L.place(app.ws, s.id, focused.id, "center");
+      else L.place(app.ws, s.id, focused?.id ?? null, focused ? "right" : "center");
+      persist();
+      renderAll();
+    });
+  },
+
+  kill(session) {
+    invoke("kill_session", { session }).catch((e) => status(String(e)));
+  },
+};
+
+/* ---------- navigation ---------- */
+
+function stepTab(d: 1 | -1) {
+  const n = app.ws.tabs.length;
+  if (n > 1) app.switchTab((app.ws.active + d + n) % n, d);
+}
+
+/** Jump to the next project: its pane in this tab, else the tab that has it, else show it here. */
+function cycleProject(d: 1 | -1) {
+  const order = sidebarOrder(app);
+  const keys = [...new Set(order.map((s) => s.repo?.root ?? ""))];
+  if (keys.length === 0) return;
+  const cur = focusedSession();
+  const curKey = cur ? (sessions.get(cur)?.repo?.root ?? "") : keys[keys.length - 1];
+  const next = keys[(keys.indexOf(curKey) + d + keys.length) % keys.length];
+  const list = order.filter((s) => (s.repo?.root ?? "") === next);
+  const tab = L.activeTab(app.ws);
+  const target =
+    list.find((s) => L.paneShowing(tab.layout, s.id)) ??
+    list.find((s) => L.tabShowing(app.ws, s.id) >= 0) ??
+    list.find((s) => s.state.kind === "needs_attention") ??
+    list[0];
+  app.show(target.id);
+  toast(target.repo?.name ?? "No repo");
+}
+
+/** App shortcuts. Runs in the capture phase so they win over the terminal. */
+function onKey(e: KeyboardEvent) {
+  if (document.querySelector("dialog[open]")) return;
+  const target = e.target as HTMLElement;
+  const typing = (target.tagName === "INPUT" || target.tagName === "TEXTAREA") && !target.classList.contains("xterm-helper-textarea");
+  const alt = e.altKey && !e.ctrlKey && !e.metaKey;
+  const k = e.key;
+  if ((e.ctrlKey || e.metaKey) && e.shiftKey && k.toLowerCase() === "t") app.openCast();
+  else if (typing) return;
+  else if (e.ctrlKey && k === "Tab") stepTab(e.shiftKey ? -1 : 1);
+  else if (e.ctrlKey && !e.shiftKey && (k === "PageDown" || k === "PageUp")) stepTab(k === "PageDown" ? 1 : -1);
+  else if (alt && (k === "ArrowRight" || k === "ArrowLeft")) stepTab(k === "ArrowRight" ? 1 : -1);
+  else if (alt && (k === "ArrowDown" || k === "ArrowUp")) cycleProject(k === "ArrowDown" ? 1 : -1);
+  else if (alt && /^Digit[1-9]$/.test(e.code)) app.switchTab(Number(e.code.slice(5)) - 1);
+  else return;
+  e.preventDefault();
+  e.stopPropagation();
+}
+
+/* ---------- daemon events ---------- */
+
+function noteStateChange(prev: SessionInfo | undefined, s: SessionInfo) {
+  if (!prev || prev.state.kind === s.state.kind) return;
+  const settled = s.state.kind === "idle" || s.state.kind === "needs_attention";
+  const looking = document.hasFocus() && focusedSession() === s.id;
+  if (settled && !looking) app.unseen.add(s.id);
 }
 
 function onDaemon(ev: DaemonEvent) {
   switch (ev.type) {
     case "spells":
-      spells = ev.spells;
-      renderSpells();
+      app.spells = ev.spells;
       break;
-    case "sessions":
+    case "sessions": {
       sessions.clear();
       for (const s of ev.sessions) sessions.set(s.id, s);
-      // Drop terminals whose sessions are gone (e.g. hexd restarted).
-      for (const id of [...views.keys()]) if (!sessions.has(id)) removeSession(id);
+      const alive = new Set(sessions.keys());
+      for (const id of app.unseen) if (!alive.has(id)) app.unseen.delete(id);
       if (reattachPending) {
         reattachPending = false;
-        for (const [id, v] of views) attach(id, v);
+        app.terminals.resync(alive);
       }
-      if (!active && ev.sessions.length) select(ev.sessions[0].id);
+      renderAll();
       break;
-    case "session_updated":
+    }
+    case "session_updated": {
+      const prev = sessions.get(ev.session.id);
       sessions.set(ev.session.id, ev.session);
+      noteStateChange(prev, ev.session);
+      renderChrome();
+      if (prev) updatePane(stage, app, ev.session);
+      else renderGrid(stage, app); // a pane may already be waiting for it
       break;
+    }
     case "session_removed":
-      removeSession(ev.session);
+      sessions.delete(ev.session);
+      app.unseen.delete(ev.session);
+      app.terminals.dispose(ev.session);
+      L.forgetSession(app.ws, ev.session);
+      persist();
+      renderAll();
       break;
+    case "workspace": {
+      if (ev.origin === CLIENT_ID) break;
+      const first = !workspaceLoaded;
+      workspaceLoaded = true;
+      app.ws = L.sanitize(ev.workspace);
+      if (first && ev.workspace.tabs.length === 0) persist(); // store the default tab
+      renderAll();
+      break;
+    }
     case "error":
-      statusBar.textContent = ev.message;
+      status(ev.message);
       break;
     case "connected":
       // The session list follows; reattach once we know which sessions survived.
-      reattachPending = views.size > 0;
+      reattachPending = true;
       document.body.classList.remove("offline");
-      statusBar.textContent = "Connected to hexd";
+      connEl.textContent = "● connected";
+      connEl.className = "ok";
       break;
     case "disconnected":
       document.body.classList.add("offline");
-      statusBar.textContent = "Reconnecting to hexd…";
+      connEl.textContent = "● reconnecting…";
+      connEl.className = "warn";
       break;
     case "welcome":
-      statusBar.textContent = `hexd pid ${ev.daemon_pid}`;
+      status(`hexd · pid ${ev.daemon_pid}`);
       break;
   }
-  render();
 }
 
-$<HTMLFormElement>("#cast").addEventListener("submit", async (e) => {
-  e.preventDefault();
-  try {
-    const session = await invoke<SessionInfo>("spawn_session", {
-      spell: spellSelect.value,
-      cwd: cwdInput.value.trim() || null,
-      cols: 80,
-      rows: 24,
-    });
-    sessions.set(session.id, session);
-    select(session.id);
-  } catch (err) {
-    statusBar.textContent = String(err);
-  }
-});
+/* ---------- start ---------- */
 
-window.addEventListener("keydown", (e) => void handleShortcut(e));
-window.addEventListener("resize", () => {
-  if (active) views.get(active)?.fit.fit();
-});
-installSwipe(stage, cycle);
-setInterval(render, 1000);
+$<HTMLButtonElement>("#castBtn").addEventListener("click", () => app.openCast());
+window.addEventListener("keydown", onKey, true);
+installSwipe(stage, stepTab);
+installSwipe(tabsEl, stepTab);
+installSwipe(tabsEl, cycleProject, { axis: "y" });
+installSwipe(stage, cycleProject, { axis: "y", when: (e) => e.altKey });
+installDrag(app);
+setInterval(tick, 1000);
 
+setHome(await homeDir().catch(() => null));
+renderAll();
 await listen<DaemonEvent>(DAEMON_EVENT, (e) => onDaemon(e.payload));
 // If we connected before the listener existed, ask for the state again.
 // Otherwise the `connected` event (and the lists after it) are still to come.
 if (await invoke<boolean>("is_connected")) {
+  reattachPending = true;
   await invoke("refresh").catch(() => {});
 } else {
   onDaemon({ type: "disconnected" });
