@@ -305,16 +305,31 @@ links the sessions it mentions so you can jump to them.
 
 Pick its model once under **Settings → Assistant**:
 
-- **Claude API** with an API key (Haiku is the default: quick and cheap).
+- **Claude Code (your login)**, the default: hexd runs your installed Claude
+  Code headless (`claude -p`) with the login you already use, so there's no
+  API key to set up. Answers count toward your plan's limits. It gets none
+  of Claude Code's own tools, only hex's read tools.
+- **Claude API** with an API key.
 - **An OpenAI-compatible server**: OpenAI, or one you run, such as Ollama
-  (`http://host:11434/v1`), LM Studio, llama.cpp or vLLM. The model needs
-  tool calling.
+  (`http://host:11434/v1`), LM Studio, llama.cpp (`llama-server --jinja`)
+  or vLLM. The model needs tool calling.
 
-Keys are kept in the system keychain, never in `settings.toml`;
-`ANTHROPIC_API_KEY` / `OPENAI_API_KEY` work too. The first time you open it,
+Haiku is quick, cheap, and enough for most questions. API keys are kept in
+the system keychain, never in `settings.toml`; `ANTHROPIC_API_KEY` /
+`OPENAI_API_KEY` work too. The first time you open it,
 hex reminds you that the assistant reads every session's terminal and Claude
 conversation and sends what it reads to that model. For now it only reads;
 it can't type into sessions or start them.
+
+### hex's tools over MCP
+
+`hexd mcp` serves the assistant's tools (list sessions, search them, read a
+session's conversation or terminal) as an MCP server over stdio, talking to
+the running hexd. The Claude Code provider uses it, and any MCP client can:
+
+```sh
+claude mcp add hex -- hexd mcp
+```
 
 ## CLAUDE.md panel
 

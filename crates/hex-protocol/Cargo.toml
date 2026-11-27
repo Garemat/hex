@@ -12,6 +12,7 @@ interprocess.workspace = true
 rmp-serde.workspace = true
 serde.workspace = true
 serde_bytes.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
@@ -20,5 +21,3 @@ uuid.workspace = true
 [target.'cfg(unix)'.dependencies]
 dirs.workspace = true
 
-[dev-dependencies]
-serde_json.workspace = true

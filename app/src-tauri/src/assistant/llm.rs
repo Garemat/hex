@@ -16,12 +16,7 @@ pub const OPENAI_URL: &str = "https://api.openai.com/v1";
 const ANTHROPIC_VERSION: &str = "2026-10-21";
 const MAX_TOKENS: u32 = 16_000;
 
-/// A tool the model may call.
-pub struct ToolSpec {
-    pub name: &'static str,
-    pub description: &'static str,
-    pub schema: Value,
-}
+pub use hex_protocol::assistant::ToolSpec;
 
 #[derive(Debug, Clone)]
 pub struct ToolCall {
@@ -50,9 +45,16 @@ pub struct Reply {
     pub message: Value,
 }
 
+/// The API a [`Client`] speaks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Api {
+    Anthropic,
+    Openai,
+}
+
 pub struct Client {
     http: reqwest::Client,
-    provider: Provider,
+    provider: Api,
     base: String,
     model: String,
     key: Option<String>,
@@ -75,6 +77,7 @@ pub fn base_url(s: &AssistantSettings) -> String {
             }
         }
         Provider::Anthropic => url.into(),
+        Provider::ClaudeCode => String::new(),
     }
 }
 
@@ -83,7 +86,12 @@ impl Client {
         if settings.model.trim().is_empty() {
             return Err("Choose a model for the assistant in Settings.".into());
         }
-        if settings.provider == Provider::Anthropic && key.is_none() {
+        let provider = match settings.provider {
+            Provider::Anthropic => Api::Anthropic,
+            Provider::Openai => Api::Openai,
+            Provider::ClaudeCode => return Err("Claude Code runs through hexd, not an API.".into()),
+        };
+        if provider == Api::Anthropic && key.is_none() {
             return Err("Add a Claude API key for the assistant in Settings.".into());
         }
         // reqwest is built without a TLS backend of its own; use ring's.
@@ -94,7 +102,7 @@ impl Client {
             .map_err(|e| e.to_string())?;
         Ok(Self {
             http,
-            provider: settings.provider,
+            provider,
             base: base_url(settings),
             model: settings.model.trim().to_owned(),
             key,
@@ -104,11 +112,11 @@ impl Client {
     /// A user message holding `parts` (context first, then the question).
     pub fn user_message(&self, parts: &[String]) -> Value {
         match self.provider {
-            Provider::Anthropic => json!({
+            Api::Anthropic => json!({
                 "role": "user",
                 "content": parts.iter().map(|p| json!({"type": "text", "text": p})).collect::<Vec<_>>(),
             }),
-            Provider::Openai => json!({"role": "user", "content": parts.join("\n\n")}),
+            Api::Openai => json!({"role": "user", "content": parts.join("\n\n")}),
         }
     }
 
@@ -120,7 +128,7 @@ impl Client {
         note: Option<&str>,
     ) -> Vec<Value> {
         match self.provider {
-            Provider::Anthropic => {
+            Api::Anthropic => {
                 let mut content: Vec<Value> = results
                     .into_iter()
                     .map(|(id, out, failed)| json!({
@@ -132,7 +140,7 @@ impl Client {
                 }
                 vec![json!({"role": "user", "content": content})]
             }
-            Provider::Openai => {
+            Api::Openai => {
                 let mut messages: Vec<Value> = results
                     .into_iter()
                     .map(|(id, out, _)| json!({"role": "tool", "tool_call_id": id, "content": out}))
@@ -154,7 +162,7 @@ impl Client {
         mut on_text: impl FnMut(&str),
     ) -> Result<Reply, String> {
         let request = match self.provider {
-            Provider::Anthropic => {
+            Api::Anthropic => {
                 let mut body = json!({
                     "model": self.model,
                     "max_tokens": MAX_TOKENS,
@@ -177,7 +185,7 @@ impl Client {
                     .header("anthropic-version", ANTHROPIC_VERSION)
                     .json(&body)
             }
-            Provider::Openai => {
+            Api::Openai => {
                 let mut messages = vec![json!({"role": "system", "content": system})];
                 messages.extend(history.iter().cloned());
                 let mut body = json!({"model": self.model, "stream": true, "messages": messages});
@@ -212,8 +220,8 @@ impl Client {
 
         let mut events = SseReader::default();
         let mut turn = match self.provider {
-            Provider::Anthropic => Turn::Anthropic(AnthropicTurn::default()),
-            Provider::Openai => Turn::Openai(OpenaiTurn::default()),
+            Api::Anthropic => Turn::Anthropic(AnthropicTurn::default()),
+            Api::Openai => Turn::Openai(OpenaiTurn::default()),
         };
         let mut stream = response.bytes_stream();
         while let Some(chunk) = stream.next().await {
@@ -550,7 +558,10 @@ mod tests {
 
     #[test]
     fn server_addresses() {
-        let mut s = AssistantSettings::default();
+        let mut s = AssistantSettings {
+            provider: Provider::Anthropic,
+            ..AssistantSettings::default()
+        };
         assert_eq!(base_url(&s), ANTHROPIC_URL);
         s.provider = Provider::Openai;
         assert_eq!(base_url(&s), OPENAI_URL);
@@ -673,8 +684,10 @@ mod wire {
         ))
         .await;
         let settings = AssistantSettings {
+            provider: Provider::Anthropic,
+            model: "claude-haiku-5-5".into(),
             base_url: url,
-            ..AssistantSettings::default()
+            acknowledged: true,
         };
         let client = Client::new(&settings, Some("sk-test".into())).unwrap();
         let history = [client.user_message(&["hi".into()])];

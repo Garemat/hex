@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::{fmt, path::PathBuf, str::FromStr};
 use uuid::Uuid;
 
+pub mod assistant;
 pub mod transport;
 
 /// Bumped on breaking protocol changes.
@@ -413,6 +414,30 @@ pub enum ClientMsg {
         #[serde(default)]
         skip: u32,
     },
+    /// Run one of the assistant's tools (see [`assistant`]) with `input`
+    /// (JSON). Replies `ToolOutput`.
+    RunTool {
+        req: u64,
+        name: String,
+        input: String,
+    },
+    /// Ask Claude Code, run headless by hexd with the user's own login, a
+    /// question in the assistant's conversation (started on first use).
+    /// Progress comes as `ClaudeEvent`s, then the reply `ClaudeDone`.
+    ClaudeAsk {
+        req: u64,
+        model: String,
+        system: String,
+        text: String,
+    },
+    /// Send Claude Code one tiny prompt in a separate process; replies
+    /// `ClaudeDone` carrying the answer.
+    ClaudeTest {
+        req: u64,
+        model: String,
+    },
+    /// Stop Claude Code's answer, if any, and end its conversation.
+    ClaudeStop,
     /// The instruction files (CLAUDE.md and friends) for an agent in `cwd`.
     GetInstructions {
         req: u64,
@@ -500,6 +525,24 @@ pub enum DaemonMsg {
         total: u32,
         entries: Vec<TextEntry>,
     },
+    ToolOutput {
+        req: u64,
+        output: String,
+        failed: bool,
+    },
+    /// Progress of the `ClaudeAsk` `ask`, as JSON the assistant panel
+    /// takes: `{"kind": "text" | "tool" | "tool_done", ...}`.
+    ClaudeEvent {
+        ask: u64,
+        event: String,
+    },
+    /// The end of a `ClaudeAsk` (`end`: done, length, refused or steps) or
+    /// `ClaudeTest` (`text`: the answer).
+    ClaudeDone {
+        req: u64,
+        end: String,
+        text: String,
+    },
     /// A file the client asked for now exists.
     Created {
         req: u64,
@@ -521,6 +564,8 @@ impl DaemonMsg {
             | DaemonMsg::Instructions { req, .. }
             | DaemonMsg::SearchResults { req, .. }
             | DaemonMsg::SessionText { req, .. }
+            | DaemonMsg::ToolOutput { req, .. }
+            | DaemonMsg::ClaudeDone { req, .. }
             | DaemonMsg::Created { req, .. }
             | DaemonMsg::WorktreeReady { req, .. } => Some(*req),
             DaemonMsg::Error { req, .. } => *req,

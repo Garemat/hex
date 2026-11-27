@@ -12,14 +12,14 @@ const SERVICE: &str = "hex assistant";
 /// have their own.
 fn account(s: &AssistantSettings) -> String {
     match s.provider {
-        Provider::Anthropic => "anthropic".into(),
+        Provider::Anthropic | Provider::ClaudeCode => "anthropic".into(),
         Provider::Openai => format!("openai {}", llm::base_url(s)),
     }
 }
 
 fn env_var(s: &AssistantSettings) -> &'static str {
     match s.provider {
-        Provider::Anthropic => "ANTHROPIC_API_KEY",
+        Provider::Anthropic | Provider::ClaudeCode => "ANTHROPIC_API_KEY",
         Provider::Openai => "OPENAI_API_KEY",
     }
 }

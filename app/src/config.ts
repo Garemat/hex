@@ -62,8 +62,8 @@ export interface Settings {
   assistant: AssistantSettings;
 }
 
-/** Who answers the assistant: the Claude API, or any OpenAI-compatible server. */
-export type Provider = "anthropic" | "openai";
+/** Who answers the assistant: Claude Code with your login, the Claude API, or any OpenAI-compatible server. */
+export type Provider = "claude_code" | "anthropic" | "openai";
 
 export interface AssistantSettings {
   provider: Provider;
@@ -94,7 +94,7 @@ export const DEFAULT_SETTINGS: Settings = {
   },
   links: { require_modifier: true },
   usage: { footer: "tokens", context_windows: {}, prices: {} },
-  assistant: { provider: "anthropic", model: "claude-haiku-5-5", base_url: "", acknowledged: false },
+  assistant: { provider: "claude_code", model: "haiku", base_url: "", acknowledged: false },
 };
 
 export const config = {

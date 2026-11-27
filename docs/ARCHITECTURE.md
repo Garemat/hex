@@ -43,8 +43,12 @@
   is a plain tool-use loop over a provider client: the Claude Messages API
   or OpenAI-style chat completions, both streamed, with the conversation
   kept in the provider's own format so thinking blocks go back unchanged.
-  Its tools read through hexd (`Search`, `ReadSession`) and the session
-  list. Tools are read-only for now; acting tools (cast a session, type into
+  The tools are defined in `hex_protocol::assistant` and run in hexd
+  (`crates/hexd/src/tools.rs`, via `RunTool`), which also serves them over
+  MCP (`hexd mcp`). The "Claude Code" provider uses that: hexd runs
+  `claude -p` with stream-json in and out, no built-in tools, only hex's MCP
+  server, and the assistant's system prompt, so it works with the user's
+  own login and no API key. Tools are read-only for now; acting tools (cast a session, type into
   one, route a request to a fresh session on a stronger model) are meant to
   join the same loop, each one shown in the panel for the user to confirm
   before it runs.

@@ -307,10 +307,17 @@ function startup(): HTMLElement[] {
 /* ---------- assistant ---------- */
 
 const MODELS: Record<Provider, string[]> = {
+  claude_code: ["haiku", "sonnet", "opus"],
   anthropic: ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5"],
   openai: ["gpt-5-mini", "llama3.1", "qwen3", "mistral-small"],
 };
-const DEFAULT_MODEL: Record<Provider, string> = { anthropic: "claude-haiku-5-5", openai: "" };
+const DEFAULT_MODEL: Record<Provider, string> = { claude_code: "haiku", anthropic: "claude-haiku-5-5", openai: "" };
+
+const PROVIDER_NOTE: Record<Provider, string> = {
+  claude_code: "Runs Claude Code on this computer with the login you already use. No API key; answers count toward your plan's limits.",
+  anthropic: "Anthropic's API, with your API key",
+  openai: "OpenAI, or a server you run: Ollama, LM Studio, llama.cpp, vLLM",
+};
 
 interface KeyStatus {
   saved: boolean;
@@ -324,7 +331,8 @@ function assistant(): HTMLElement[] {
   const provider = select(
     a.provider,
     [
-      ["anthropic", "Claude API"],
+      ["claude_code", "Claude Code (your login)"],
+      ["anthropic", "Claude API (API key)"],
       ["openai", "OpenAI-compatible server"],
     ],
     "Provider",
@@ -342,7 +350,7 @@ function assistant(): HTMLElement[] {
     return el;
   };
   const models = h("datalist", { id: "askModels" }, ...MODELS[a.provider].map((m) => h("option", { value: m })));
-  const model = text(a.model, "Model", a.provider === "anthropic" ? "claude-haiku-5-5" : "e.g. llama3.1", "askModels", (v) => set((x) => (x.model = v)));
+  const model = text(a.model, "Model", a.provider === "openai" ? "e.g. llama3.1" : DEFAULT_MODEL[a.provider], "askModels", (v) => set((x) => (x.model = v)));
   const server = text(a.base_url, "Server address", "http://192.168.1.20:11434/v1", null, (v) => set((x) => (x.base_url = v)));
 
   // The key goes to the system keychain, never to settings.toml.
@@ -381,7 +389,7 @@ function assistant(): HTMLElement[] {
       .then(refreshKey)
       .catch((e) => toast(String(e))),
   );
-  void refreshKey();
+  if (a.provider !== "claude_code") void refreshKey();
 
   const result = h("div.preview", { "aria-live": "polite" });
   const test = h("button.btn", { type: "button" }, "Test");
@@ -403,10 +411,10 @@ function assistant(): HTMLElement[] {
       {},
       h("legend", {}, "Assistant"),
       h("div.preview", {}, "Click the hex logo (or press Ctrl+Shift+A) to ask about your sessions. The assistant reads their terminals and Claude conversations and sends what it reads to this model."),
-      row("Provider", a.provider === "anthropic" ? "Anthropic's API, with your API key" : "OpenAI, or a server you run: Ollama, LM Studio, llama.cpp, vLLM", provider),
-      row("Model", a.provider === "anthropic" ? "Haiku is quick and cheap, and enough for most questions" : "The model name as your server knows it", model, models),
+      row("Provider", PROVIDER_NOTE[a.provider], provider),
+      row("Model", a.provider === "openai" ? "The model name as your server knows it" : "Haiku is quick and cheap, and enough for most questions", model, models),
       ...(a.provider === "openai" ? [row("Server", "Leave empty for OpenAI. Ollama: http://host:11434/v1", server)] : []),
-      h("div.setrow", {}, h("span", {}, h("span", {}, "API key"), keyState), h("span.setctl", {}, key, saveKey, removeKey)),
+      ...(a.provider === "claude_code" ? [] : [h("div.setrow", {}, h("span", {}, h("span", {}, "API key"), keyState), h("span.setctl", {}, key, saveKey, removeKey))]),
       h("div.setrow", {}, h("span", {}, h("span", {}, "Check the connection"), h("span.sub.block", {}, "Sends one tiny request.")), h("span.setctl", {}, test)),
       result,
     ),

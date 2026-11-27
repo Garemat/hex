@@ -60,17 +60,26 @@ async fn start() -> Daemon {
 }
 
 async fn start_in(dir: tempfile::TempDir) -> Daemon {
+    start_with(dir, false).await
+}
+
+/// `real_claude`: let Claude Code use the user's own config and login
+/// (and PATH), instead of an empty one.
+async fn start_with(dir: tempfile::TempDir, real_claude: bool) -> Daemon {
     std::fs::create_dir_all(dir.path().join("hex")).unwrap();
     std::fs::write(dir.path().join("hex/spells.toml"), SPELLS).unwrap();
     let addr = dir.path().join("hexd.sock").to_string_lossy().into_owned();
 
-    #[allow(clippy::zombie_processes)] // reaped in Drop
-    let child = std::process::Command::new(env!("CARGO_BIN_EXE_hexd"))
-        .env("HEX_SOCKET", &addr)
+    let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_hexd"));
+    cmd.env("HEX_SOCKET", &addr)
         .env("HEX_CONFIG_DIR", dir.path().join("hex"))
-        .env("HEX_STATE_DIR", dir.path().join("state"))
-        .env("HEX_LOGIN_ENV", "0")
-        .env("CLAUDE_CONFIG_DIR", dir.path().join("claude"))
+        .env("HEX_STATE_DIR", dir.path().join("state"));
+    if !real_claude {
+        cmd.env("HEX_LOGIN_ENV", "0")
+            .env("CLAUDE_CONFIG_DIR", dir.path().join("claude"));
+    }
+    #[allow(clippy::zombie_processes)] // reaped in Drop
+    let child = cmd
         .stdout(Stdio::null())
         .stderr(if std::env::var_os("HEXD_TEST_LOG").is_some() {
             Stdio::inherit()
@@ -513,4 +522,95 @@ async fn quiet_agents_are_idle_or_waiting_on_you() {
     .await;
     assert!(reason.contains("Apply these changes?"), "{reason}");
     assert!(seen.contains(&AgentState::Working), "{seen:?}");
+}
+
+/// The assistant's Claude Code provider, for real: hexd runs `claude -p`,
+/// which reads sessions through `hexd mcp`. Needs Claude Code installed and
+/// logged in, and uses a little of the plan, so run it by hand:
+/// `cargo test -p hexd --test e2e claude_code -- --ignored`
+#[tokio::test]
+#[ignore]
+async fn claude_code_reads_sessions_through_mcp() {
+    let d = start_with(tempfile::tempdir().unwrap(), true).await;
+    let (mut r, mut w) = transport::connect_to(&d.addr).await.unwrap();
+    let cwd = d.dir.as_ref().unwrap().path().to_path_buf();
+    let id = spawn(&mut r, &mut w, 1, "echo", &cwd).await;
+    send(&mut w, ClientMsg::Attach { session: id }).await;
+    send(
+        &mut w,
+        ClientMsg::Input {
+            session: id,
+            data: b"zebra-4471\r".to_vec(),
+        },
+    )
+    .await;
+    expect_output(&mut r, id, "got-zebra-4471").await;
+
+    send(
+        &mut w,
+        ClientMsg::ClaudeTest {
+            req: 2,
+            model: "haiku".into(),
+        },
+    )
+    .await;
+    let reply = timeout(Duration::from_secs(120), async {
+        loop {
+            match transport::decode(&r.next().await.unwrap().unwrap()).unwrap() {
+                DaemonMsg::ClaudeDone { req: 2, text, .. } => return Ok(text),
+                DaemonMsg::Error {
+                    req: Some(2),
+                    message,
+                } => return Err(message),
+                _ => {}
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert!(
+        reply
+            .as_deref()
+            .unwrap_or_default()
+            .to_lowercase()
+            .contains("ready"),
+        "{reply:?}"
+    );
+
+    send(
+        &mut w,
+        ClientMsg::ClaudeAsk {
+            req: 3,
+            model: "haiku".into(),
+            system: "You answer questions about the user's terminal sessions in hex. Use the tools; sessions are named by 8-character ids.".into(),
+            text: "Which session's terminal shows the word zebra-4471? Answer with just its id.".into(),
+        },
+    )
+    .await;
+    let (mut tools, mut text) = (0, String::new());
+    timeout(Duration::from_secs(180), async {
+        loop {
+            match transport::decode(&r.next().await.unwrap().unwrap()).unwrap() {
+                DaemonMsg::ClaudeEvent { ask: 3, event } => {
+                    let e: serde_json::Value = serde_json::from_str(&event).unwrap();
+                    match e["kind"].as_str().unwrap() {
+                        "tool" => tools += 1,
+                        "text" => text.push_str(e["text"].as_str().unwrap()),
+                        _ => {}
+                    }
+                }
+                DaemonMsg::ClaudeDone { req: 3, end, .. } => return assert_eq!(end, "done"),
+                DaemonMsg::Error {
+                    req: Some(3),
+                    message,
+                } => panic!("{message}"),
+                _ => {}
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert!(tools > 0, "it should have looked: {text}");
+    assert!(text.contains(&id.to_string()[..8]), "{text}");
+    send(&mut w, ClientMsg::ClaudeStop).await;
 }

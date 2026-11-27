@@ -553,11 +553,15 @@ impl Default for Settings {
 #[serde(rename_all = "lowercase")]
 pub enum Provider {
     /// The Claude API.
-    #[default]
     Anthropic,
     /// Anything that speaks OpenAI's chat completions: OpenAI, or a local
     /// server such as Ollama, LM Studio, llama.cpp or vLLM.
     Openai,
+    /// Claude Code on this computer, run headless by hexd with the user's
+    /// own login (no API key; counts toward their plan).
+    #[default]
+    #[serde(rename = "claude_code")]
+    ClaudeCode,
 }
 
 /// The assistant's model. Its API key lives in the system keychain.
@@ -575,8 +579,8 @@ pub struct AssistantSettings {
 impl Default for AssistantSettings {
     fn default() -> Self {
         Self {
-            provider: Provider::Anthropic,
-            model: "claude-haiku-5-5".into(),
+            provider: Provider::ClaudeCode,
+            model: "haiku".into(),
             base_url: String::new(),
             acknowledged: false,
         }

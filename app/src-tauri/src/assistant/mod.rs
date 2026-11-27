@@ -3,6 +3,9 @@
 //! reading them through hexd. Model calls run here in the app, so API keys
 //! never pass through hexd.
 //!
+//! The "Claude Code" provider runs headless Claude Code with the user's
+//! own login instead; hexd runs it and serves it the same tools over MCP.
+//!
 //! For now it only reads. Tools that act (start a session, type into one)
 //! are planned to go through the same loop with a confirmation step in the
 //! panel; see docs/ARCHITECTURE.md.
@@ -12,7 +15,7 @@ mod secret;
 mod tools;
 
 use crate::{
-    config::{self, AssistantSettings},
+    config::{self, AssistantSettings, Provider},
     daemon::DaemonClient,
 };
 use hex_protocol::SessionId;
@@ -95,24 +98,8 @@ pub async fn assistant_ask(
     assistant: State<'_, Assistant>,
     client: State<'_, DaemonClient>,
     ask: Ask,
-) -> Result<&'static str, String> {
+) -> Result<String, String> {
     let settings = settings();
-    let llm = llm::Client::new(&settings, key(&settings).await)?;
-    let mut chat = assistant
-        .chat
-        .try_lock()
-        .map_err(|_| "The assistant is still answering.".to_string())?;
-    let with = format!(
-        "{:?} {} {}",
-        settings.provider,
-        llm::base_url(&settings),
-        settings.model
-    );
-    if chat.with != with {
-        chat.history.clear();
-        chat.with = with;
-    }
-
     let now = now_ms();
     let sessions = client.sessions();
     let focused = ask
@@ -131,6 +118,32 @@ pub async fn assistant_ask(
         ask.local_time,
         tools::session_list(&sessions, now)
     );
+    if settings.provider == Provider::ClaudeCode {
+        let _answering = assistant
+            .chat
+            .try_lock()
+            .map_err(|_| "The assistant is still answering.".to_string())?;
+        let text = format!("{context}\n\n{}", ask.text);
+        return client
+            .claude_ask(settings.model.clone(), SYSTEM.into(), text)
+            .await;
+    }
+    let llm = llm::Client::new(&settings, key(&settings).await)?;
+    let mut chat = assistant
+        .chat
+        .try_lock()
+        .map_err(|_| "The assistant is still answering.".to_string())?;
+    let with = format!(
+        "{:?} {} {}",
+        settings.provider,
+        llm::base_url(&settings),
+        settings.model
+    );
+    if chat.with != with {
+        chat.history.clear();
+        chat.with = with;
+    }
+
     let before = chat.history.len();
     chat.history.push(llm.user_message(&[context, ask.text]));
 
@@ -143,7 +156,7 @@ pub async fn assistant_ask(
         // Forget the unfinished exchange, so the history stays valid.
         chat.history.truncate(before);
     }
-    result
+    result.map(str::to_owned)
 }
 
 async fn answer(
@@ -175,7 +188,7 @@ async fn answer(
                 EVENT,
                 json!({"kind": "tool", "id": call.id, "summary": summary}),
             );
-            let out = tools::run(client, &call.name, &call.input, now_ms()).await;
+            let out = tools::run(client, &call.name, &call.input).await;
             let failed = out.is_err();
             let _ = app.emit(
                 EVENT,
@@ -193,14 +206,19 @@ async fn answer(
 
 /// Stop the answer in progress.
 #[tauri::command]
-pub fn assistant_stop(assistant: State<'_, Assistant>) {
+pub fn assistant_stop(assistant: State<'_, Assistant>, client: State<'_, DaemonClient>) {
     assistant.stop.notify_waiters();
+    client.claude_stop();
 }
 
 /// Start a new conversation.
 #[tauri::command]
-pub async fn assistant_reset(assistant: State<'_, Assistant>) -> Result<(), String> {
+pub async fn assistant_reset(
+    assistant: State<'_, Assistant>,
+    client: State<'_, DaemonClient>,
+) -> Result<(), String> {
     assistant.stop.notify_waiters();
+    client.claude_stop();
     assistant.chat.lock().await.history.clear();
     Ok(())
 }
@@ -208,7 +226,13 @@ pub async fn assistant_reset(assistant: State<'_, Assistant>) -> Result<(), Stri
 /// Send a tiny request with `settings` (as filled in, maybe not saved yet)
 /// and return what the model said.
 #[tauri::command]
-pub async fn assistant_test(settings: AssistantSettings) -> Result<String, String> {
+pub async fn assistant_test(
+    client: State<'_, DaemonClient>,
+    settings: AssistantSettings,
+) -> Result<String, String> {
+    if settings.provider == Provider::ClaudeCode {
+        return client.claude_test(settings.model.clone()).await;
+    }
     let llm = llm::Client::new(&settings, key(&settings).await)?;
     let mut text = String::new();
     let history = [llm.user_message(&["Reply with the single word: ready".into()])];

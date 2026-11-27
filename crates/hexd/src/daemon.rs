@@ -1,15 +1,14 @@
 use crate::{
-    instructions, repo,
+    claude_code, instructions, repo,
     restore::{self, Saved},
     session::{self, Session, Start},
     spells::{Resume, Spells},
-    transcript, vt, workspace,
+    tools, workspace,
 };
 use anyhow::Context;
 use futures::{SinkExt, StreamExt};
 use hex_protocol::{
-    ClientMsg, DaemonMsg, HitSource, PROTOCOL_VERSION, ReadWhat, SearchHit, SessionId, SessionInfo,
-    SpawnRequest, TextEntry, transport,
+    ClientMsg, DaemonMsg, PROTOCOL_VERSION, SessionId, SessionInfo, SpawnRequest, transport,
 };
 use interprocess::local_socket::tokio::Stream;
 use parking_lot::Mutex;
@@ -22,6 +21,8 @@ use tokio::{
 pub struct Daemon {
     spells: Spells,
     socket_addr: String,
+    /// The assistant's Claude Code conversation, if one is running.
+    claude: claude_code::ClaudeCode,
     sessions: Mutex<HashMap<SessionId, Arc<Session>>>,
     workspace: workspace::Store,
     /// Live sessions on disk, for restore after a restart.
@@ -37,67 +38,6 @@ const PROJECT_SCAN_DEPTH: usize = 3;
 
 /// Run `work` (which may block, e.g. on git) off the runtime and send its
 /// reply, or an error tagged with `req`.
-/// Longest message `ReadSession` returns whole; longer ones keep their
-/// start and end.
-const READ_MESSAGE_CHARS: usize = 6000;
-
-/// `limit` messages (or lines) of `session`, oldest first, ending `skip`
-/// before the newest; plus how many there are in all.
-fn read_session(
-    session: &Session,
-    what: ReadWhat,
-    limit: usize,
-    skip: usize,
-) -> anyhow::Result<(u32, Vec<TextEntry>)> {
-    let entries: Vec<TextEntry> = match what {
-        ReadWhat::Conversation => {
-            let path = session
-                .transcript()
-                .context("this session has no conversation to read (only Claude Code sessions do); read its terminal instead")?;
-            transcript::messages(&path)
-                .into_iter()
-                .map(|m| TextEntry {
-                    source: match m.role {
-                        transcript::Role::You => HitSource::You,
-                        transcript::Role::Agent => HitSource::Agent,
-                    },
-                    text: shorten(&m.text, READ_MESSAGE_CHARS),
-                    time_ms: m.time_ms,
-                })
-                .collect()
-        }
-        ReadWhat::Terminal => {
-            let mut lines = session.text();
-            while lines.last().is_some_and(|l| l.trim().is_empty()) {
-                lines.pop();
-            }
-            lines
-                .into_iter()
-                .map(|text| TextEntry {
-                    source: HitSource::Terminal,
-                    text,
-                    time_ms: None,
-                })
-                .collect()
-        }
-    };
-    let total = entries.len();
-    let end = total.saturating_sub(skip);
-    let start = end.saturating_sub(limit.clamp(1, 2000));
-    Ok((total as u32, entries[start..end].to_vec()))
-}
-
-/// `text` cut to about `max` characters, keeping its start and end.
-fn shorten(text: &str, max: usize) -> String {
-    let count = text.chars().count();
-    if count <= max {
-        return text.to_owned();
-    }
-    let head: String = text.chars().take(max * 2 / 3).collect();
-    let tail: String = text.chars().skip(count - max / 3).collect();
-    format!("{head}\n[… {} characters left out …]\n{tail}", count - max)
-}
-
 fn blocking(
     tx: &Outbox,
     req: u64,
@@ -142,6 +82,7 @@ impl Daemon {
         let (manifest, saved) = restore::Manifest::load();
         let daemon = Arc::new(Self {
             spells,
+            claude: claude_code::ClaudeCode::new(socket_addr.clone()),
             socket_addr,
             sessions: Mutex::default(),
             workspace: workspace::Store::load(),
@@ -265,6 +206,10 @@ impl Daemon {
 
     fn publish(&self, msg: DaemonMsg) {
         let _ = self.events.send(msg);
+    }
+
+    fn all_sessions(&self) -> Vec<Arc<Session>> {
+        self.sessions.lock().values().cloned().collect()
     }
 
     fn session(&self, id: &SessionId) -> Option<Arc<Session>> {
@@ -503,57 +448,71 @@ impl Daemon {
                 sources,
                 sessions: only,
             } => {
-                let sessions: Vec<Arc<Session>> = self
-                    .sessions
-                    .lock()
-                    .iter()
-                    .filter(|(id, _)| only.is_empty() || only.contains(id))
-                    .map(|(_, s)| s.clone())
-                    .collect();
-                let wants =
-                    move |source: HitSource| sources.is_empty() || sources.contains(&source);
+                let sessions = self.all_sessions();
                 blocking(tx, req, move || {
-                    let limit = limit.clamp(1, 1000) as usize;
-                    // Each session's newest matches, a share of the limit each.
-                    let per_session = limit.div_ceil(sessions.len().max(1)).max(20);
-                    let mut hits = Vec::new();
-                    for s in sessions {
-                        let session = s.info().id;
-                        let conversation = wants(HitSource::You) || wants(HitSource::Agent);
-                        if let Some(path) = s.transcript().filter(|_| conversation) {
-                            let roles = (wants(HitSource::You), wants(HitSource::Agent));
-                            for h in transcript::search(&path, &query, per_session, roles) {
-                                hits.push(SearchHit {
-                                    session,
-                                    source: match h.role {
-                                        transcript::Role::You => HitSource::You,
-                                        transcript::Role::Agent => HitSource::Agent,
-                                    },
-                                    lines_ago: 0,
-                                    time_ms: h.time_ms,
-                                    text: h.text,
-                                    at: h.at,
-                                });
-                            }
-                        }
-                        let terminal = if wants(HitSource::Terminal) {
-                            vt::find(&s.text(), &query, per_session, 200)
-                        } else {
-                            Vec::new()
-                        };
-                        for (lines_ago, text, at) in terminal {
-                            hits.push(SearchHit {
-                                session,
-                                source: HitSource::Terminal,
-                                lines_ago,
-                                time_ms: None,
-                                text,
-                                at,
-                            });
-                        }
-                    }
-                    hits.truncate(limit);
-                    Ok(DaemonMsg::SearchResults { req, hits })
+                    Ok(DaemonMsg::SearchResults {
+                        req,
+                        hits: tools::search(&sessions, &query, limit, &sources, &only),
+                    })
+                });
+            }
+            ClientMsg::ClaudeAsk {
+                req,
+                model,
+                system,
+                text,
+            } => {
+                let daemon = self.clone();
+                let tx = tx.clone();
+                tokio::spawn(async move {
+                    let sessions = || daemon.all_sessions().iter().map(|s| s.info()).collect();
+                    let answer = daemon
+                        .claude
+                        .ask(req, &model, &system, &text, sessions, &tx)
+                        .await;
+                    let _ = tx.send(match answer {
+                        Ok(end) => DaemonMsg::ClaudeDone {
+                            req,
+                            end,
+                            text: String::new(),
+                        },
+                        Err(message) => DaemonMsg::Error {
+                            req: Some(req),
+                            message,
+                        },
+                    });
+                });
+            }
+            ClientMsg::ClaudeTest { req, model } => {
+                let tx = tx.clone();
+                tokio::spawn(async move {
+                    let _ = tx.send(match claude_code::ClaudeCode::test(&model).await {
+                        Ok(text) => DaemonMsg::ClaudeDone {
+                            req,
+                            end: "done".into(),
+                            text,
+                        },
+                        Err(message) => DaemonMsg::Error {
+                            req: Some(req),
+                            message,
+                        },
+                    });
+                });
+            }
+            ClientMsg::ClaudeStop => self.claude.stop(),
+            ClientMsg::RunTool { req, name, input } => {
+                let sessions = self.all_sessions();
+                blocking(tx, req, move || {
+                    let input = serde_json::from_str(&input).unwrap_or(serde_json::Value::Null);
+                    let (output, failed) = match tools::run(&name, &input, &sessions) {
+                        Ok(out) => (out, false),
+                        Err(e) => (e, true),
+                    };
+                    Ok(DaemonMsg::ToolOutput {
+                        req,
+                        output,
+                        failed,
+                    })
                 });
             }
             ClientMsg::ReadSession {
@@ -566,7 +525,8 @@ impl Daemon {
                 let found = self.sessions.lock().get(&session).cloned();
                 blocking(tx, req, move || {
                     let s = found.context("no such session")?;
-                    let (total, entries) = read_session(&s, what, limit as usize, skip as usize)?;
+                    let (total, entries) =
+                        tools::read_session(&s, what, limit as usize, skip as usize)?;
                     Ok(DaemonMsg::SessionText {
                         req,
                         total,

@@ -9,8 +9,7 @@ use anyhow::Context;
 use futures::{SinkExt, StreamExt};
 use hex_protocol::{
     AgentState, ClientMsg, DaemonMsg, HitSource, Instructions, PROTOCOL_VERSION, ProjectInfo,
-    ReadWhat, RepoDetails, SearchHit, SessionId, SessionInfo, SpawnRequest, TextEntry, Workspace,
-    transport,
+    RepoDetails, SearchHit, SessionId, SessionInfo, SpawnRequest, Workspace, transport,
 };
 use parking_lot::Mutex;
 use serde_json::json;
@@ -171,33 +170,68 @@ impl DaemonClient {
         }
     }
 
-    /// The sessions as last reported by hexd.
-    pub fn sessions(&self) -> Vec<SessionInfo> {
-        self.shared.sessions.lock().values().cloned().collect()
-    }
-
-    /// Part of a session's conversation or terminal text; also returns how
-    /// many messages (or lines) there are in all.
-    pub async fn read_session(
+    /// Run one of the assistant's tools in hexd: (output, failed).
+    pub async fn run_tool(
         &self,
-        session: SessionId,
-        what: ReadWhat,
-        limit: u32,
-        skip: u32,
-    ) -> Result<(u32, Vec<TextEntry>), String> {
+        name: &str,
+        input: &serde_json::Value,
+    ) -> Result<(String, bool), String> {
         match self
-            .request(Duration::from_secs(15), |req| ClientMsg::ReadSession {
+            .request(Duration::from_secs(30), |req| ClientMsg::RunTool {
                 req,
-                session,
-                what,
-                limit,
-                skip,
+                name: name.to_owned(),
+                input: input.to_string(),
             })
             .await?
         {
-            DaemonMsg::SessionText { total, entries, .. } => Ok((total, entries)),
+            DaemonMsg::ToolOutput { output, failed, .. } => Ok((output, failed)),
             other => Err(unexpected(&other)),
         }
+    }
+
+    /// Ask Claude Code (run by hexd) a question; progress arrives as
+    /// assistant events. Returns how the answer ended.
+    pub async fn claude_ask(
+        &self,
+        model: String,
+        system: String,
+        text: String,
+    ) -> Result<String, String> {
+        match self
+            .request(Duration::from_secs(15 * 60), |req| ClientMsg::ClaudeAsk {
+                req,
+                model,
+                system,
+                text,
+            })
+            .await?
+        {
+            DaemonMsg::ClaudeDone { end, .. } => Ok(end),
+            other => Err(unexpected(&other)),
+        }
+    }
+
+    /// Send Claude Code one tiny prompt; returns its answer.
+    pub async fn claude_test(&self, model: String) -> Result<String, String> {
+        match self
+            .request(Duration::from_secs(120), |req| ClientMsg::ClaudeTest {
+                req,
+                model,
+            })
+            .await?
+        {
+            DaemonMsg::ClaudeDone { text, .. } => Ok(text),
+            other => Err(unexpected(&other)),
+        }
+    }
+
+    pub fn claude_stop(&self) {
+        let _ = self.send(ClientMsg::ClaudeStop);
+    }
+
+    /// The sessions as last reported by hexd.
+    pub fn sessions(&self) -> Vec<SessionInfo> {
+        self.shared.sessions.lock().values().cloned().collect()
     }
 
     pub async fn get_instructions(&self, cwd: PathBuf) -> Result<Instructions, String> {
@@ -397,6 +431,11 @@ impl Shared {
             DaemonMsg::Output { session, data } => {
                 if let Some(channel) = self.outputs.lock().get(&session) {
                     let _ = channel.send(InvokeResponseBody::Raw(data));
+                }
+            }
+            DaemonMsg::ClaudeEvent { event, .. } => {
+                if let Ok(event) = serde_json::from_str::<serde_json::Value>(&event) {
+                    let _ = app.emit(crate::assistant::EVENT, event);
                 }
             }
             reply

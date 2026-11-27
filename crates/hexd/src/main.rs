@@ -4,15 +4,18 @@
 //! socket (see `hex_protocol::transport`).
 
 mod activity;
+mod claude_code;
 mod daemon;
 mod hooks;
 mod instructions;
 mod login_env;
+mod mcp;
 mod osc;
 mod repo;
 mod restore;
 mod session;
 mod spells;
+mod tools;
 mod transcript;
 mod usage;
 mod vt;
@@ -24,6 +27,13 @@ use interprocess::local_socket::{ListenerOptions, tokio::prelude::*};
 use tracing_subscriber::EnvFilter;
 
 fn main() -> anyhow::Result<()> {
+    // `hexd mcp`: the assistant's tools for MCP clients, over stdio.
+    if std::env::args().nth(1).as_deref() == Some("mcp") {
+        return tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?
+            .block_on(mcp::serve());
+    }
     // SAFETY: no other threads exist yet; the tokio runtime starts below.
     unsafe { login_env::adopt() };
     tokio::runtime::Builder::new_multi_thread()

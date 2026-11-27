@@ -141,6 +141,7 @@ function queueRender() {
 function modelLabel(): string {
   const a = config.settings.assistant;
   if (a.provider === "anthropic") return `${a.model} · Claude API`;
+  if (a.provider === "claude_code") return `${a.model} · Claude Code`;
   const host = (() => {
     try {
       return new URL(a.base_url).host;
