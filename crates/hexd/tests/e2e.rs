@@ -81,12 +81,18 @@ async fn start_with(dir: tempfile::TempDir, real_claude: bool) -> Daemon {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
-    // And for Codex as a second-pass runner: note the arguments, write a
-    // review to the -o file, report usage like `codex exec --json`.
+    // And for Codex as a second-pass reviewer: note the arguments, hand the
+    // review back with save_review over hex's MCP server, then wait.
     let codex = bin.join("codex");
     std::fs::write(
         &codex,
-        "#!/bin/sh\necho \"$@\" >> \"$(dirname \"$0\")/codex-calls\"\nout=''\nwhile [ $# -gt 0 ]; do [ \"$1\" = -o ] && out=\"$2\"; shift; done\nprintf 'Finding: no rollback plan.\\n' > \"$out\"\nprintf 'reviewing...\\ntokens used\\n6,300\\n'\n",
+        concat!(
+            "#!/bin/sh\necho \"$@\" >> \"$(dirname \"$0\")/codex-calls\"\n",
+            "hexd=''\nfor a in \"$@\"; do case \"$a\" in mcp_servers.hex.command=*) hexd=$(echo \"${a#*=}\" | tr -d '\"');; esac; done\n",
+            "echo reviewing...\n",
+            "printf '%s\\n' '{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"save_review\",\"arguments\":{\"review\":\"Finding: no rollback plan.\"}}}' | \"$hexd\" mcp --review\n",
+            "sleep 30\n",
+        ),
     )
     .unwrap();
     {
@@ -1019,17 +1025,14 @@ async fn second_opinion_reviews_the_plan_once_per_revision() {
         text.contains("Codex (gpt-test) gave its review of revision 1"),
         "{text}"
     );
-    assert!(
-        text.contains("using 6k tokens") && text.contains("no rollback plan"),
-        "{text}"
-    );
+    assert!(text.contains("no rollback plan"), "{text}");
     assert_eq!(
         std::fs::read_to_string(folder.join("REVIEW.md")).unwrap(),
         "Finding: no rollback plan.\n"
     );
     let calls = std::fs::read_to_string(root.join("bin/codex-calls")).unwrap();
     assert!(
-        calls.contains("exec -s read-only --ephemeral") && calls.contains("-m gpt-test"),
+        calls.contains("-s read-only -a never") && calls.contains("gpt-test"),
         "{calls}"
     );
     assert!(
@@ -1053,7 +1056,7 @@ async fn second_opinion_reviews_the_plan_once_per_revision() {
         std::fs::read_to_string(root.join("bin/codex-calls"))
             .unwrap()
             .lines()
-            .filter(|l| l.starts_with("exec "))
+            .filter(|l| l.contains("-a never"))
             .count(),
         1,
         "one run per revision"

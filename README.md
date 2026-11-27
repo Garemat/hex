@@ -419,13 +419,14 @@ which session, and which agent conversation, did it.
 
 When a team saves a plan, or a second opinion comes back, the document
 opens in a pane beside its session (or, if that session isn't on screen,
-a card offers to open it). A second opinion shows a card while it runs,
-and what it used when it's done.
+a card offers to open it). Inside a piece of work, the second opinion runs
+as a session beside the planner instead.
 
-Read the document rendered, or **Edit** it in place (`Ctrl+S` saves; a
-saved `PLAN.md` becomes a new plan revision). **Send changes to …** saves
-and sends your edits to the agent: a small edit as a diff, so it sees
-exactly what you changed, and a rewrite as the new text in full. hex only
+Read the document rendered, or **Edit** it in place for quick changes.
+**Submit plan** saves (a saved `PLAN.md` becomes a new plan revision),
+sends your edits to the agent that wrote it, and goes back to reading: a
+small edit goes as a diff, so it sees exactly what you changed, and a
+rewrite as the new text in full. **Cancel** drops the edits. hex only
 sends when the agent is waiting for a prompt.
 
 A plan pane lists the plan's revisions (marking ones that had a second
@@ -453,7 +454,8 @@ to `REVIEW.md`; the planner then reconciles it into the plan. Set it up in
   doesn't need another card.
 - **How**: review the plan (cheaper), or plan independently and compare
   (catches more, about twice the tokens).
-- **Who**: Codex (`codex exec`) or Claude Code (`claude -p`), so a Claude
+- **Who**: Codex or Claude Code, run as a read-only session you can watch,
+  which hands its review back with hex's `save_review` tool; so a Claude
   plan can be checked by GPT and the other way round. Install and sign in
   to that tool first.
 - **Model**: empty for the tool's default.

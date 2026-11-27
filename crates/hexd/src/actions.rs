@@ -183,6 +183,20 @@ impl Daemon {
                 type_message(&session, &message).await?;
                 Ok(format!("Sent to {}.", label(&info)))
             }
+            "save_review" => {
+                let from = from.ok_or("save_review only works inside a session hex started")?;
+                let review = input["review"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .trim()
+                    .to_owned();
+                if review.is_empty() {
+                    return Err("the review is empty".into());
+                }
+                std::fs::write(second::review_file(from), review)
+                    .map_err(|e| format!("couldn't save the review: {e}"))?;
+                Ok("Saved; the planner has it now. hex will close this session.".into())
+            }
             "save_plan" => {
                 let from = from.ok_or("save_plan only works inside a session hex started")?;
                 let info = self.session(&from).ok_or("that session has closed")?.info();
@@ -307,11 +321,18 @@ impl Daemon {
                         session: Some(from),
                     },
                 };
-                self.publish(task(
+                // A piece of work shows its review in its own slot; only a
+                // failure needs a card there.
+                let work = self.works.of_session(from);
+                let card = |msg: DaemonMsg| {
+                    if work.is_none() {
+                        self.publish(msg);
+                    }
+                };
+                card(task(
                     "running",
                     format!("{mode} of PLAN.md revision {revision}, read-only"),
                 ));
-                let work = self.works.of_session(from);
                 let outcome = match self
                     .review_in_session(&policy, &folder, &prompt, work.as_ref(), revision)
                     .await
@@ -363,7 +384,7 @@ impl Daemon {
                 if let Err(e) = saved {
                     tracing::warn!("couldn't save the second opinion: {e:#}");
                 }
-                self.publish(task("done", detail));
+                card(task("done", detail));
                 self.publish(DaemonMsg::DocUpdated {
                     path: folder.join(&file),
                     session: Some(from),
@@ -454,18 +475,34 @@ impl Daemon {
         work: Option<&hex_protocol::WorkInfo>,
         revision: u32,
     ) -> Result<second::Outcome, String> {
-        let out = second::answer_file();
-        let Some(spell) = second::reviewer_spell(&self.spells, policy, prompt, &out) else {
+        let start = crate::session::Start::new();
+        let hexd = crate::claude_code::hexd_exe().map_err(|e| e.to_string())?;
+        let ctx = second::Ctx {
+            session: start.id,
+            socket: &self.socket_addr,
+            hexd: &hexd,
+        };
+        let Some(r) = second::reviewer(&self.spells, policy, prompt, &ctx) else {
             return second::run(&self.spells, policy, folder, prompt).await;
         };
+        if let Err(e) = crate::trust::grant(r.spell.program(), folder) {
+            tracing::warn!(
+                "couldn't trust {} for the reviewer: {e:#}",
+                folder.display()
+            );
+        }
+        let out = second::review_file(start.id);
+        let _ = std::fs::remove_file(&out);
         let request = SpawnRequest {
-            spell: spell.name.clone(),
+            spell: r.spell.name.clone(),
             cwd: Some(folder.to_path_buf()),
             cols: COLS,
             rows: ROWS,
+            model: policy.model.clone(),
+            prompt: Some(r.prompt.clone()),
             ..SpawnRequest::default()
         };
-        let reviewer = self.spawn_spell(&spell, request, Vec::new())?;
+        let reviewer = self.spawn_spell(&r.spell, request, start, r.extra)?;
         if let Some(w) = work {
             if let Some(s) = self.session(&reviewer.id) {
                 s.set_work(Some(hex_protocol::WorkTag {
@@ -487,40 +524,33 @@ impl Daemon {
                 },
             );
         }
-        // Wait for it to finish (or give up after the time limit).
-        let deadline = std::time::Instant::now() + Duration::from_secs(15 * 60);
-        let lines = loop {
-            let Some(s) = self.session(&reviewer.id) else {
-                break Vec::new();
-            };
-            if s.is_exited() {
-                break s.text();
+        // Wait for its save_review (or for it to end, or the time limit),
+        // then end it: it has nothing more to do.
+        let deadline = std::time::Instant::now() + Duration::from_secs(20 * 60);
+        let text = loop {
+            let text = std::fs::read_to_string(&out).unwrap_or_default();
+            let session = self.session(&reviewer.id);
+            if !text.trim().is_empty() {
+                if let Some(s) = session {
+                    let _ = s.kill();
+                }
+                break text;
             }
-            if std::time::Instant::now() > deadline {
-                let _ = s.kill();
-                return Err(format!("{} didn't finish within 15 minutes", policy.who()));
+            match session {
+                Some(s) if !s.is_exited() => {
+                    if std::time::Instant::now() > deadline {
+                        let _ = s.kill();
+                        return Err(format!("{} didn't finish within 20 minutes", policy.who()));
+                    }
+                }
+                _ => {
+                    return Err(format!("{} ended without saving a review", policy.who()));
+                }
             }
             tokio::time::sleep(Duration::from_millis(500)).await;
         };
-        let text = std::fs::read_to_string(&out).unwrap_or_default();
         let _ = std::fs::remove_file(&out);
-        if text.trim().is_empty() {
-            let tail = lines
-                .iter()
-                .rev()
-                .find(|l| !l.trim().is_empty())
-                .cloned()
-                .unwrap_or_default();
-            return Err(format!("{} gave no answer: {}", policy.who(), tail.trim()));
-        }
-        Ok(second::Outcome {
-            text,
-            usage: if policy.runner == "codex" {
-                second::codex_tokens(&lines)
-            } else {
-                None
-            },
-        })
+        Ok(second::Outcome { text, usage: None })
     }
 
     /// Build a piece of work that's ready: its planner ends and a builder

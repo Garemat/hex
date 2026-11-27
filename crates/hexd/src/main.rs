@@ -43,6 +43,7 @@ fn main() -> anyhow::Result<()> {
             .block_on(mcp::serve(mcp::Scope {
                 read_only: std::env::args().any(|a| a == "--read-only"),
                 team: std::env::args().any(|a| a == "--team"),
+                review: std::env::args().any(|a| a == "--review"),
             }));
     }
     // SAFETY: no other threads exist yet; the tokio runtime starts below.

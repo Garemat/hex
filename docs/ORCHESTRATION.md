@@ -42,9 +42,13 @@ So:
 One sample on one task; worth repeating on a larger plan before
 changing defaults.
 
-The second pass has two runners, `codex` (`codex exec -s read-only
---ephemeral --json -o <file>`) and `claude` (`claude -p --tools
-Read,Grep,Glob`), both run by hexd on the user's own login. The planned
+The second pass has two runners, `codex` and `claude`, both run by hexd on
+the user's own login as an interactive, read-only session (Codex: `-s
+read-only -a never`; Claude Code: Edit/Write disallowed) with hex's MCP
+server in `--review` scope. The reviewer hands its answer back with
+`save_review`, and hexd ends the session then. (The first version ran
+`codex exec` / `claude -p`, whose raw log read badly beside the planner.)
+Where a runner can't run as a session, it falls back to a background run. The planned
 `api` runner (an API key provider) is left out for now: keys live in the
 app's keychain, never in hexd, so it needs hexd to ask the app to make
 the call. The subscription runners cover the cross-vendor case.
@@ -225,7 +229,7 @@ It costs a lot of tokens, so it's a setting:
 when = "ask"          # always | ask | never
 mode = "review"       # review: critique PLAN.md (cheaper)
                       # independent: plan from the same brief, then compare (wider, ~2x)
-runner = "codex"      # codex: `codex exec`, read-only, in the work folder, your Codex login
+runner = "codex"      # codex: a read-only Codex session in the work folder, your Codex login
                       # api: one of the assistant's providers (OpenAI-compatible, Claude API)
 model = "gpt-5.5"
 ```

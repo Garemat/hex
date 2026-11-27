@@ -109,89 +109,86 @@ pub fn prompt(policy: &Policy, plan: &str, brief: &str, files: &[String]) -> Str
     }
 }
 
-/// A spell that runs the second pass in a terminal, so it can be watched,
-/// writing its answer to `out`. `None` where that isn't possible (Windows,
-/// for the Claude runner), to run it in the background instead.
-pub fn reviewer_spell(
-    spells: &Spells,
-    policy: &Policy,
-    prompt: &str,
-    out: &Path,
-) -> Option<crate::spells::Spell> {
-    let program = spells
-        .get(&policy.runner)
-        .and_then(|s| s.def.cmd.clone())
-        .unwrap_or_else(|| policy.runner.clone());
-    let out = out.to_string_lossy().into_owned();
-    let (cmd, args) = match policy.runner.as_str() {
-        "codex" => {
-            let mut args: Vec<String> = [
-                "exec",
-                "-s",
-                "read-only",
-                "--ephemeral",
-                "--skip-git-repo-check",
-                "-o",
-            ]
-            .map(str::to_owned)
-            .into();
-            args.push(out);
-            if let Some(m) = &policy.model {
-                args.extend(["-m".to_owned(), m.clone()]);
-            }
-            args.push(prompt.to_owned());
-            (program, args)
-        }
-        // `claude -p` prints only its answer: tee shows it and keeps it.
-        "claude" if cfg!(unix) => {
-            let model = policy
-                .model
-                .as_ref()
-                .map(|m| format!(" --model '{}'", m.replace('\'', "")))
-                .unwrap_or_default();
-            let script = format!(
-                "\"$0\" -p --no-session-persistence --tools Read,Grep,Glob{model} -- \"$1\" | tee \"$2\""
-            );
-            (
-                "sh".to_owned(),
-                vec!["-c".to_owned(), script, program, prompt.to_owned(), out],
-            )
-        }
+/// The second pass as an interactive session, like the planner's, so it can
+/// be watched. It hands its review back with hex's `save_review` tool, and
+/// hex ends it then.
+pub struct Reviewer {
+    pub spell: crate::spells::Spell,
+    /// Flags for hex's MCP server and a read-only workspace.
+    pub extra: Vec<String>,
+    pub prompt: String,
+}
+
+/// What the reviewer's MCP server needs to reach hexd as this session.
+pub struct Ctx<'a> {
+    pub session: hex_protocol::SessionId,
+    pub socket: &'a str,
+    pub hexd: &'a Path,
+}
+
+const HAND_BACK: &str = "Don't change any files. When you're done, call hex's save_review tool with the \
+     whole review: that's how it reaches the planner, and hex closes this session then.";
+
+/// `None` when the runner isn't Claude Code or Codex (it runs in the
+/// background instead).
+pub fn reviewer(spells: &Spells, policy: &Policy, prompt: &str, ctx: &Ctx) -> Option<Reviewer> {
+    let mut spell = spells.get(&policy.runner)?.clone();
+    let toml_str = |s: &str| toml::Value::String(s.to_owned()).to_string();
+    let program = spell.program().map(str::to_owned);
+    let extra = match program.as_deref() {
+        Some("codex") => vec![
+            "-s".to_owned(),
+            "read-only".to_owned(),
+            "-a".to_owned(),
+            "never".to_owned(),
+            "-c".to_owned(),
+            format!(
+                "mcp_servers.hex.command={}",
+                toml_str(&ctx.hexd.to_string_lossy())
+            ),
+            "-c".to_owned(),
+            r#"mcp_servers.hex.args=["mcp", "--review"]"#.to_owned(),
+            "-c".to_owned(),
+            r#"mcp_servers.hex.tools.save_review.approval_mode="approve""#.to_owned(),
+            "-c".to_owned(),
+            format!(
+                "mcp_servers.hex.env={{ HEX_SOCKET = {}, HEX_SESSION_ID = {} }}",
+                toml_str(ctx.socket),
+                toml_str(&ctx.session.to_string())
+            ),
+        ],
+        Some("claude") => vec![
+            "--mcp-config".to_owned(),
+            serde_json::json!({"mcpServers": {"hex": {
+                "type": "stdio",
+                "command": ctx.hexd,
+                "args": ["mcp", "--review"],
+                "env": {"HEX_SOCKET": ctx.socket, "HEX_SESSION_ID": ctx.session.to_string()},
+            }}})
+            .to_string(),
+            "--allowedTools".to_owned(),
+            "mcp__hex,Read,Grep,Glob".to_owned(),
+            "--disallowedTools".to_owned(),
+            "Edit,Write,NotebookEdit".to_owned(),
+            // Last, and taking one value, so the prompt after it isn't
+            // swallowed by the list-taking flags.
+            "--append-system-prompt".to_owned(),
+            HAND_BACK.to_owned(),
+        ],
         _ => return None,
     };
-    Some(crate::spells::Spell {
-        name: "reviewer".into(),
-        def: crate::spells::SpellDef {
-            cmd: Some(cmd),
-            args,
-            env: Default::default(),
-            description: Some(format!("Second opinion from {}", policy.who())),
-            adapter: Some(crate::spells::Adapter::Activity),
-            idle_after_ms: None,
-            attention: Some(Vec::new()),
-            resume: Some(crate::spells::Resume::None),
-            model_args: None,
-            effort_args: None,
-            prompt_args: None,
-        },
+    spell.def.description = Some(format!("Second opinion from {}", policy.who()));
+    spell.def.resume = Some(crate::spells::Resume::None);
+    Some(Reviewer {
+        spell,
+        extra,
+        prompt: format!("{prompt}\n\n{HAND_BACK}"),
     })
 }
 
-/// "tokens used\n12,345" at the end of `codex exec`'s output.
-pub fn codex_tokens(lines: &[String]) -> Option<String> {
-    let at = lines.iter().rposition(|l| l.trim() == "tokens used")?;
-    let n = lines.get(at + 1)?.trim().replace(',', "");
-    let n: u64 = n.parse().ok()?;
-    Some(if n >= 1000 {
-        format!("{}k tokens", n / 1000)
-    } else {
-        format!("{n} tokens")
-    })
-}
-
-/// A fresh file for the reviewer's answer.
-pub fn answer_file() -> std::path::PathBuf {
-    tempfile_path(Path::new(""))
+/// Where a reviewer session's `save_review` puts its answer.
+pub fn review_file(session: hex_protocol::SessionId) -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("hex-review-{session}.md"))
 }
 
 /// The result of a run: the text, and a line about what it used.
@@ -387,15 +384,6 @@ mod tests {
         let own = prompt(&p, "# Plan\nUse GitHub.", "Pick an SCM provider.", &[]);
         assert!(!own.contains("Use GitHub.") && own.contains("independently"));
         assert_eq!(p.file_name(), "PLAN-codex.md");
-    }
-
-    #[test]
-    fn codex_exec_token_line() {
-        let lines: Vec<String> = ["working", "tokens used", "9,689", ""]
-            .map(str::to_owned)
-            .into();
-        assert_eq!(codex_tokens(&lines).as_deref(), Some("9k tokens"));
-        assert_eq!(codex_tokens(&["nothing".to_owned()]), None);
     }
 
     #[test]

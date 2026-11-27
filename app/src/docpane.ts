@@ -1,6 +1,6 @@
 // Document panes: a plan or review an agent wrote, shown in the grid beside
-// its session. Read it rendered, edit it in place, and send your changes
-// back to the agent as a diff, which says exactly what you changed rather
+// its session. Read it rendered, make quick edits in place, and submit them
+// to the agent as a diff, which says exactly what you changed rather
 // than describing it. Saving a PLAN.md makes a new plan revision.
 
 import { invoke } from "@tauri-apps/api/core";
@@ -139,7 +139,6 @@ async function save(st: DocState): Promise<boolean> {
 }
 
 async function send(app: App, st: DocState, session: string) {
-  if (!(await save(st))) return;
   const name = basename(st.path);
   const edit = describeEdit(st.baseline, st.text, name);
   if (!edit) return toast("Nothing to send: it matches what the agent last saw.");
@@ -170,6 +169,14 @@ async function send(app: App, st: DocState, session: string) {
   }
 }
 
+/** Save the edits, send them to the agent (if any), and go back to reading. */
+async function submit(app: App, st: DocState, session: string | undefined) {
+  if (!(await save(st))) return;
+  if (session && unsent(st)) await send(app, st, session);
+  st.draft = null;
+  rerender(st.path);
+}
+
 /** How a doc pane sits: on its own, or inside a piece of work's slot. */
 export interface DocOptions {
   /** Inside a work pane: no close button of its own. */
@@ -178,11 +185,18 @@ export interface DocOptions {
   build?: { enabled: boolean; why: string; run: () => void };
 }
 
+/** Each pane's options, so an in-place refresh keeps them. */
+const paneOpts = new WeakMap<HTMLElement, DocOptions>();
+
 export function buildDocPane(app: App, node: PaneNode, focused: boolean, opts: DocOptions = {}): HTMLElement {
   const doc = node.doc!;
   const st = state(doc.path);
   const session = doc.session ? app.sessions.get(doc.session) : undefined;
-  const el = h(`section.pane.doc-pane${opts.embedded ? ".embedded" : ""}${focused ? ".focused" : ""}`, { "data-pid": node.id, "data-doc": doc.path });
+  const el = h(`section.pane.doc-pane${opts.embedded ? ".embedded" : ""}${focused ? ".focused" : ""}`, {
+    "data-pid": node.id,
+    "data-doc": doc.path,
+    "data-session": doc.session ?? "",
+  });
   el.addEventListener("pointerdown", () => app.focusPane(node.id), true);
 
   const editing = st.draft !== null;
@@ -228,21 +242,16 @@ export function buildDocPane(app: App, node: PaneNode, focused: boolean, opts: D
   if (st.viewing) {
     // Looking at an older revision: read-only.
   } else if (editing) {
-    actions.push(
-      btn("Done", () => {
-        if (!dirty(st)) st.draft = null;
-        else void save(st).then((ok) => ok && ((st.draft = null), rerender(st.path)));
-        rerender(st.path);
-      }),
-    );
-    if (dirty(st)) actions.push(btn("Save", () => void save(st), false, "Save (Ctrl+S)"));
+    // Quick edits only: Cancel, or submit them (saved, and sent to the agent
+    // that wrote the file), then back to reading.
+    actions.push(btn("Cancel", () => ((st.draft = null), rerender(st.path)), false, "Discard your edits"));
+    const label = session ? (isPlan(doc.path) ? "Submit plan" : "Submit changes") : "Save";
+    const why = session ? `Save, and send your edits to ${sessionLabel(session)}` : "Save (Ctrl+S)";
+    const b = btn(label, () => void submit(app, st, session?.id), true, why);
+    if (!dirty(st) && !(session && unsent(st))) (b as HTMLButtonElement).disabled = true;
+    actions.push(b);
   } else {
     actions.push(btn("Edit", () => ((st.draft = st.text), rerender(st.path)), false, "Edit in place"));
-  }
-  if (session && unsent(st)) {
-    actions.push(
-      btn(`Send changes to ${sessionLabel(session)}`, () => void send(app, st, session.id), true, "Save, then send your edits to the agent as a diff"),
-    );
   }
 
   const head = h(
@@ -289,7 +298,7 @@ export function buildDocPane(app: App, node: PaneNode, focused: boolean, opts: D
     area.addEventListener("keydown", (e) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
         e.preventDefault();
-        void save(st);
+        void submit(app, st, session?.id);
       }
     });
     body.append(area);
@@ -310,6 +319,7 @@ export function buildDocPane(app: App, node: PaneNode, focused: boolean, opts: D
     );
   }
   el.append(head, body);
+  paneOpts.set(el, opts);
   return el;
 }
 
@@ -324,7 +334,10 @@ export function refreshDocPanes(stage: HTMLElement, app: App, path: string, find
     const caret = area && document.activeElement === area ? [area.selectionStart, area.selectionEnd, area.scrollTop] : null;
     const view = el.querySelector(".doc-view");
     const scroll = view?.scrollTop ?? 0;
-    const next = buildDocPane(app, node, isFocused(pid));
+    // Embedded in a work pane: the work's pane id, and the doc it shows.
+    const opts = paneOpts.get(el) ?? {};
+    const shown = opts.embedded ? { ...node, doc: { path, session: el.dataset.session || undefined } } : node;
+    const next = buildDocPane(app, shown, isFocused(pid), opts);
     next.style.flex = el.style.flex;
     el.replaceWith(next);
     const newArea = next.querySelector<HTMLTextAreaElement>("textarea");

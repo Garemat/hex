@@ -23,7 +23,7 @@ pub struct Daemon {
     /// Pieces of work (plan, review, build) and their stages.
     pub(crate) works: works::Works,
     pub(crate) teams: teams::Teams,
-    socket_addr: String,
+    pub(crate) socket_addr: String,
     /// Actions waiting for the user to allow them.
     pub(crate) approvals: approvals::Approvals,
     /// Connected GUI windows (they show approval cards).
@@ -351,12 +351,13 @@ impl Daemon {
         &self,
         spell: &crate::spells::Spell,
         spawn: SpawnRequest,
+        start: Start,
         extra: Vec<String>,
     ) -> Result<SessionInfo, String> {
         let session = Session::spawn(
             spell,
             spawn,
-            Start::new(),
+            start,
             extra,
             &self.socket_addr,
             self.events.clone(),

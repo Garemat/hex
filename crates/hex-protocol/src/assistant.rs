@@ -51,6 +51,19 @@ pub fn team_specs() -> Vec<ToolSpec> {
     ]
 }
 
+/// The one tool for a second-opinion reviewer (hexd mcp --review).
+pub fn review_specs() -> Vec<ToolSpec> {
+    vec![ToolSpec {
+        name: "save_review",
+        description: "Hand your finished review back to the planner. Send the whole review once, when you're done; hex then closes this session.",
+        schema: json!({
+            "type": "object",
+            "properties": {"review": {"type": "string", "description": "The full review, in markdown."}},
+            "required": ["review"],
+        }),
+    }]
+}
+
 /// Tools that only read sessions.
 pub fn is_read(name: &str) -> bool {
     matches!(
@@ -206,6 +219,7 @@ pub fn describe(name: &str, input: &Value, sessions: &[SessionInfo]) -> String {
         }
         "send_prompt" => format!("Asked to send a message to {}", session()),
         "save_plan" => "Saved the plan".into(),
+        "save_review" => "Saved the review".into(),
         "build_from_plan" => "Asked to start building from the plan".into(),
         "second_opinion" => "Asked for a second opinion on the plan".into(),
         other => format!("Used {other}"),

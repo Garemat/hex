@@ -27,10 +27,15 @@ pub struct Scope {
     /// For an agent in a team session: only the team tools (`save_plan`),
     /// which act on that session's own folder.
     pub team: bool,
+    /// For a second-opinion reviewer: only `save_review`.
+    pub review: bool,
 }
 
 impl Scope {
     fn tools(self) -> Vec<assistant::ToolSpec> {
+        if self.review {
+            return assistant::review_specs();
+        }
         if self.team {
             // No second_opinion when settings turn the second pass off.
             let second = crate::second::Policy::load().when != crate::second::When::Never;
@@ -149,6 +154,7 @@ mod tests {
             Scope {
                 read_only: false,
                 team: false,
+                review: false,
             },
         )
         .await
@@ -161,6 +167,7 @@ mod tests {
             Scope {
                 read_only: true,
                 team: false,
+                review: false,
             },
         )
         .await
@@ -182,7 +189,7 @@ mod tests {
         );
         let call = handle(
             &json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "send_prompt", "arguments": {}}}),
-            Scope { read_only: true, team: false },
+            Scope { read_only: true, team: false, review: false },
         )
         .await
         .unwrap();
