@@ -40,7 +40,7 @@ pub fn find(cwd: &Path) -> Instructions {
 }
 
 fn find_with(cwd: &Path, managed: &Path, user: Option<&Path>, home: Option<&Path>) -> Instructions {
-    let cwd = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
+    let cwd = dunce::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
     let mut top: Vec<(PathBuf, Scope)> = vec![(managed.to_path_buf(), Scope::Managed)];
     if let Some(user) = user {
         top.push((user.join("CLAUDE.md"), Scope::User));
@@ -119,7 +119,7 @@ fn add(
     if !path.is_file() {
         return;
     }
-    let real = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let real = dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     if !seen.insert(real) {
         return;
     }
@@ -231,7 +231,7 @@ mod tests {
     #[test]
     fn stack_in_load_order() {
         let t = tempfile::tempdir().unwrap();
-        let root = t.path().canonicalize().unwrap();
+        let root = dunce::canonicalize(t.path()).unwrap();
         let (user, home, project) = (root.join("u"), root.join("h"), root.join("p"));
         let cwd = project.join("sub");
         std::fs::create_dir_all(&cwd).unwrap();

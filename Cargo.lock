@@ -1701,6 +1701,7 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "dirs 6.0.0",
+ "dunce",
  "futures",
  "hex-protocol",
  "interprocess",

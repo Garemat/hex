@@ -11,6 +11,13 @@ use std::{
 };
 
 /// `None` when `dir` isn't inside a git checkout (or git isn't installed).
+/// A path printed by git, in this platform's canonical form (on Windows git
+/// prints `C:/x`; `dunce` gives `C:\x` rather than `\\?\C:\x`).
+fn git_path(s: &str) -> PathBuf {
+    let p = PathBuf::from(s);
+    dunce::canonicalize(&p).unwrap_or(p)
+}
+
 pub fn detect(dir: &Path) -> Option<RepoInfo> {
     let out = git(
         dir,
@@ -22,8 +29,8 @@ pub fn detect(dir: &Path) -> Option<RepoInfo> {
         ],
     )?;
     let mut lines = out.lines();
-    let worktree = PathBuf::from(lines.next()?);
-    let common = PathBuf::from(lines.next()?);
+    let worktree = git_path(lines.next()?);
+    let common = git_path(lines.next()?);
     // `<clone>/.git` for normal clones; a bare repo's common dir is the repo itself.
     let root = if common.file_name().is_some_and(|n| n == ".git") {
         common.parent()?.to_path_buf()
@@ -127,7 +134,7 @@ pub fn details(path: &Path) -> anyhow::Result<RepoDetails> {
         let mut path = None;
         for line in list.lines() {
             if let Some(p) = line.strip_prefix("worktree ") {
-                path = Some(PathBuf::from(p));
+                path = Some(git_path(p));
             } else if let Some(b) = line.strip_prefix("branch refs/heads/")
                 && let Some(p) = path.take()
             {
@@ -280,7 +287,7 @@ mod tests {
     fn worktrees_resolve_to_their_main_clone() {
         let tmp = tempfile::tempdir().unwrap();
         // Canonical: macOS tempdirs live behind a /var -> /private/var symlink.
-        let base = tmp.path().canonicalize().unwrap();
+        let base = dunce::canonicalize(tmp.path()).unwrap();
         let main = base.join("proj");
         std::fs::create_dir(&main).unwrap();
         run(&main, &["init", "-q", "-b", "main"]);
@@ -308,7 +315,7 @@ mod tests {
     /// `base/proj` with one commit on main.
     fn project() -> (tempfile::TempDir, PathBuf, PathBuf) {
         let tmp = tempfile::tempdir().unwrap();
-        let base = tmp.path().canonicalize().unwrap();
+        let base = dunce::canonicalize(tmp.path()).unwrap();
         let main = base.join("proj");
         std::fs::create_dir(&main).unwrap();
         run(&main, &["init", "-q", "-b", "main"]);
