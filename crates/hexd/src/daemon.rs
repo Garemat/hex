@@ -1,9 +1,17 @@
-use crate::{repo, session::Session, spells::Spells, workspace};
+use crate::{
+    repo,
+    restore::{self, Saved},
+    session::{self, Session, Start},
+    spells::{Resume, Spells},
+    workspace,
+};
 use futures::{SinkExt, StreamExt};
-use hex_protocol::{ClientMsg, DaemonMsg, PROTOCOL_VERSION, SessionId, SessionInfo, transport};
+use hex_protocol::{
+    ClientMsg, DaemonMsg, PROTOCOL_VERSION, SessionId, SessionInfo, SpawnRequest, transport,
+};
 use interprocess::local_socket::tokio::Stream;
 use parking_lot::Mutex;
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 use tokio::{
     sync::{broadcast, mpsc},
     task::JoinHandle,
@@ -14,6 +22,8 @@ pub struct Daemon {
     socket_addr: String,
     sessions: Mutex<HashMap<SessionId, Arc<Session>>>,
     workspace: workspace::Store,
+    /// Live sessions on disk, for restore after a restart.
+    manifest: restore::Manifest,
     /// Session lifecycle events, fanned out to every client.
     events: broadcast::Sender<DaemonMsg>,
 }
@@ -41,15 +51,93 @@ fn blocking(
 }
 
 impl Daemon {
+    /// Start the daemon, bringing back the previous hexd's sessions. Must run
+    /// inside the tokio runtime.
     pub fn new(spells: Spells, socket_addr: String) -> Arc<Self> {
         let (events, _) = broadcast::channel(256);
-        Arc::new(Self {
+        let (manifest, saved) = restore::Manifest::load();
+        let daemon = Arc::new(Self {
             spells,
             socket_addr,
             sessions: Mutex::default(),
             workspace: workspace::Store::load(),
+            manifest,
             events,
-        })
+        });
+        daemon.restore(&saved);
+        daemon.save_manifest();
+        tokio::spawn(daemon.clone().keep_manifest());
+        daemon
+    }
+
+    /// Respawn saved sessions under their old ids.
+    fn restore(&self, saved: &[Saved]) {
+        for s in saved {
+            let Some(spell) = self.spells.get(&s.spell) else {
+                tracing::warn!(id = %s.id, spell = %s.spell, "not restoring: spell is gone");
+                continue;
+            };
+            if s.cwd.as_deref().is_some_and(|cwd| !cwd.is_dir()) {
+                tracing::info!(id = %s.id, "not restoring: its folder is gone");
+                continue;
+            }
+            let resume = match spell.resume() {
+                Resume::None => continue,
+                Resume::Rerun => None,
+                Resume::Claude => restore::claude_conversation(s, saved),
+            };
+            let req = SpawnRequest {
+                spell: s.spell.clone(),
+                cwd: s.cwd.clone(),
+                cols: s.cols,
+                rows: s.rows,
+            };
+            let start = Start {
+                id: s.id,
+                resume: resume.clone(),
+            };
+            match Session::spawn(spell, req, start, &self.socket_addr, self.events.clone()) {
+                Ok(session) => {
+                    tracing::info!(id = %s.id, spell = %s.spell, ?resume, "restored session");
+                    self.sessions.lock().insert(s.id, session);
+                }
+                Err(e) => tracing::warn!(id = %s.id, "restore failed: {e:#}"),
+            }
+        }
+    }
+
+    fn save_manifest(&self) {
+        let now = session::now_ms();
+        let mut live: Vec<(SessionInfo, (u16, u16))> = self
+            .sessions
+            .lock()
+            .values()
+            .map(|s| (s.info(), s.size()))
+            .filter(|(info, _)| restore::keep(info, now))
+            .collect();
+        live.sort_by_key(|(info, _)| info.created_ms);
+        let saved: Vec<Saved> = live
+            .iter()
+            .map(|(info, size)| Saved::of(info, *size))
+            .collect();
+        self.manifest.save(&saved);
+    }
+
+    /// Save the manifest shortly after every session event, and every few
+    /// seconds so exited sessions age out of it.
+    async fn keep_manifest(self: Arc<Self>) {
+        let mut events = self.events.subscribe();
+        loop {
+            let event = tokio::time::timeout(Duration::from_secs(2), events.recv()).await;
+            if let Ok(Err(broadcast::error::RecvError::Closed)) = event {
+                return;
+            }
+            if event.is_ok() {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+            let daemon = self.clone();
+            let _ = tokio::task::spawn_blocking(move || daemon.save_manifest()).await;
+        }
     }
 
     fn publish(&self, msg: DaemonMsg) {
@@ -161,7 +249,13 @@ impl Daemon {
                     });
                     return;
                 };
-                match Session::spawn(spell, spawn, &self.socket_addr, self.events.clone()) {
+                match Session::spawn(
+                    spell,
+                    spawn,
+                    Start::new(),
+                    &self.socket_addr,
+                    self.events.clone(),
+                ) {
                     Ok(session) => {
                         let info = session.info();
                         tracing::info!(id = %info.id, spell = %info.spell, "spawned session");

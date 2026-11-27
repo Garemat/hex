@@ -19,6 +19,12 @@ args = ["-c", "read line; echo got-$line; exec cat"]
 [spells.osc]
 cmd = "/bin/sh"
 args = ["-c", "stty raw -echo; printf '\\033]7501;?\\007'; head -c 10 >/dev/null; printf '\\033]7501;state=blocked:app=t:kind=permission:msg=QmFzaA==\\033\\\\'; exec cat"]
+
+# Stands in for Claude Code: shows the conversation args hexd passes.
+[spells.argv]
+cmd = "/bin/sh"
+args = ["-c", "echo args:$*; exec cat", "sh"]
+resume = "claude"
 "#;
 
 struct Daemon {
@@ -58,6 +64,7 @@ async fn start_in(dir: tempfile::TempDir) -> Daemon {
         .env("XDG_CONFIG_HOME", dir.path())
         .env("HEX_STATE_DIR", dir.path().join("state"))
         .env("HEX_LOGIN_ENV", "0")
+        .env("CLAUDE_CONFIG_DIR", dir.path().join("claude"))
         .stdout(Stdio::null())
         .stderr(if std::env::var_os("HEXD_TEST_LOG").is_some() {
             Stdio::inherit()
@@ -308,4 +315,129 @@ async fn program_status_osc_drives_state() {
             reason: Some("Bash".into())
         }
     );
+}
+
+async fn spawn(
+    r: &mut transport::Reader,
+    w: &mut transport::Writer,
+    req: u64,
+    spell: &str,
+    cwd: &std::path::Path,
+) -> SessionId {
+    send(
+        w,
+        ClientMsg::Spawn {
+            req,
+            spawn: SpawnRequest {
+                spell: spell.into(),
+                cwd: Some(cwd.to_path_buf()),
+                cols: 80,
+                rows: 24,
+            },
+        },
+    )
+    .await;
+    expect(r, |m| match m {
+        DaemonMsg::Spawned { req: q, session } if q == req => Some(session.id),
+        DaemonMsg::Error { message, .. } => panic!("{message}"),
+        _ => None,
+    })
+    .await
+}
+
+#[tokio::test]
+async fn sessions_come_back_after_a_restart() {
+    let d = start().await;
+    let root = d.dir.as_ref().unwrap().path().to_path_buf();
+    let work = root.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let (mut r, mut w) = transport::connect_to(&d.addr).await.unwrap();
+
+    // A new Claude-style session is told its conversation id: the session id.
+    let agent = spawn(&mut r, &mut w, 1, "argv", &work).await;
+    send(&mut w, ClientMsg::Attach { session: agent }).await;
+    expect_output(&mut r, agent, &format!("args:--session-id {agent}")).await;
+    let shell = spawn(&mut r, &mut w, 2, "echo", &work).await;
+
+    // Pretend Claude wrote that conversation's transcript (in its own folder naming).
+    let key: String = work
+        .canonicalize()
+        .unwrap()
+        .to_string_lossy()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let transcripts = root.join("claude/projects").join(key);
+    std::fs::create_dir_all(&transcripts).unwrap();
+    std::fs::write(transcripts.join(format!("{agent}.jsonl")), "{}\n").unwrap();
+
+    // Wait for both to reach the manifest, then restart hexd.
+    let manifest = root.join("state/sessions.json");
+    for _ in 0..50 {
+        let text = std::fs::read_to_string(&manifest).unwrap_or_default();
+        if text.contains(&agent.to_string()) && text.contains(&shell.to_string()) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    drop((r, w));
+    let d = d.restart().await;
+    let (mut r, mut w) = transport::connect_to(&d.addr).await.unwrap();
+
+    // Same ids, same folder; the agent resumes its conversation.
+    send(&mut w, ClientMsg::ListSessions).await;
+    let sessions = expect(&mut r, |m| match m {
+        DaemonMsg::Sessions { sessions } => Some(sessions),
+        _ => None,
+    })
+    .await;
+    let mut ids: Vec<_> = sessions.iter().map(|s| s.id).collect();
+    ids.sort_by_key(|id| id.to_string());
+    let mut want = vec![agent, shell];
+    want.sort_by_key(|id| id.to_string());
+    assert_eq!(ids, want);
+    assert!(
+        sessions
+            .iter()
+            .all(|s| s.cwd.as_deref() == Some(work.as_path()))
+    );
+    send(&mut w, ClientMsg::Attach { session: agent }).await;
+    expect_output(&mut r, agent, &format!("args:--resume {agent}")).await;
+
+    // A session that exits on its own stays gone after the next restart.
+    send(&mut w, ClientMsg::Attach { session: shell }).await;
+    send(
+        &mut w,
+        ClientMsg::Input {
+            session: shell,
+            data: b"x\n".to_vec(),
+        },
+    )
+    .await;
+    expect_output(&mut r, shell, "got-x").await;
+    send(
+        &mut w,
+        ClientMsg::Input {
+            session: shell,
+            data: vec![4],
+        },
+    )
+    .await;
+    for _ in 0..80 {
+        let text = std::fs::read_to_string(&manifest).unwrap_or_default();
+        if !text.contains(&shell.to_string()) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    drop((r, w));
+    let d = d.restart().await;
+    let (mut r, mut w) = transport::connect_to(&d.addr).await.unwrap();
+    send(&mut w, ClientMsg::ListSessions).await;
+    let sessions = expect(&mut r, |m| match m {
+        DaemonMsg::Sessions { sessions } => Some(sessions),
+        _ => None,
+    })
+    .await;
+    assert_eq!(sessions.iter().map(|s| s.id).collect::<Vec<_>>(), [agent]);
 }

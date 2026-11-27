@@ -13,7 +13,7 @@ pub struct Store {
     current: Mutex<Workspace>,
 }
 
-fn state_dir() -> Option<PathBuf> {
+pub fn state_dir() -> Option<PathBuf> {
     match std::env::var_os(ENV_STATE_DIR) {
         Some(dir) if !dir.is_empty() => Some(dir.into()),
         _ => dirs::data_local_dir().map(|d| d.join("hex")),
