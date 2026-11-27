@@ -112,6 +112,14 @@ export interface RepoDetails {
 export interface SpellInfo {
   name: string;
   description: string | null;
+  /** It can run teams (Claude Code, Codex). */
+  teams?: boolean;
+}
+
+/** A team a session can start as: a lead with agents on their own models. */
+export interface TeamInfo {
+  name: string;
+  description: string;
 }
 
 export type SplitDir = "row" | "col";
@@ -147,7 +155,7 @@ export interface Workspace {
 export type DaemonEvent =
   | { type: "welcome"; version: number; daemon_pid: number; build?: string }
   | { type: "sessions"; sessions: SessionInfo[] }
-  | { type: "spells"; spells: SpellInfo[] }
+  | { type: "spells"; spells: SpellInfo[]; teams?: TeamInfo[] }
   | { type: "session_updated"; session: SessionInfo }
   | { type: "session_removed"; session: string }
   | { type: "error"; req: number | null; message: string }

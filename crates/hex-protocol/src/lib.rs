@@ -317,6 +317,16 @@ pub enum SplitDir {
 pub struct SpellInfo {
     pub name: String,
     pub description: Option<String>,
+    /// It can run teams (Claude Code, Codex).
+    #[serde(default)]
+    pub teams: bool,
+}
+
+/// A team a session can start as: a lead with agents on their own models.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TeamInfo {
+    pub name: String,
+    pub description: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -333,6 +343,9 @@ pub struct SpawnRequest {
     pub effort: Option<String>,
     #[serde(default)]
     pub prompt: Option<String>,
+    /// Start as this team (see hexd's `teams.rs`).
+    #[serde(default)]
+    pub team: Option<String>,
 }
 
 /// An action waiting for the user to allow it: something a model asked
@@ -447,6 +460,10 @@ pub enum ClientMsg {
         /// Who is asking, shown on approval cards.
         #[serde(default)]
         caller: String,
+        /// The session asking, when it's an agent in one (its tools act on
+        /// its own folder, e.g. `save_plan`).
+        #[serde(default)]
+        session: Option<SessionId>,
     },
     /// Allow or refuse a pending [`Approval`].
     Approve {
@@ -508,6 +525,8 @@ pub enum DaemonMsg {
     },
     Spells {
         spells: Vec<SpellInfo>,
+        #[serde(default)]
+        teams: Vec<TeamInfo>,
     },
     Spawned {
         req: u64,

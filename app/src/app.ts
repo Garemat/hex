@@ -2,12 +2,13 @@
 // dialog) read from and call into. Implemented in main.ts.
 
 import type { Preset, Zone } from "./layout";
-import type { Layout, SessionInfo, SpellInfo, Workspace } from "./protocol";
+import type { Layout, SessionInfo, SpellInfo, TeamInfo, Workspace } from "./protocol";
 import type { Terminals } from "./terminals";
 
 export interface App {
   sessions: Map<string, SessionInfo>;
   spells: SpellInfo[];
+  teams: TeamInfo[];
   ws: Workspace;
   /** Sessions that went idle or started waiting while you weren't looking at them. */
   unseen: Set<string>;

@@ -3,7 +3,7 @@ use crate::{
     restore::{self, Saved},
     session::{self, Session, Start},
     spells::{Resume, Spells},
-    tools, workspace,
+    teams, tools, workspace,
 };
 use anyhow::Context;
 use futures::{SinkExt, StreamExt};
@@ -20,6 +20,7 @@ use tokio::{
 
 pub struct Daemon {
     pub(crate) spells: Spells,
+    pub(crate) teams: teams::Teams,
     socket_addr: String,
     /// Actions waiting for the user to allow them.
     pub(crate) approvals: approvals::Approvals,
@@ -86,6 +87,7 @@ impl Daemon {
         let (manifest, saved) = restore::Manifest::load();
         let daemon = Arc::new(Self {
             spells,
+            teams: teams::Teams::load(),
             claude: claude_code::ClaudeCode::new(socket_addr.clone()),
             approvals: approvals::Approvals::default(),
             windows: Default::default(),
@@ -119,7 +121,7 @@ impl Daemon {
                 Resume::Rerun => None,
                 Resume::Claude => restore::claude_conversation(s),
             };
-            let req = SpawnRequest {
+            let mut req = SpawnRequest {
                 spell: s.spell.clone(),
                 cwd: s.cwd.clone(),
                 cols: s.cols,
@@ -127,12 +129,28 @@ impl Daemon {
                 model: s.model.clone(),
                 effort: s.effort.clone(),
                 prompt: None,
+                team: s.team.clone(),
             };
             let start = Start {
                 id: s.id,
                 resume: resume.clone(),
             };
-            match Session::spawn(spell, req, start, &self.socket_addr, self.events.clone()) {
+            let extra = match self.team_args(&mut req, s.id) {
+                Ok(extra) => extra,
+                Err(e) => {
+                    tracing::warn!(id = %s.id, "restoring without its team: {e}");
+                    req.team = None;
+                    Vec::new()
+                }
+            };
+            match Session::spawn(
+                spell,
+                req,
+                start,
+                extra,
+                &self.socket_addr,
+                self.events.clone(),
+            ) {
                 Ok(session) => {
                     tracing::info!(id = %s.id, spell = %s.spell, ?resume, "restored session");
                     self.sessions.lock().insert(s.id, session);
@@ -217,16 +235,49 @@ impl Daemon {
         self.windows.load(std::sync::atomic::Ordering::SeqCst) > 0
     }
 
+    /// The team's model, effort and arguments for a session about to start
+    /// as `spawn.team` (the request's own model and effort win).
+    fn team_args(
+        &self,
+        spawn: &mut SpawnRequest,
+        session: SessionId,
+    ) -> Result<Vec<String>, String> {
+        let Some(team) = spawn.team.clone() else {
+            return Ok(Vec::new());
+        };
+        let program = self.spells.get(&spawn.spell).and_then(|s| s.program());
+        let folder = spawn
+            .cwd
+            .clone()
+            .or_else(dirs::home_dir)
+            .unwrap_or_default();
+        let launch = self.teams.launch(
+            &team,
+            program,
+            &teams::Ctx {
+                session,
+                socket: &self.socket_addr,
+                folder: &folder,
+            },
+        )?;
+        spawn.model = spawn.model.take().or(launch.model);
+        spawn.effort = spawn.effort.take().or(launch.effort);
+        Ok(launch.args)
+    }
+
     /// Start a session and announce it.
-    pub(crate) fn spawn_session(&self, spawn: SpawnRequest) -> Result<SessionInfo, String> {
+    pub(crate) fn spawn_session(&self, mut spawn: SpawnRequest) -> Result<SessionInfo, String> {
         let spell = self
             .spells
             .get(&spawn.spell)
             .ok_or_else(|| format!("unknown spell '{}'", spawn.spell))?;
+        let start = Start::new();
+        let extra = self.team_args(&mut spawn, start.id)?;
         let session = Session::spawn(
             spell,
             spawn,
-            Start::new(),
+            start,
+            extra,
             &self.socket_addr,
             self.events.clone(),
         )
@@ -372,6 +423,7 @@ impl Daemon {
             }),
             ClientMsg::ListSpells => reply(DaemonMsg::Spells {
                 spells: self.spells.infos(),
+                teams: self.teams.infos(),
             }),
             ClientMsg::Spawn { req, spawn } => reply(match self.spawn_session(spawn) {
                 Ok(session) => DaemonMsg::Spawned { req, session },
@@ -542,16 +594,18 @@ impl Daemon {
                 name,
                 input,
                 caller,
+                session,
             } if !hex_protocol::assistant::is_read(&name) => {
                 let daemon = self.clone();
                 let tx = tx.clone();
                 let gone = gone.clone();
                 tokio::spawn(async move {
                     let input = serde_json::from_str(&input).unwrap_or(serde_json::Value::Null);
-                    let (output, failed) = match daemon.act(&name, &input, &caller, gone).await {
-                        Ok(out) => (out, false),
-                        Err(e) => (e, true),
-                    };
+                    let (output, failed) =
+                        match daemon.act(&name, &input, &caller, session, gone).await {
+                            Ok(out) => (out, false),
+                            Err(e) => (e, true),
+                        };
                     let _ = tx.send(DaemonMsg::ToolOutput {
                         req,
                         output,

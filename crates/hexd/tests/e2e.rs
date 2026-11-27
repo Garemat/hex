@@ -67,7 +67,25 @@ async fn start_in(dir: tempfile::TempDir) -> Daemon {
 /// (and PATH), instead of an empty one.
 async fn start_with(dir: tempfile::TempDir, real_claude: bool) -> Daemon {
     std::fs::create_dir_all(dir.path().join("hex")).unwrap();
-    std::fs::write(dir.path().join("hex/spells.toml"), SPELLS).unwrap();
+    // A stand-in for Claude Code: a script called `claude` that shows its
+    // arguments (teams are worked out from the program's name).
+    let bin = dir.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let fake = bin.join("claude");
+    std::fs::write(
+        &fake,
+        "#!/bin/sh\nprintf 'args:'; printf '[%s]' \"$@\"; echo; exec cat\n",
+    )
+    .unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let spells = format!(
+        "{SPELLS}\n[spells.fakeclaude]\ncmd = {:?}\nresume = \"none\"\n",
+        fake.to_string_lossy()
+    );
+    std::fs::write(dir.path().join("hex/spells.toml"), spells).unwrap();
     let addr = dir.path().join("hexd.sock").to_string_lossy().into_owned();
 
     let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_hexd"));
@@ -186,12 +204,16 @@ async fn spawn_io_hooks_and_reattach() {
         },
     )
     .await;
+    // Other updates (output, activity) can come first; wait for the hook's.
     let updated = expect(&mut r, |m| match m {
-        DaemonMsg::SessionUpdated { session } if session.id == id => Some(session),
+        DaemonMsg::SessionUpdated { session }
+            if session.id == id && matches!(session.state, AgentState::NeedsAttention { .. }) =>
+        {
+            Some(session)
+        }
         _ => None,
     })
     .await;
-    assert!(matches!(updated.state, AgentState::NeedsAttention { .. }));
     assert_eq!(updated.agent_session_id.as_deref(), Some("abc"));
 
     // A new client (e.g. a restarted GUI) sees the session and gets scrollback.
@@ -658,6 +680,7 @@ async fn actions_wait_for_approval() {
         name: name.into(),
         input: input.to_string(),
         caller: "test".into(),
+        session: None,
     };
     // The echo spell can't take a prompt: refused before any card.
     send(
@@ -781,4 +804,122 @@ async fn actions_wait_for_approval() {
     })
     .await;
     assert_eq!(count, 1, "allowed once, refused once");
+}
+
+/// A session started as a team gets the team's lead model, agents and
+/// brief; an agent in it saves the plan through `hexd mcp --team`, which
+/// writes PLAN.md in the session's folder.
+#[tokio::test]
+async fn teams_launch_and_save_plans() {
+    let d = start().await;
+    let (mut r, mut w) = transport::connect_to(&d.addr).await.unwrap();
+    let root = d.dir.as_ref().unwrap().path().to_path_buf();
+    let folder = root.join("work");
+    std::fs::create_dir_all(&folder).unwrap();
+
+    send(&mut w, ClientMsg::ListSpells).await;
+    let (spells, teams) = expect(&mut r, |m| match m {
+        DaemonMsg::Spells { spells, teams } => Some((spells, teams)),
+        _ => None,
+    })
+    .await;
+    assert!(spells.iter().any(|s| s.name == "fakeclaude" && s.teams));
+    assert!(spells.iter().any(|s| s.name == "echo" && !s.teams));
+    assert!(teams.iter().any(|t| t.name == "plan"));
+
+    send(
+        &mut w,
+        ClientMsg::Spawn {
+            req: 1,
+            spawn: SpawnRequest {
+                spell: "fakeclaude".into(),
+                cwd: Some(folder.clone()),
+                cols: 200,
+                rows: 50,
+                prompt: Some("plan the SCM choice".into()),
+                team: Some("plan".into()),
+                ..SpawnRequest::default()
+            },
+        },
+    )
+    .await;
+    let id = expect(&mut r, |m| match m {
+        DaemonMsg::Spawned { req: 1, session } => Some(session.id),
+        DaemonMsg::Error { message, .. } => panic!("{message}"),
+        _ => None,
+    })
+    .await;
+    send(&mut w, ClientMsg::Attach { session: id }).await;
+    expect_output(&mut r, id, "[--append-system-prompt]").await;
+    send(
+        &mut w,
+        ClientMsg::ReadSession {
+            req: 2,
+            session: id,
+            what: hex_protocol::ReadWhat::Terminal,
+            limit: 50,
+            skip: 0,
+        },
+    )
+    .await;
+    let text = expect(&mut r, |m| match m {
+        DaemonMsg::SessionText {
+            req: 2, entries, ..
+        } => Some(entries.into_iter().map(|e| e.text).collect::<String>()),
+        _ => None,
+    })
+    .await;
+    assert!(folder.join(".claude/agents/hex-researcher.md").exists());
+    for want in [
+        "[--mcp-config]",
+        "[--model][opus]",
+        "[--effort][high]",
+        "[--disallowedTools][Edit,Write,NotebookEdit]",
+        "[plan the SCM choice]",
+    ] {
+        assert!(text.contains(want), "missing {want} in {text}");
+    }
+    assert!(
+        text.ends_with("[plan the SCM choice]"),
+        "the prompt comes last: {text}"
+    );
+
+    // An agent in that session saves the plan through hex's team MCP server.
+    let mut mcp = tokio::process::Command::new(env!("CARGO_BIN_EXE_hexd"))
+        .args(["mcp", "--team"])
+        .env("HEX_SOCKET", &d.addr)
+        .env("HEX_SESSION_ID", id.to_string())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    let mut stdin = mcp.stdin.take().unwrap();
+    let call = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {"name": "save_plan", "arguments": {"plan": "# SCM\n\nUse GitHub."}}});
+    stdin
+        .write_all(format!("{call}\n").as_bytes())
+        .await
+        .unwrap();
+    let mut lines = tokio::io::BufReader::new(mcp.stdout.take().unwrap()).lines();
+    let reply: serde_json::Value = serde_json::from_str(
+        &timeout(Duration::from_secs(5), lines.next_line())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(reply["result"]["isError"], false, "{reply}");
+    assert!(
+        reply["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("revision 1")
+    );
+    assert_eq!(
+        std::fs::read_to_string(folder.join("PLAN.md")).unwrap(),
+        "# SCM\n\nUse GitHub.\n"
+    );
+    let _ = mcp.kill().await;
 }

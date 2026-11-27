@@ -84,7 +84,7 @@ fn which_cmd() -> bool {
 /// This hexd's binary, for `hexd mcp`. Once the file is replaced (a
 /// rebuild or an update), Linux reports the running one as
 /// "<path> (deleted)"; the new binary at the path speaks the same tools.
-fn hexd_exe() -> std::io::Result<PathBuf> {
+pub fn hexd_exe() -> std::io::Result<PathBuf> {
     let exe = std::env::current_exe()?;
     Ok(
         match exe.to_str().and_then(|s| s.strip_suffix(" (deleted)")) {

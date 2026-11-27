@@ -13,10 +13,12 @@ mod instructions;
 mod login_env;
 mod mcp;
 mod osc;
+mod plans;
 mod repo;
 mod restore;
 mod session;
 mod spells;
+mod teams;
 mod tools;
 mod transcript;
 mod trust;
@@ -37,10 +39,14 @@ fn main() -> anyhow::Result<()> {
             .build()?
             .block_on(mcp::serve(mcp::Scope {
                 read_only: std::env::args().any(|a| a == "--read-only"),
+                team: std::env::args().any(|a| a == "--team"),
             }));
     }
     // SAFETY: no other threads exist yet; the tokio runtime starts below.
-    unsafe { login_env::adopt() };
+    unsafe {
+        login_env::adopt();
+        forget_parent_agent();
+    }
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?
@@ -76,6 +82,32 @@ async fn run() -> anyhow::Result<()> {
             }
             Err(e) => tracing::warn!("accept failed: {e}"),
         }
+    }
+}
+
+/// Markers Claude Code sets on processes it runs. If hexd was started from
+/// inside a Claude session, sessions would inherit them and Claude would
+/// treat each one as its child: no transcript, no `--agents`. User settings
+/// (`CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_USE_BEDROCK`, ...) are kept.
+const PARENT_AGENT_MARKERS: &[&str] = &[
+    "CLAUDECODE",
+    "CLAUDE_CODE_CHILD_SESSION",
+    "CLAUDE_CODE_ENTRYPOINT",
+    "CLAUDE_CODE_EXECPATH",
+    "CLAUDE_CODE_MESSAGING_SOCKET",
+    "CLAUDE_CODE_MESSAGING_TOKEN",
+    "CLAUDE_CODE_SESSION_ATTENDED",
+    "CLAUDE_CODE_SESSION_ID",
+    "CLAUDE_EFFORT",
+    "CLAUDE_PID",
+];
+
+/// # Safety
+/// Call before any other thread starts.
+unsafe fn forget_parent_agent() {
+    for name in PARENT_AGENT_MARKERS {
+        // SAFETY: the caller guarantees no other threads are running.
+        unsafe { std::env::remove_var(name) };
     }
 }
 

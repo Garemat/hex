@@ -89,6 +89,10 @@ pub struct Options {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub prompt: Option<String>,
+    /// The team it was started as (kept for restore).
+    pub team: Option<String>,
+    /// Arguments the team adds (worked out at each launch).
+    pub extra: Vec<String>,
 }
 
 impl Options {
@@ -102,6 +106,8 @@ impl Options {
             model: keep(&req.model),
             effort: keep(&req.effort),
             prompt: keep(&req.prompt),
+            team: keep(&req.team),
+            extra: Vec::new(),
         }
     }
 }
@@ -221,11 +227,12 @@ impl Spell {
                 let mut cmd = CommandBuilder::new(program);
                 cmd.args(&self.def.args);
                 cmd.args(self.launch_args(launch));
+                cmd.args(&options.extra);
                 cmd.args(extra);
                 cmd
             }
-            None if !extra.is_empty() => {
-                anyhow::bail!("a shell can't be started with a model or prompt")
+            None if !extra.is_empty() || !options.extra.is_empty() => {
+                anyhow::bail!("a shell can't be started with a model, prompt or team")
             }
             None => CommandBuilder::new_default_prog(),
         };
@@ -249,6 +256,7 @@ impl Spells {
             .map(|s| SpellInfo {
                 name: s.name.clone(),
                 description: s.def.description.clone(),
+                teams: crate::teams::supports(s.program()),
             })
             .collect()
     }

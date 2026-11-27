@@ -332,6 +332,48 @@ they're idle, so a message never lands in a shell or a permission prompt.
 The cards are consent, not a sandbox: they stop a model from acting
 without you, but any program running as you can reach hexd anyway.
 
+### Teams
+
+A session can start as a **team**: a lead with a brief and a few agents it
+can hand work to, each on its own model. Pick one in the cast dialog, or
+ask the assistant ("plan out which SCM provider to use"). Built in:
+
+- **plan**: plan work before building it. The lead runs on the planner
+  model (Opus by default) at high effort, doesn't edit code, and saves the
+  plan with hex's `save_plan` tool, which writes `PLAN.md` and keeps every
+  revision. A cheap researcher (Haiku) handles specific lookups.
+- **build**: build with a planner on hand. Big or unclear work goes to a
+  planning agent first, keeping the build session's context clean.
+
+Teams work the same on Claude Code and Codex. hex writes the agents into
+the session folder (`.claude/agents/hex-*.md`, `.codex/agents/hex-*.toml`,
+kept out of commits via `.git/info/exclude`), adds the brief, and gives
+the session hex's MCP server for `save_plan`. Models are named by role, so
+switching vendor or model is one line. `~/.config/hex/teams.toml` maps
+roles and adds or replaces teams:
+
+```toml
+[models.claude]
+planner = "opus"
+builder = "sonnet"
+quick = "haiku"
+
+[models.codex]          # unset: Codex uses its own default model
+planner = "gpt-5.5"
+
+[teams.review]
+description = "Review a change before merging"
+lead = { role = "planner", effort = "high" }
+read_only = true
+brief = "Review the current branch against main. Report problems by severity."
+
+[teams.review.agents.researcher]
+description = "Looks up library and API details."
+prompt = "Answer the question briefly, with sources."
+role = "quick"
+tools = "research"      # read | research | all
+```
+
 ### hex's tools over MCP
 
 `hexd mcp` serves the assistant's tools (list sessions, search them, read a

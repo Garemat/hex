@@ -188,6 +188,7 @@ impl DaemonClient {
                 name: name.to_owned(),
                 input: input.to_string(),
                 caller: "Ask hex".into(),
+                session: None,
             })
             .await?
         {

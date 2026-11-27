@@ -24,11 +24,24 @@ const PROTOCOL: &str = "2025-06-18";
 #[derive(Clone, Copy)]
 pub struct Scope {
     pub read_only: bool,
+    /// For an agent in a team session: only the team tools (`save_plan`),
+    /// which act on that session's own folder.
+    pub team: bool,
 }
 
 impl Scope {
+    fn tools(self) -> Vec<assistant::ToolSpec> {
+        if self.team {
+            return assistant::team_specs();
+        }
+        assistant::specs()
+            .into_iter()
+            .filter(|t| !self.read_only || assistant::is_read(t.name))
+            .collect()
+    }
+
     fn offers(self, tool: &str) -> bool {
-        !self.read_only || assistant::is_read(tool)
+        self.tools().iter().any(|t| t.name == tool)
     }
 }
 
@@ -60,7 +73,7 @@ async fn handle(msg: &Value, scope: Scope) -> Option<Value> {
         })),
         "ping" => Ok(json!({})),
         "tools/list" => Ok(json!({
-            "tools": assistant::specs().iter().filter(|t| scope.offers(t.name)).map(|t| json!({
+            "tools": scope.tools().iter().map(|t| json!({
                 "name": t.name, "description": t.description, "inputSchema": t.schema,
             })).collect::<Vec<_>>(),
         })),
@@ -69,7 +82,7 @@ async fn handle(msg: &Value, scope: Scope) -> Option<Value> {
             let outcome = if scope.offers(name) {
                 call(name, &params["arguments"]).await
             } else {
-                Ok((format!("{name} isn't available here (read-only)"), true))
+                Ok((format!("{name} isn't available here"), true))
             };
             let (text, failed) = match outcome {
                 Ok(r) => r,
@@ -97,6 +110,9 @@ async fn call(name: &str, input: &Value) -> anyhow::Result<(String, bool)> {
         name: name.to_owned(),
         input: input.to_string(),
         caller: std::env::var("HEX_MCP_CALLER").unwrap_or_else(|_| "An MCP client".into()),
+        session: std::env::var(hex_protocol::ENV_SESSION_ID)
+            .ok()
+            .and_then(|id| id.parse().ok()),
     };
     writer.send(transport::encode(&msg)?).await?;
     while let Some(frame) = reader.next().await {
@@ -123,14 +139,24 @@ mod tests {
     use super::*;
 
     async fn handle_all(msg: &Value) -> Option<Value> {
-        handle(msg, Scope { read_only: false }).await
+        handle(
+            msg,
+            Scope {
+                read_only: false,
+                team: false,
+            },
+        )
+        .await
     }
 
     #[tokio::test]
     async fn read_only_hides_the_write_tools() {
         let list = handle(
             &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}),
-            Scope { read_only: true },
+            Scope {
+                read_only: true,
+                team: false,
+            },
         )
         .await
         .unwrap();
@@ -151,7 +177,7 @@ mod tests {
         );
         let call = handle(
             &json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "send_prompt", "arguments": {}}}),
-            Scope { read_only: true },
+            Scope { read_only: true, team: false },
         )
         .await
         .unwrap();

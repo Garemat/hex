@@ -3,8 +3,28 @@
 Design notes for the assistant's write tools and for starting work with
 the right models: a planning session that keeps its main context clean,
 a handoff from plan to build, and choosing models without locking into
-one vendor. Status: step 1 (approvals and the action tools) is built;
-the rest is planned for v0.2.
+one vendor. Status: steps 1 (approvals and the action tools) and 2
+(teams and `save_plan`, on Claude Code and Codex) are built; the rest is
+planned for v0.2.
+
+Learned while building step 2:
+
+- Claude Code 2.1.326 honours `--agents` only with `--print`; interactive
+  sessions ignore it. Both adapters therefore write agent files into the
+  session folder (`.claude/agents/hex-*.md`, `.codex/agents/hex-*.toml`),
+  excluded from git through `.git/info/exclude`.
+- A session inheriting Claude Code's own process markers
+  (`CLAUDE_CODE_CHILD_SESSION` and the like, when hexd was started from a
+  Claude session) runs as Claude's child: no transcript, no agents. hexd
+  drops those markers at startup.
+- Claude's list-taking flags (`--mcp-config`, `--allowedTools`, ...)
+  swallow a trailing prompt, so team arguments end with
+  `--append-system-prompt`, which takes one value.
+- Codex only starts MCP servers in trusted folders, and asks before
+  calling MCP tools; hex sets
+  `mcp_servers.hex.tools.save_plan.approval_mode = "approve"` for its own
+  tool. In a read-only sandbox the model may assume it can't save a plan,
+  so the brief says hex writes the file.
 
 ## Goal
 

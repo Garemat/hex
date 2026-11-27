@@ -24,6 +24,19 @@ pub fn is_write(name: &str) -> bool {
     WRITE_TOOLS.contains(&name)
 }
 
+/// Tools for agents in a team session (hexd mcp --team).
+pub fn team_specs() -> Vec<ToolSpec> {
+    vec![ToolSpec {
+        name: "save_plan",
+        description: "Save the plan for this session's work. hex writes it to PLAN.md in the session's folder (it works even when your own workspace is read-only) and keeps each revision, so the next session (a builder) can start from it. Send the whole plan each time: goal, decisions and why, steps, risks, open questions. Then point to PLAN.md instead of repeating it.",
+        schema: json!({
+            "type": "object",
+            "properties": {"plan": {"type": "string", "description": "The full plan, in markdown."}},
+            "required": ["plan"],
+        }),
+    }]
+}
+
 /// Tools that only read sessions.
 pub fn is_read(name: &str) -> bool {
     matches!(
@@ -116,6 +129,7 @@ pub fn specs() -> Vec<ToolSpec> {
                     "model": {"type": "string", "description": "Model for the agent, as its CLI names it (e.g. 'opus', 'sonnet', 'haiku' for Claude Code)."},
                     "effort": {"type": "string", "description": "Effort level for the agent (low, medium, high, xhigh, max)."},
                     "prompt": {"type": "string", "description": "First message for the agent: a complete brief (goal, constraints, what's decided)."},
+                    "team": {"type": "string", "description": "Start as a team (Claude Code or Codex): 'plan' to plan work before building it (a strong model plans and saves PLAN.md, a cheap researcher does lookups), or 'build' to build with a planning agent on hand. A team sets its own model and effort; leave those out."},
                 },
             }),
         },
@@ -160,6 +174,7 @@ pub fn describe(name: &str, input: &Value, sessions: &[SessionInfo]) -> String {
             format!("Asked to start {what} in {place}")
         }
         "send_prompt" => format!("Asked to send a message to {}", session()),
+        "save_plan" => "Saved the plan".into(),
         other => format!("Used {other}"),
     }
 }

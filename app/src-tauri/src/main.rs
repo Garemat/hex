@@ -37,6 +37,7 @@ async fn spawn_session(
     cwd: Option<String>,
     cols: u16,
     rows: u16,
+    team: Option<String>,
 ) -> CmdResult<SessionInfo> {
     client
         .spawn(SpawnRequest {
@@ -44,6 +45,7 @@ async fn spawn_session(
             cwd: cwd.filter(|c| !c.is_empty()).map(Into::into),
             cols,
             rows,
+            team: team.filter(|t| !t.is_empty()),
             ..SpawnRequest::default()
         })
         .await

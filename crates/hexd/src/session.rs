@@ -67,6 +67,7 @@ impl Session {
         spell: &Spell,
         req: SpawnRequest,
         start: Start,
+        extra: Vec<String>,
         socket_addr: &str,
         events: broadcast::Sender<DaemonMsg>,
     ) -> anyhow::Result<Arc<Self>> {
@@ -86,7 +87,8 @@ impl Session {
         // When we pick the agent's conversation id, we know it from the start.
         let agent_session_id = (!spell.launch_args(launch).is_empty())
             .then(|| start.resume.clone().unwrap_or_else(|| id_text.clone()));
-        let options = crate::spells::Options::of(&req);
+        let mut options = crate::spells::Options::of(&req);
+        options.extra = extra;
         let mut cmd = spell.command(launch, &options)?;
         let cwd = req.cwd.clone().or_else(dirs::home_dir);
         if let Some(cwd) = &cwd {
@@ -130,6 +132,7 @@ impl Session {
         let session = Arc::new(Self {
             options: crate::spells::Options {
                 prompt: None,
+                extra: Vec::new(),
                 ..options
             },
             info: Mutex::new(info),

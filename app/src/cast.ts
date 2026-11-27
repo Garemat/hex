@@ -54,6 +54,7 @@ export function openCast(app: App, onCast: (s: SessionInfo) => void) {
     newBranch: "",
     existing: "",
     spell: app.spells.find((s) => s.name === "claude")?.name ?? app.spells[0]?.name ?? "",
+    team: "",
     busy: "",
     error: "",
   };
@@ -66,6 +67,8 @@ export function openCast(app: App, onCast: (s: SessionInfo) => void) {
   const modes = h("div.modes", { role: "radiogroup", "aria-label": "Branch" });
   const detail = h("div.detail");
   const spells = h("div.spells", { role: "radiogroup", "aria-label": "Spell" });
+  const teams = h("div.spells", { role: "radiogroup", "aria-label": "Team" });
+  const teamSet = h("fieldset", {}, h("legend", {}, "Team"), teams);
   const error = h("div.error", { role: "alert" });
   const go = h("button.btn.primary", { type: "submit" });
 
@@ -219,10 +222,27 @@ export function openCast(app: App, onCast: (s: SessionInfo) => void) {
       ),
     );
 
+    // Team: only for spells that can run one.
+    const canTeam = !!app.spells.find((s) => s.name === state.spell)?.teams && app.teams.length > 0;
+    if (!canTeam) state.team = "";
+    teamSet.hidden = !canTeam;
+    teams.replaceChildren(
+      pick("None", "Just the agent", state.team === "", () => {
+        state.team = "";
+        render();
+      }),
+      ...app.teams.map((t) =>
+        pick(t.name, t.description, state.team === t.name, () => {
+          state.team = t.name;
+          render();
+        }, t.description),
+      ),
+    );
+
     error.textContent = state.error;
     error.hidden = !state.error;
     const label = repo?.name ?? (state.folder ? basename(state.folder) : "~");
-    go.textContent = state.busy || `Cast ${state.spell} into ${label}`;
+    go.textContent = state.busy || `Cast ${state.spell}${state.team ? ` (${state.team} team)` : ""} into ${label}`;
     go.disabled = !ready || !!state.busy;
   }
 
@@ -253,7 +273,7 @@ export function openCast(app: App, onCast: (s: SessionInfo) => void) {
       }
       state.busy = "Casting…";
       render();
-      const session = await invoke<SessionInfo>("spawn_session", { spell: state.spell, cwd, cols: 80, rows: 24 });
+      const session = await invoke<SessionInfo>("spawn_session", { spell: state.spell, cwd, cols: 80, rows: 24, team: state.team || null });
       remember(repo?.root ?? state.folder ?? "");
       dlg.close();
       onCast(session);
@@ -301,6 +321,7 @@ export function openCast(app: App, onCast: (s: SessionInfo) => void) {
       h("fieldset", {}, h("legend", {}, "Where"), chips, search, results),
       h("fieldset", {}, h("legend", {}, "Branch"), modes, detail),
       h("fieldset", {}, h("legend", {}, "Spell"), spells),
+      teamSet,
       h("fieldset", {}, h("legend", {}, "Runtime"), runtime),
       error,
     ),

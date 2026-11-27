@@ -108,6 +108,7 @@ function focusedSession(): string | null {
 const app: App = {
   sessions,
   spells: [],
+  teams: [],
   ws: L.sanitize(null),
   unseen: new Set(),
   terminals: new Terminals(status, (id) => sessions.get(id)?.cwd ?? null),
@@ -322,6 +323,7 @@ function onDaemon(ev: DaemonEvent) {
   switch (ev.type) {
     case "spells":
       app.spells = ev.spells;
+      app.teams = ev.teams ?? [];
       break;
     case "sessions": {
       sessions.clear();

@@ -223,6 +223,29 @@ pub fn create_worktree(repo: &Path, branch: &str, new_branch: bool) -> anyhow::R
 }
 
 /// Run git, turning a failure into its stderr.
+/// Keep `pattern` out of commits in the repository holding `dir`, through
+/// its `.git/info/exclude` (local, never committed). Not a repository: no-op.
+pub fn exclude(dir: &Path, pattern: &str) -> anyhow::Result<()> {
+    let Ok(path) = run_git(dir, &["rev-parse", "--git-path", "info/exclude"]) else {
+        return Ok(());
+    };
+    let path = dir.join(path.trim());
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    if text.lines().any(|l| l.trim() == pattern) {
+        return Ok(());
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let sep = if text.is_empty() || text.ends_with('\n') {
+        ""
+    } else {
+        "\n"
+    };
+    std::fs::write(&path, format!("{text}{sep}{pattern}\n"))?;
+    Ok(())
+}
+
 /// Make `dir` a new git repository.
 pub fn init(dir: &Path) -> anyhow::Result<()> {
     run_git(dir, &["init", "--quiet"]).map(|_| ())

@@ -6,9 +6,10 @@
 //! the exact text), and what was shown is what runs.
 
 use crate::daemon::Daemon;
+use crate::plans;
 use crate::{approvals, repo, session::Session, spells::Options};
 use hex_protocol::{
-    AgentState, DaemonMsg, SessionInfo, SpawnRequest,
+    AgentState, DaemonMsg, SessionId, SessionInfo, SpawnRequest,
     assistant::{label, resolve, short},
 };
 use serde_json::Value;
@@ -96,6 +97,7 @@ struct Cast {
     create: bool,
     branch: Option<(String, bool)>,
     options: Options,
+    team: Option<String>,
 }
 
 impl Daemon {
@@ -105,6 +107,7 @@ impl Daemon {
         name: &str,
         input: &Value,
         caller: &str,
+        from: Option<SessionId>,
         gone: watch::Receiver<bool>,
     ) -> Result<String, String> {
         let infos: Vec<SessionInfo> = self.all_sessions().iter().map(|s| s.info()).collect();
@@ -157,6 +160,23 @@ impl Daemon {
                 let session = self.session(&info.id).ok_or("that session has closed")?;
                 type_message(&session, &message).await?;
                 Ok(format!("Sent to {}.", label(&info)))
+            }
+            "save_plan" => {
+                let from = from.ok_or("save_plan only works inside a session hex started")?;
+                let info = self.session(&from).ok_or("that session has closed")?.info();
+                let folder = info.cwd.clone().ok_or("this session has no folder")?;
+                let plan = input["plan"].as_str().unwrap_or_default().trim().to_owned();
+                if plan.is_empty() {
+                    return Err("the plan is empty".into());
+                }
+                let revision = tokio::task::spawn_blocking(move || plans::save(&folder, &plan))
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .map_err(|e| format!("couldn't save the plan: {e:#}"))?;
+                Ok(format!(
+                    "Saved as PLAN.md (revision {revision}) in {}. Refer to PLAN.md rather than repeating it.",
+                    info.cwd.as_deref().map(tilde).unwrap_or_default()
+                ))
             }
             other => Err(format!("there is no tool called {other}")),
         }
@@ -230,8 +250,24 @@ impl Daemon {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(str::to_owned),
+            ..Options::default()
         };
         spell.option_args(&options)?;
+        let team = text("team").map(str::to_owned);
+        if let Some(name) = &team {
+            if !crate::teams::supports(spell.program()) {
+                return Err(format!(
+                    "the {spell_name} spell can't run teams; use claude or codex"
+                ));
+            }
+            self.teams.get(name).ok_or_else(|| {
+                let names: Vec<String> = self.teams.infos().into_iter().map(|t| t.name).collect();
+                format!(
+                    "there's no team called {name}; there are: {}",
+                    names.join(", ")
+                )
+            })?;
+        }
 
         let (folder, create) = if let Some(name) = text("new_project") {
             (new_project_folder(&work_root(), name), true)
@@ -265,6 +301,7 @@ impl Daemon {
             create,
             branch,
             options,
+            team,
         })
     }
 
@@ -303,15 +340,36 @@ impl Daemon {
                 ),
             ));
         }
+        let program = spell.and_then(|s| s.program()).unwrap_or_default();
+        let team = cast
+            .team
+            .as_deref()
+            .and_then(|t| Some((t, self.teams.get(t)?)));
+        if let Some((name, def)) = team {
+            details.push(("Team".into(), format!("{name}: {}", def.description)));
+            let agents = self.teams.describe_agents(def, program);
+            if !agents.is_empty() {
+                details.push(("Agents".into(), agents));
+            }
+        }
+        // A team picks the lead's model and effort unless they were given.
+        let team_model = team.and_then(|(_, def)| self.teams.lead_model(def, program));
+        let team_effort = team.and_then(|(_, def)| def.lead.effort.clone());
+        let model = cast.options.model.clone().or(team_model);
+        let effort = cast.options.effort.clone().or(team_effort);
         for (label, value) in [
-            ("Model", &cast.options.model),
-            ("Effort", &cast.options.effort),
+            ("Model", &model),
+            ("Effort", &effort),
             ("First message", &cast.options.prompt),
         ] {
             if let Some(v) = value {
                 details.push((label.into(), v.clone()));
             }
         }
+        let what = match team {
+            Some((name, _)) => format!("{what} as the {name} team"),
+            None => what,
+        };
         (format!("Start {what} in {folder}"), details)
     }
 
@@ -322,6 +380,7 @@ impl Daemon {
             create,
             branch,
             options,
+            team,
         } = cast;
         let program = self
             .spells
@@ -353,6 +412,7 @@ impl Daemon {
             model: options.model,
             effort: options.effort,
             prompt: options.prompt,
+            team,
         })
     }
 }
