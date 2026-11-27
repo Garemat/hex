@@ -161,7 +161,7 @@ function detach(ws: Workspace, session: string, keep: Tab | null) {
 
 /** The session a piece of work shows at its stage: the builder once building, else the planner. */
 export function workFace(work: WorkInfo): string | null {
-  return work.stage === "building" || work.stage === "done" ? (work.builder ?? work.planner) : (work.planner ?? work.builder);
+  return work.stage === "building" || work.stage === "verifying" || work.stage === "done" ? (work.builder ?? work.planner) : (work.planner ?? work.builder);
 }
 
 /**
@@ -171,7 +171,7 @@ export function workFace(work: WorkInfo): string | null {
  */
 export function attachWork(ws: Workspace, work: WorkInfo): boolean {
   const face = workFace(work);
-  const members = [work.planner, work.reviewer, work.builder].filter((s): s is string => !!s);
+  const members = [work.planner, work.reviewer, work.builder, work.verifier].filter((s): s is string => !!s);
   for (const t of ws.tabs) {
     const p = panes(t.layout).find((q) => q.work === work.id) ?? panes(t.layout).find((q) => q.session !== null && members.includes(q.session));
     if (!p) continue;

@@ -116,8 +116,11 @@ pub enum Stage {
     Reconciling,
     /// The plan (and its review) is ready to read and build.
     Ready,
-    /// A builder is building it.
+    /// A builder is building it (or fixing what the verifier found).
     Building,
+    /// The builder said it's done; the verifier is checking the work,
+    /// beside it.
+    Verifying,
     /// The builder finished.
     Done,
 }
@@ -142,6 +145,16 @@ pub struct WorkInfo {
     /// That plan line had a second opinion (REVIEW.md).
     pub reviewed: bool,
     pub created_ms: u64,
+    /// The verifier, while it checks the build.
+    #[serde(default)]
+    pub verifier: Option<SessionId>,
+    /// Whether the build gets verified when the builder finishes (chosen at
+    /// Build).
+    #[serde(default)]
+    pub verify: bool,
+    /// The build was verified (once per build: the fixes aren't re-checked).
+    #[serde(default)]
+    pub verified: bool,
 }
 
 /// One model's share of a conversation's usage.
@@ -679,6 +692,9 @@ pub enum ClientMsg {
     BuildWork {
         req: u64,
         work: String,
+        /// Verify the build when it's done; `None` follows settings.
+        #[serde(default)]
+        verify: Option<bool>,
     },
     /// Allow or refuse a pending [`Approval`].
     Approve {

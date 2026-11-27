@@ -8,9 +8,13 @@
 //                 then the plan, with Build
 //   building      the builder (the planner has ended; the plan and review
 //                 are in the sidebar)
+//   verifying     the builder and the verifier, side by side; findings go
+//                 back to the builder, which then finishes once more
 
 import { invoke } from "@tauri-apps/api/core";
 import type { App } from "./app";
+import { runsAs } from "./agents";
+import { config } from "./config";
 import { buildDocPane } from "./docpane";
 import type { PaneNode, SessionInfo, Stage, WorkInfo } from "./protocol";
 import { cacheRing, contextChip, h, hexmark, modelChip, stateKey, stateText, toast } from "./ui";
@@ -22,6 +26,9 @@ const faces = new Map<string, Face>();
 const join = (folder: string, name: string) => `${folder.replace(/[\\/]+$/, "")}/${name}`;
 export const planPath = (w: WorkInfo) => join(w.folder, "PLAN.md");
 export const reviewPath = (w: WorkInfo) => join(w.folder, "REVIEW.md");
+export const verifyPath = (w: WorkInfo) => join(w.folder, "VERIFY.md");
+/** At "ready", whether Build also verifies (when settings say ask). */
+const verifyChoice = new Map<string, boolean>();
 
 const STAGE_TEXT: Record<Stage, string> = {
   planning: "Planning",
@@ -29,6 +36,7 @@ const STAGE_TEXT: Record<Stage, string> = {
   reconciling: "Folding in the review",
   ready: "Ready to build",
   building: "Building",
+  verifying: "Verifying",
   done: "Built",
 };
 
@@ -59,7 +67,11 @@ function stepper(w: WorkInfo): HTMLElement {
   if (w.reviewed || w.reviewer || w.stage === "reviewing") {
     steps.push({ name: "Review", state: w.stage === "reviewing" ? "now" : at(["planning"]) ? "todo" : "done" });
   }
-  steps.push({ name: "Build", state: w.stage === "building" ? "now" : w.stage === "done" ? "done" : "todo" });
+  const built = w.stage === "verifying" || w.stage === "done";
+  steps.push({ name: "Build", state: w.stage === "building" ? "now" : built ? "done" : "todo" });
+  if (w.verify || w.verified || w.stage === "verifying") {
+    steps.push({ name: "Verify", state: w.stage === "verifying" ? "now" : w.verified ? "done" : "todo" });
+  }
   return h(
     "ol.work-steps",
     { "aria-label": "Stage" },
@@ -71,7 +83,8 @@ export function buildWorkPane(app: App, node: PaneNode, w: WorkInfo, focused: bo
   const planner = w.planner ? app.sessions.get(w.planner) : undefined;
   const reviewer = w.reviewer ? app.sessions.get(w.reviewer) : undefined;
   const builder = w.builder ? app.sessions.get(w.builder) : undefined;
-  const current = w.stage === "building" || w.stage === "done" ? builder : planner;
+  const verifier = w.verifier ? app.sessions.get(w.verifier) : undefined;
+  const current = w.stage === "building" || w.stage === "verifying" || w.stage === "done" ? builder : planner;
   const el = h(`section.pane.work-pane.stage-${w.stage}${current ? `.st-${stateKey(current)}` : ""}${focused ? ".focused" : ""}`, {
     "data-pid": node.id,
     "data-work": w.id,
@@ -98,6 +111,15 @@ export function buildWorkPane(app: App, node: PaneNode, w: WorkInfo, focused: bo
         ...[tab("review", "Review", w.reviewed), tab("plan", "Plan", true), tab("planner", "Planner", !!planner)].filter((b): b is HTMLButtonElement => !!b),
       ),
     );
+  }
+  // At the plan: verify the build when it's done? Asked here when settings
+  // say ask (Build reads it).
+  if (w.stage === "ready" && face(w) === "plan" && config.settings.build.verify.when === "ask") {
+    const box = h("input", { type: "checkbox" }) as HTMLInputElement;
+    box.checked = verifyChoice.get(w.id) ?? false;
+    box.addEventListener("change", () => verifyChoice.set(w.id, box.checked));
+    const lead = planner?.spell === "codex" ? "codex" : "claude";
+    switcher.push(h("label.inline-check.work-verify", { title: "When the builder finishes, the verifier checks the build against the plan" }, box, `Verify on ${runsAs("verifier", lead)}`));
   }
   const head = h(
     "header.pane-head.work-head",
@@ -134,7 +156,8 @@ export function buildWorkPane(app: App, node: PaneNode, w: WorkInfo, focused: bo
             ? {
                 enabled: true,
                 why: "End the planner and start building from this plan, here",
-                run: () => void invoke("build_work", { work: w.id }).catch((e) => toast(`Couldn't start the build: ${e}`)),
+                run: () =>
+                  void invoke("build_work", { work: w.id, verify: verifyChoice.get(w.id) ?? null }).catch((e) => toast(`Couldn't start the build: ${e}`)),
               }
             : undefined,
       });
@@ -150,9 +173,14 @@ export function buildWorkPane(app: App, node: PaneNode, w: WorkInfo, focused: bo
           h("div.doc-note.old", {}, "Read the second opinion first: settle anything the models disagree on with the planner, then go on to the plan.", next),
           doc,
         );
-      } else body = h("div.work-doc", {}, doc);
+      } else {
+        body = h("div.work-doc", {}, doc);
+      }
       break;
     }
+    case "verifying":
+      body = h("div.work-split", {}, terminal(app, builder, "Builder"), terminal(app, verifier, "Verifier"));
+      break;
     default:
       body = terminal(app, builder);
   }

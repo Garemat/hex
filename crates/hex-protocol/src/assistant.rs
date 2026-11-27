@@ -37,6 +37,15 @@ pub fn team_specs() -> Vec<ToolSpec> {
             }),
         },
         ToolSpec {
+            name: "finish_build",
+            description: "Tell hex you've finished building: call it once, at the end, with the summary you give the user (what's built, where the work is, e.g. branch or worktree, what's left, what differs from the plan). hex may have the build verified and send you findings to fix; after fixing them, call it again.",
+            schema: json!({
+                "type": "object",
+                "properties": {"summary": {"type": "string", "description": "What's built, where, what's left, what differs from the plan."}},
+                "required": ["summary"],
+            }),
+        },
+        ToolSpec {
             name: "second_opinion",
             description: "Have a second model from another provider look at the plan last saved with save_plan, to catch gotchas one model misses. Call it once, after saving a plan worth checking; it can take a few minutes. Give it a brief: the goal, constraints and what's decided, and the files that matter, so it doesn't rediscover them. It returns the review (also saved to REVIEW.md); then reconcile: update the plan with save_plan where it's right, and say where you disagree and why.",
             schema: json!({
@@ -220,6 +229,7 @@ pub fn describe(name: &str, input: &Value, sessions: &[SessionInfo]) -> String {
         "send_prompt" => format!("Asked to send a message to {}", session()),
         "save_plan" => "Saved the plan".into(),
         "save_review" => "Saved the review".into(),
+        "finish_build" => "Finished the build".into(),
         "build_from_plan" => "Asked to start building from the plan".into(),
         "second_opinion" => "Asked for a second opinion on the plan".into(),
         other => format!("Used {other}"),

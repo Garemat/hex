@@ -482,6 +482,8 @@ impl Teams {
             r#"mcp_servers.hex.tools.save_plan.approval_mode="approve""#.to_owned(),
             "-c".to_owned(),
             r#"mcp_servers.hex.tools.second_opinion.approval_mode="approve""#.to_owned(),
+            "-c".to_owned(),
+            r#"mcp_servers.hex.tools.finish_build.approval_mode="approve""#.to_owned(),
             // A second opinion can take minutes; Codex's default is 60s.
             "-c".to_owned(),
             "mcp_servers.hex.tool_timeout_sec=1200".to_owned(),

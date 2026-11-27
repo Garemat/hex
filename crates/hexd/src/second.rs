@@ -151,11 +151,18 @@ pub struct Ctx<'a> {
 }
 
 const HAND_BACK: &str = "Don't change any files. When you're done, call hex's save_review tool with the \
-     whole review: that's how it reaches the planner, and hex closes this session then.";
+     whole review: that's how it reaches the agent whose work you're checking, and hex closes this \
+     session then.";
 
 /// `None` when the runner isn't Claude Code or Codex (it runs in the
 /// background instead).
-pub fn reviewer(spells: &Spells, policy: &Policy, prompt: &str, ctx: &Ctx) -> Option<Reviewer> {
+pub fn reviewer(
+    spells: &Spells,
+    policy: &Policy,
+    prompt: &str,
+    description: String,
+    ctx: &Ctx,
+) -> Option<Reviewer> {
     let mut spell = spells.get(&policy.runner)?.clone();
     let toml_str = |s: &str| toml::Value::String(s.to_owned()).to_string();
     let program = spell.program().map(str::to_owned);
@@ -201,7 +208,7 @@ pub fn reviewer(spells: &Spells, policy: &Policy, prompt: &str, ctx: &Ctx) -> Op
         ],
         _ => return None,
     };
-    spell.def.description = Some(format!("Second opinion from {}", policy.who()));
+    spell.def.description = Some(description);
     spell.def.resume = Some(crate::spells::Resume::None);
     Some(Reviewer {
         spell,

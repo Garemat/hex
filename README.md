@@ -348,30 +348,34 @@ ask the assistant ("plan out which SCM provider to use"). Built in:
 Teams work the same on Claude Code and Codex. hex writes the agents into
 the session folder (`.claude/agents/hex-*.md`, `.codex/agents/hex-*.toml`,
 kept out of commits via `.git/info/exclude`), adds the brief, and gives
-the session hex's MCP server for `save_plan`. Models are named by role, so
-switching vendor or model is one line. `~/.config/hex/teams.toml` maps
-roles and adds or replaces teams:
+the session hex's MCP server for `save_plan`.
+
+#### Agents
+
+Teams are made of **agents**, defined once in **Settings → Agents**
+(saved to `~/.config/hex/agents.toml`): each has a description, a model
+per tool (Claude Code, Codex; empty uses the tool's default), an effort,
+what it may do, and its instructions. Built in:
+
+| Agent | Does | Default |
+|---|---|---|
+| planner | leads the `plan` team; the `build` team hands it planning | Opus, high |
+| builder | leads the `build` team | Sonnet, medium |
+| researcher | cheap lookups for a team | Haiku, low |
+| second-opinion | reviews a plan | the other provider |
+| verifier | checks a finished build against its plan | the other provider |
+
+Change any of them (and reset them), or add your own and tick which teams
+can hand it work. `~/.config/hex/teams.toml` adds or replaces teams, which
+name their agents:
 
 ```toml
-[models.claude]
-planner = "opus"
-builder = "sonnet"
-quick = "haiku"
-
-[models.codex]          # unset: Codex uses its own default model
-planner = "gpt-5.5"
-
 [teams.review]
 description = "Review a change before merging"
-lead = { role = "planner", effort = "high" }
+lead = "planner"
 read_only = true
+agents = ["researcher"]
 brief = "Review the current branch against main. Report problems by severity."
-
-[teams.review.agents.researcher]
-description = "Looks up library and API details."
-prompt = "Answer the question briefly, with sources."
-role = "quick"
-tools = "research"      # read | research | all
 ```
 
 ### Routing
@@ -409,6 +413,13 @@ Review ▸ Build), and what it shows follows along:
 - **Building:** **Build** ends the planner (its conversation can be
   resumed from the ledger) and the builder takes the slot. Build is only
   offered once the planner and the review are done.
+- **Verifying:** when the builder finishes (it tells hex with its
+  `finish_build` tool), the verifier agent checks the work against the
+  plan, read-only, beside the builder, and tags each finding as a
+  blocker, suggestion or nitpick. The kinds ticked in Settings → Agents →
+  Verify builds go straight back to the builder to fix; the full report is
+  in `VERIFY.md`. One check per build. Whether to verify is a setting
+  (always / ask / never); "ask" puts a box beside Build.
 
 Plans and reviews stay in the sidebar under their project, with a document
 icon; sessions show their role (planner, reviewer, builder). Each project

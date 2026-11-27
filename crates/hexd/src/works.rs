@@ -93,6 +93,9 @@ impl Works {
             plan: None,
             reviewed: false,
             created_ms: crate::session::now_ms(),
+            verifier: None,
+            verify: false,
+            verified: false,
         };
         let mut list = self.list.lock();
         list.push(work.clone());

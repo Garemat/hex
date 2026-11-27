@@ -90,7 +90,8 @@ async fn start_with(dir: tempfile::TempDir, real_claude: bool) -> Daemon {
             "#!/bin/sh\necho \"$@\" >> \"$(dirname \"$0\")/codex-calls\"\n",
             "hexd=''\nfor a in \"$@\"; do case \"$a\" in mcp_servers.hex.command=*) hexd=$(echo \"${a#*=}\" | tr -d '\"');; esac; done\n",
             "echo reviewing...\n",
-            "printf '%s\\n' '{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"save_review\",\"arguments\":{\"review\":\"Finding: no rollback plan.\"}}}' | \"$hexd\" mcp --review\n",
+            "review=$(cat \"$(dirname \"$0\")/codex-review\" 2>/dev/null || echo 'Finding: no rollback plan.')\n",
+            "printf '{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"save_review\",\"arguments\":{\"review\":\"%s\"}}}\\n' \"$review\" | \"$hexd\" mcp --review\n",
             "sleep 30\n",
         ),
     )
@@ -849,7 +850,7 @@ async fn actions_wait_for_approval() {
 /// A session started as a team gets the team's lead model, agents and
 async fn agents(r: &mut transport::Reader) -> Vec<hex_protocol::AgentInfo> {
     expect(r, |m| match m {
-        DaemonMsg::Agents { agents } => Some(agents),
+        DaemonMsg::Agents { agents, .. } => Some(agents),
         _ => None,
     })
     .await
@@ -1443,6 +1444,7 @@ async fn work_goes_from_planning_to_building() {
         ClientMsg::BuildWork {
             req: 2,
             work: work.id.clone(),
+            verify: None,
         },
     )
     .await;
@@ -1472,6 +1474,7 @@ async fn work_goes_from_planning_to_building() {
         ClientMsg::BuildWork {
             req: 3,
             work: work.id.clone(),
+            verify: Some(true),
         },
     )
     .await;
@@ -1534,4 +1537,77 @@ async fn work_goes_from_planning_to_building() {
     assert_eq!(events[4]["session"], builder.id.to_string());
     assert_eq!(events[4]["role"], "builder");
     let _ = mcp.kill().await;
+
+    // The builder says it's done: the verifier (the other provider) checks
+    // it, and the blocker it finds goes back to the builder.
+    std::fs::write(
+        root.join("bin/codex-review"),
+        "- [blocker] The tests fail on empty files.",
+    )
+    .unwrap();
+    let reply = team_call(
+        &d.addr,
+        &root,
+        builder.id,
+        "finish_build",
+        serde_json::json!({"summary": "Built on main."}),
+    )
+    .await;
+    assert!(reply.contains("verifying"), "{reply}");
+    let verifying = stage_of(&mut r, Stage::Verifying).await;
+    assert!(verifying.verifier.is_some());
+    let fixing = stage_of(&mut r, Stage::Building).await;
+    assert!(fixing.verified && fixing.verifier.is_none());
+    let report = std::fs::read_to_string(work.folder.join("VERIFY.md")).unwrap();
+    assert!(report.contains("[blocker]"), "{report}");
+    // Fixed: once verified, finishing again is done.
+    let reply = team_call(
+        &d.addr,
+        &root,
+        builder.id,
+        "finish_build",
+        serde_json::json!({"summary": "Fixed."}),
+    )
+    .await;
+    assert!(reply.contains("built"), "{reply}");
+    stage_of(&mut r, Stage::Done).await;
+}
+
+/// One call to a team tool as `session`, through `hexd mcp --team`.
+async fn team_call(
+    addr: &str,
+    root: &std::path::Path,
+    session: SessionId,
+    name: &str,
+    arguments: serde_json::Value,
+) -> String {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    let mut mcp = tokio::process::Command::new(env!("CARGO_BIN_EXE_hexd"))
+        .args(["mcp", "--team"])
+        .env("HEX_SOCKET", addr)
+        .env("HEX_SESSION_ID", session.to_string())
+        .env("HEX_CONFIG_DIR", root.join("hex"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = mcp.stdin.take().unwrap();
+    let call = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {"name": name, "arguments": arguments}});
+    stdin
+        .write_all(format!("{call}\n").as_bytes())
+        .await
+        .unwrap();
+    let mut lines = tokio::io::BufReader::new(mcp.stdout.take().unwrap()).lines();
+    let line = tokio::time::timeout(Duration::from_secs(10), lines.next_line())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let _ = mcp.kill().await;
+    let v: serde_json::Value = serde_json::from_str(&line).unwrap();
+    v["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned()
 }

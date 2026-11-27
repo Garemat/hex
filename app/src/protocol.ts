@@ -142,7 +142,7 @@ export interface WorkTag {
   role: "planner" | "reviewer" | "builder";
 }
 
-export type Stage = "planning" | "reviewing" | "reconciling" | "ready" | "building" | "done";
+export type Stage = "planning" | "reviewing" | "reconciling" | "ready" | "building" | "verifying" | "done";
 
 /** A piece of work: planned, maybe reviewed, then built, in one folder. */
 export interface WorkInfo {
@@ -157,6 +157,12 @@ export interface WorkInfo {
   plan: number | null;
   reviewed: boolean;
   created_ms: number;
+  /** The verifier, while it checks the build. */
+  verifier?: string | null;
+  /** The build gets verified when the builder finishes. */
+  verify?: boolean;
+  /** It was verified (VERIFY.md). */
+  verified?: boolean;
 }
 
 /** A document in a pane: a plan or review an agent wrote. */

@@ -137,13 +137,28 @@ pub fn setting(key: &str) -> Option<String> {
 
 /// A string from settings.toml at `path` (e.g. `["planning", "second_pass", "when"]`).
 pub fn setting_at(path: &[&str]) -> Option<String> {
+    setting_value(path)?.as_str().map(str::to_owned)
+}
+
+/// A list of strings at `path` in settings.toml.
+pub fn setting_list(path: &[&str]) -> Option<Vec<String>> {
+    Some(
+        setting_value(path)?
+            .as_array()?
+            .iter()
+            .filter_map(|v| v.as_str().map(str::to_owned))
+            .collect(),
+    )
+}
+
+fn setting_value(path: &[&str]) -> Option<toml::Value> {
     let file: PathBuf = crate::spells::config_path()?.with_file_name("settings.toml");
     let text = std::fs::read_to_string(file).ok()?;
     let mut value: toml::Value = toml::from_str(&text).ok()?;
     for key in path {
         value = value.get(key)?.clone();
     }
-    value.as_str().map(str::to_owned)
+    Some(value)
 }
 
 /// Whether actions need approval: `assistant.confirm`, "always" (the

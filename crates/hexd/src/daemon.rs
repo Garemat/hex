@@ -742,11 +742,11 @@ impl Daemon {
             ClientMsg::ListWorks => reply(DaemonMsg::Works {
                 works: self.works.all(),
             }),
-            ClientMsg::BuildWork { req, work } => {
+            ClientMsg::BuildWork { req, work, verify } => {
                 let daemon = self.clone();
                 let tx = tx.clone();
                 tokio::spawn(async move {
-                    let _ = tx.send(match daemon.build_work(&work).await {
+                    let _ = tx.send(match daemon.build_work(&work, verify).await {
                         Ok(session) => DaemonMsg::Spawned { req, session },
                         Err(message) => DaemonMsg::Error {
                             req: Some(req),
@@ -812,7 +812,10 @@ impl Daemon {
                 let tx = tx.clone();
                 tokio::spawn(async move {
                     let _ = tx.send(
-                        match daemon.build_from_plan(folder, revision, spell, team).await {
+                        match daemon
+                            .build_from_plan(folder, revision, spell, team, None)
+                            .await
+                        {
                             Ok(session) => DaemonMsg::Spawned { req, session },
                             Err(message) => DaemonMsg::Error {
                                 req: Some(req),

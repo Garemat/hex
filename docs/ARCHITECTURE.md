@@ -166,6 +166,15 @@ back to `last_activity_ms` and 5 minutes.
   weekly), offer to continue the work on Codex (or another configured
   agent), using the same teams, `PLAN.md` handoff and agent-agnostic tools
 
+- Workflows owned by hex, not by each tool: things hex can do itself
+  (push after each commit, make a worktree per piece of work, check commit
+  messages) instead of git hooks or per-tool instructions, and the
+  conventions agents should follow written once as hex "workflow" text
+  that hex adds to every agent it starts, Claude Code or Codex (rather
+  than a CLAUDE.md and an AGENTS.md). Builds on the agents in
+  `agents.toml`.
+- A ledger view: the `ledger.jsonl` history per project (who planned,
+  reviewed, built and verified what), with the sessions to reopen.
 - Plugins: user-added pane-header / terminal buttons and actions (e.g. a
   copy-last-output or paste-snippet button)
 - Docker sandbox runtime (mount worktree + socket)

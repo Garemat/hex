@@ -189,6 +189,11 @@ impl Daemon {
                 type_message(&session, &message).await?;
                 Ok(format!("Sent to {}.", label(&info)))
             }
+            "finish_build" => {
+                let from = from.ok_or("finish_build only works inside a session hex started")?;
+                let summary = text("summary").unwrap_or_default().to_owned();
+                self.finish_build(from, &summary).await
+            }
             "save_review" => {
                 let from = from.ok_or("save_review only works inside a session hex started")?;
                 let review = input["review"]
@@ -340,7 +345,14 @@ impl Daemon {
                     format!("{mode} of PLAN.md revision {revision}, read-only"),
                 ));
                 let outcome = match self
-                    .review_in_session(&policy, &folder, &prompt, work.as_ref(), revision)
+                    .review_in_session(
+                        &policy,
+                        &folder,
+                        &prompt,
+                        work.as_ref(),
+                        "reviewer",
+                        serde_json::json!({"revision": revision, "runner": policy.who()}),
+                    )
                     .await
                 {
                     Ok(o) => o,
@@ -449,15 +461,35 @@ impl Daemon {
                     details.push(("Team".into(), t.clone()));
                 }
                 details.push(("First message".into(), build_brief(n, "")));
-                self.approve(
-                    caller,
-                    format!("Start building from the plan in {}", tilde(&folder)),
-                    details,
-                    gone,
-                )
-                .await?;
+                // Whether the build gets verified is decided here, once.
+                let verify = self.verify_policy(&spell);
+                let choices = match (&team, verify.when) {
+                    (Some(_), w) if w != second::When::Never => vec![hex_protocol::Choice {
+                        key: "verify".into(),
+                        label: format!("Verify the build when it's done, on {}", verify.who()),
+                        on: input["verify"]
+                            .as_bool()
+                            .unwrap_or(w == second::When::Always),
+                    }],
+                    _ => Vec::new(),
+                };
+                let picked = self
+                    .approve_with(
+                        caller,
+                        format!("Start building from the plan in {}", tilde(&folder)),
+                        details,
+                        choices,
+                        gone,
+                    )
+                    .await?;
                 let info = self
-                    .build_from_plan(folder, Some(n), Some(spell), team)
+                    .build_from_plan(
+                        folder,
+                        Some(n),
+                        Some(spell),
+                        team,
+                        picked.get("verify").copied(),
+                    )
                     .await?;
                 self.publish(DaemonMsg::ShowSession { session: info.id });
                 Ok(format!(
@@ -473,13 +505,17 @@ impl Daemon {
     /// Run the second pass in a session of its own, beside the planner, so it
     /// can be watched; falls back to running it in the background where a
     /// terminal can't show it.
+    /// Run a checker (`role`: the second opinion's "reviewer", or the
+    /// "verifier") as a session in `folder`, beside the work it checks, and
+    /// wait for its answer. `started` goes in the ledger.
     async fn review_in_session(
         &self,
         policy: &second::Policy,
         folder: &Path,
         prompt: &str,
         work: Option<&hex_protocol::WorkInfo>,
-        revision: u32,
+        role: &str,
+        started: serde_json::Value,
     ) -> Result<second::Outcome, String> {
         let start = crate::session::Start::new();
         let hexd = crate::claude_code::hexd_exe().map_err(|e| e.to_string())?;
@@ -488,7 +524,11 @@ impl Daemon {
             socket: &self.socket_addr,
             hexd: &hexd,
         };
-        let Some(r) = second::reviewer(&self.spells, policy, prompt, &ctx) else {
+        let description = match role {
+            "verifier" => format!("Verifying the build, on {}", policy.who()),
+            _ => format!("Second opinion from {}", policy.who()),
+        };
+        let Some(r) = second::reviewer(&self.spells, policy, prompt, description, &ctx) else {
             return second::run(&self.spells, policy, folder, prompt).await;
         };
         if let Err(e) = crate::trust::grant(r.spell.program(), folder) {
@@ -513,20 +553,30 @@ impl Daemon {
             if let Some(s) = self.session(&reviewer.id) {
                 s.set_work(Some(hex_protocol::WorkTag {
                     id: w.id.clone(),
-                    role: "reviewer".into(),
+                    role: role.into(),
                 }));
             }
             let info = self.session(&reviewer.id).map(|s| s.info());
+            let verifying = role == "verifier";
             self.update_work(
                 &w.id,
                 Some((
-                    "review_started",
+                    if verifying {
+                        "verify_started"
+                    } else {
+                        "review_started"
+                    },
                     info.as_ref(),
-                    serde_json::json!({"revision": revision, "runner": policy.who()}),
+                    started,
                 )),
                 |w| {
-                    w.reviewer = Some(reviewer.id);
-                    w.stage = hex_protocol::Stage::Reviewing;
+                    if verifying {
+                        w.verifier = Some(reviewer.id);
+                        w.stage = hex_protocol::Stage::Verifying;
+                    } else {
+                        w.reviewer = Some(reviewer.id);
+                        w.stage = hex_protocol::Stage::Reviewing;
+                    }
                 },
             );
         }
@@ -561,7 +611,11 @@ impl Daemon {
 
     /// Build a piece of work that's ready: its planner ends and a builder
     /// starts from the latest plan, in the same slot.
-    pub(crate) async fn build_work(&self, id: &str) -> Result<SessionInfo, String> {
+    pub(crate) async fn build_work(
+        &self,
+        id: &str,
+        verify: Option<bool>,
+    ) -> Result<SessionInfo, String> {
         use hex_protocol::Stage;
         let work = self.works.get(id).ok_or("that piece of work isn't known")?;
         match work.stage {
@@ -574,13 +628,15 @@ impl Daemon {
             Stage::Reviewing => {
                 return Err("The second opinion is still running; build once it's in.".into());
             }
-            Stage::Building | Stage::Done => return Err("This is already being built.".into()),
+            Stage::Building | Stage::Verifying | Stage::Done => {
+                return Err("This is already being built.".into());
+            }
         }
         let spell = work
             .planner
             .and_then(|p| self.session(&p))
             .map(|s| s.info().spell);
-        self.build_from_plan(work.folder.clone(), None, spell, None)
+        self.build_from_plan(work.folder.clone(), None, spell, None, verify)
             .await
     }
 
@@ -609,6 +665,7 @@ impl Daemon {
         revision: Option<u32>,
         spell: Option<String>,
         team: Option<String>,
+        verify: Option<bool>,
     ) -> Result<SessionInfo, String> {
         let (n, text) = Self::plan_for_build(&folder, revision)?;
         let current = std::fs::read_to_string(folder.join("PLAN.md")).unwrap_or_default();
@@ -628,6 +685,9 @@ impl Daemon {
             (restored, format!(", restored from revision {n}"))
         };
         let spell = spell.unwrap_or_else(|| "claude".into());
+        // Verifying needs the builder to say when it's done (finish_build,
+        // a team tool), so only a team build can be verified.
+        let verify = verify.unwrap_or(self.verify_policy(&spell).when == second::When::Always);
         let team = team.or_else(|| {
             let program = self.spells.get(&spell).and_then(|s| s.program());
             crate::teams::supports(program).then(|| "build".to_owned())
@@ -681,9 +741,171 @@ impl Daemon {
             |w| {
                 w.builder = Some(builder.id);
                 w.stage = hex_protocol::Stage::Building;
+                w.verify = verify;
+                w.verified = false;
             },
         );
         Ok(info)
+    }
+
+    /// The verifier for a build by a session of `spell`.
+    fn verify_policy(&self, spell: &str) -> second::Policy {
+        let program = self.spells.get(spell).and_then(|s| s.program());
+        let teams = self.teams.read();
+        let agent = teams.agent("verifier").cloned().unwrap_or_default();
+        let runner = second::runner_for(&agent, program);
+        second::Policy {
+            when: second::When::load(&["build", "verify"]),
+            independent: false,
+            model: crate::teams::Teams::model(&runner, &agent),
+            runner,
+            instructions: agent.prompt,
+        }
+    }
+
+    /// The builder of a piece of work said it's finished: verify the build
+    /// (once), sending the findings settings pick back to the builder, or
+    /// call it done.
+    async fn finish_build(
+        self: &Arc<Self>,
+        from: SessionId,
+        summary: &str,
+    ) -> Result<String, String> {
+        use hex_protocol::Stage;
+        let Some(work) = self
+            .works
+            .of_session(from)
+            .filter(|w| w.builder == Some(from))
+        else {
+            return Ok("Noted.".into());
+        };
+        if work.stage != Stage::Building {
+            return Ok("Noted.".into());
+        }
+        let info = self.session(&from).map(|s| s.info());
+        if !work.verify || work.verified {
+            self.update_work(
+                &work.id,
+                Some((
+                    "build_finished",
+                    info.as_ref(),
+                    serde_json::json!({"summary": summary}),
+                )),
+                |w| w.stage = Stage::Done,
+            );
+            return Ok("Thanks; hex has marked this work as built.".into());
+        }
+        let spell = info.as_ref().map(|i| i.spell.clone()).unwrap_or_default();
+        let policy = self.verify_policy(&spell);
+        let (revision, _) = plans::latest(&work.folder).unwrap_or((0, String::new()));
+        let prompt = format!(
+            "You're verifying a build another model just finished, from the plan in PLAN.md (revision \
+             {revision}). Check the work; don't change anything.\n\n\
+             The builder's summary (it says where the work is, e.g. a branch or worktree):\n{summary}\n\n\
+             Read only what you need to check a point.\n\n{}\n\n\
+             Write each finding as its own top-level bullet starting with its tag, e.g. \
+             `- [blocker] …`.",
+            policy.instructions.trim()
+        );
+        let daemon = self.clone();
+        let who = policy.who();
+        tokio::spawn(async move {
+            daemon.verify(work, policy, prompt, from).await;
+        });
+        Ok(format!(
+            "Thanks. {who} is verifying the build now; if it finds something to fix, you'll get it as \
+             the next message. Don't call finish_build again until you've fixed what it sends."
+        ))
+    }
+
+    async fn verify(
+        &self,
+        work: hex_protocol::WorkInfo,
+        policy: second::Policy,
+        prompt: String,
+        builder: SessionId,
+    ) {
+        use hex_protocol::Stage;
+        let folder = work.folder.clone();
+        let outcome = self
+            .review_in_session(
+                &policy,
+                &folder,
+                &prompt,
+                Some(&work),
+                "verifier",
+                serde_json::json!({"runner": policy.who()}),
+            )
+            .await;
+        let text = match outcome {
+            Ok(o) => o.text,
+            Err(e) => {
+                self.update_work(
+                    &work.id,
+                    Some(("verify_failed", None, serde_json::json!({"error": e}))),
+                    |w| {
+                        w.verifier = None;
+                        w.verified = true;
+                        w.stage = Stage::Done;
+                    },
+                );
+                self.publish(DaemonMsg::Task {
+                    task: hex_protocol::TaskInfo {
+                        id: crate::session::now_ms(),
+                        title: format!("Couldn't verify the build in {}", tilde(&folder)),
+                        detail: e,
+                        state: "failed".into(),
+                        path: None,
+                        session: Some(builder),
+                    },
+                });
+                return;
+            }
+        };
+        let path = folder.join("VERIFY.md");
+        if let Err(e) = std::fs::write(&path, format!("{}\n", text.trim_end())) {
+            tracing::warn!("couldn't write VERIFY.md: {e}");
+        }
+        self.publish(DaemonMsg::DocUpdated {
+            path: path.clone(),
+            session: Some(builder),
+            kind: "verify".into(),
+        });
+        let fix = crate::approvals::setting_list(&["build", "verify", "fix"])
+            .unwrap_or_else(|| vec!["blocker".into(), "suggestion".into()]);
+        let findings = findings(&text, &fix);
+        let counts = serde_json::json!({
+            "sent": findings.len(),
+            "runner": policy.who(),
+        });
+        if findings.is_empty() {
+            self.update_work(&work.id, Some(("verified", None, counts)), |w| {
+                w.verifier = None;
+                w.verified = true;
+                w.stage = Stage::Done;
+            });
+            return;
+        }
+        self.update_work(&work.id, Some(("verified", None, counts)), |w| {
+            w.verifier = None;
+            w.verified = true;
+            w.stage = Stage::Building;
+        });
+        let message = format!(
+            "{} verified the build and found these to fix:\n\n{}\n\nFix them, commit, then call finish_build \
+             again with a short summary. The full report is in VERIFY.md.",
+            policy.who(),
+            findings.join("\n")
+        );
+        // The builder may still be finishing its turn: wait for its prompt.
+        for _ in 0..240 {
+            match self.send_text(builder, &message).await {
+                Ok(()) => return,
+                Err(e) if e.contains("closed") => break,
+                Err(_) => tokio::time::sleep(Duration::from_millis(500)).await,
+            }
+        }
+        tracing::warn!("couldn't hand the verifier's findings to the builder");
     }
 
     /// Type `text` into a session for the user (a doc pane sending edits),
@@ -959,8 +1181,46 @@ fn build_brief(n: u32, note: &str) -> String {
         "Build what PLAN.md (revision {n}{note}) in this folder describes. Read it first, then work through \
          its steps in order, keeping to its decisions. Where it leaves an open question that changes what \
          you build, ask me before deciding. Commit as you finish each step. At the end, say what's built, \
-         what's left, and anything you did differently from the plan and why."
+         what's left, and anything you did differently from the plan and why, and call hex's finish_build \
+         tool with that summary (including where the work is: branch or worktree)."
     )
+}
+
+/// The findings in a verifier's report tagged with one of `tags`: each a
+/// top-level bullet starting `[tag]`, with the lines under it.
+fn findings(report: &str, tags: &[String]) -> Vec<String> {
+    let tag_of = |line: &str| -> Option<String> {
+        let t = line
+            .trim_start()
+            .trim_start_matches(['-', '*', '+'])
+            .trim_start_matches(|c: char| c.is_ascii_digit() || c == '.' || c == ')')
+            .trim_start()
+            .trim_start_matches("**");
+        let rest = t.strip_prefix('[')?;
+        let (tag, _) = rest.split_once(']')?;
+        Some(tag.trim().to_ascii_lowercase())
+    };
+    let mut out: Vec<String> = Vec::new();
+    let mut current: Option<(bool, Vec<&str>)> = None;
+    let flush = |c: Option<(bool, Vec<&str>)>, out: &mut Vec<String>| {
+        if let Some((true, lines)) = c {
+            out.push(lines.join("\n").trim_end().to_owned());
+        }
+    };
+    for line in report.lines() {
+        let top = !line.starts_with([' ', '\t']);
+        if let Some(tag) = top.then(|| tag_of(line)).flatten() {
+            flush(current.take(), &mut out);
+            current = Some((tags.contains(&tag), vec![line]));
+        } else if top && !line.trim().is_empty() && !line.trim_start().starts_with(['-', '*']) {
+            // A heading or the verdict ends the finding.
+            flush(current.take(), &mut out);
+        } else if let Some((_, lines)) = current.as_mut() {
+            lines.push(line);
+        }
+    }
+    flush(current, &mut out);
+    out
 }
 
 /// Type `message` into an agent's prompt and press Enter: as one paste
@@ -981,6 +1241,21 @@ async fn type_message(session: &Session, message: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn findings_are_picked_by_tag() {
+        let report = "## Findings\n\n\
+            - [blocker] Empty files crash (src/wc.py:12)\n  Why: a read of nothing.\n  Fix: guard it.\n\
+            - **[suggestion]** Name the stdin row\n\
+            - [nitpick] Typo in README\n\n\
+            Verdict: nearly there.\n";
+        let tags = ["blocker".to_owned(), "suggestion".to_owned()];
+        let got = findings(report, &tags);
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert!(got[0].contains("Fix: guard it.") && !got[0].contains("Verdict"));
+        assert!(got[1].contains("Name the stdin row"));
+        assert!(findings(report, &[]).is_empty());
+    }
 
     #[test]
     fn project_folders_get_tidy_free_names() {

@@ -4,7 +4,7 @@
 import type { App } from "./app";
 import { activeTab, paneShowing, tabShowing } from "./layout";
 import type { SessionInfo, WorkInfo } from "./protocol";
-import { planPath, reviewPath } from "./workpane";
+import { planPath, reviewPath, verifyPath } from "./workpane";
 import { basename, cacheRing, fmtDuration, h, hexmark, openMenu, sessionLabel, stateKey, stateText, tilde, worst } from "./ui";
 
 const COLLAPSED_KEY = "hex.collapsedGroups";
@@ -180,8 +180,10 @@ function docRows(app: App, w: WorkInfo): HTMLElement[] {
     return el;
   };
   const title = w.title || "Plan";
-  const out = [item(title, `Plan · revision ${w.plan}${w.stage === "building" ? " · building" : w.stage === "done" ? " · built" : ""}`, planPath(w))];
+  const stage = w.stage === "building" ? " · building" : w.stage === "verifying" ? " · verifying" : w.stage === "done" ? " · built" : "";
+  const out = [item(title, `Plan · revision ${w.plan}${stage}`, planPath(w))];
   if (w.reviewed) out.push(item(title, "Second opinion", reviewPath(w)));
+  if (w.verified) out.push(item(title, "Verification", verifyPath(w)));
   return out;
 }
 
