@@ -2,7 +2,7 @@
 // dialog) read from and call into. Implemented in main.ts.
 
 import type { Preset, Zone } from "./layout";
-import type { SessionInfo, SpellInfo, Workspace } from "./protocol";
+import type { Layout, SessionInfo, SpellInfo, Workspace } from "./protocol";
 import type { Terminals } from "./terminals";
 
 export interface App {
@@ -19,6 +19,8 @@ export interface App {
   closePane(pane: string): void;
   switchTab(index: number, direction?: number): void;
   newTab(preset: Preset | null): void;
+  /** Open a new tab holding `layout` (e.g. from a project layout file). */
+  addTab(name: string, layout: Layout): void;
   closeTab(index: number): void;
   renameTab(index: number, name: string): void;
   /** Re-render after the active tab's layout was edited in place (e.g. a resize). */

@@ -111,7 +111,7 @@ by plan and over time.
 - [x] Cast dialog: recent projects, project search, folder picker, new
       worktree / existing branch / main clone
 - [x] Clickable links (URLs, OSC 8, existing file paths) and copy/paste
-- [ ] Project layout files (`~/.config/hex/layouts/*.toml`) that cast a
+- [x] Project layout files (`~/.config/hex/layouts/*.toml`) that cast a
       whole tab
 - [x] Settings: themes as TOML files (UI + state + ANSI colours, live
       reload), rebindable shortcuts, gestures, link behaviour

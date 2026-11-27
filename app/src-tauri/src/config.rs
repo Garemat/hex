@@ -51,6 +51,218 @@ pub fn config_dir() -> Option<PathBuf> {
 fn themes_dir() -> Option<PathBuf> {
     config_dir().map(|d| d.join("themes"))
 }
+fn layouts_dir() -> Option<PathBuf> {
+    config_dir().map(|d| d.join("layouts"))
+}
+
+/* ---------- project layouts ---------- */
+
+/// Grid shapes a layout file can ask for, and how many panes each holds.
+const SHAPES: &[(&str, usize)] = &[
+    ("single", 1),
+    ("columns", 2),
+    ("main-stack", 3),
+    ("grid-2x2", 4),
+];
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LayoutToml {
+    name: Option<String>,
+    project: String,
+    shape: Option<String>,
+    #[serde(default, rename = "pane")]
+    panes: Vec<PaneToml>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PaneToml {
+    spell: Option<String>,
+    branch: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct ProjectLayout {
+    pub id: String,
+    pub name: String,
+    pub project: PathBuf,
+    /// One of SHAPES.
+    pub shape: String,
+    pub panes: Vec<LayoutPane>,
+    pub path: PathBuf,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct LayoutPane {
+    pub spell: String,
+    /// None: the main clone. "ask": ask for a new branch on open. Else that
+    /// branch's worktree (created if needed).
+    pub branch: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LayoutList {
+    pub layouts: Vec<ProjectLayout>,
+    pub problems: Vec<String>,
+    pub dir: Option<PathBuf>,
+}
+
+fn expand_home(path: &str, home: Option<&Path>) -> PathBuf {
+    match (path.strip_prefix("~/"), home) {
+        (Some(rest), Some(h)) => h.join(rest),
+        _ if path == "~" => home.map(Path::to_path_buf).unwrap_or_else(|| path.into()),
+        _ => PathBuf::from(path),
+    }
+}
+
+fn parse_layout(
+    id: &str,
+    path: &Path,
+    text: &str,
+    home: Option<&Path>,
+    problems: &mut Vec<String>,
+) -> Option<ProjectLayout> {
+    let file: LayoutToml = match toml::from_str(text) {
+        Ok(f) => f,
+        Err(e) => {
+            problems.push(format!("layouts/{id}.toml: {e}"));
+            return None;
+        }
+    };
+    let project = expand_home(&file.project, home);
+    if !project.is_dir() {
+        problems.push(format!(
+            "layouts/{id}.toml: project folder {} doesn't exist",
+            project.display()
+        ));
+        return None;
+    }
+    if file.panes.is_empty() {
+        problems.push(format!("layouts/{id}.toml: add at least one [[pane]]"));
+        return None;
+    }
+    let shape = match file.shape.as_deref() {
+        Some(s) => match SHAPES.iter().find(|(name, _)| *name == s) {
+            Some((name, _)) => (*name).to_owned(),
+            None => {
+                let names: Vec<_> = SHAPES.iter().map(|(n, _)| *n).collect();
+                problems.push(format!(
+                    "layouts/{id}.toml: shape \"{s}\" should be one of {}",
+                    names.join(", ")
+                ));
+                return None;
+            }
+        },
+        None => match SHAPES.iter().find(|(_, n)| *n >= file.panes.len()) {
+            Some((name, _)) => (*name).to_owned(),
+            None => "grid-2x2".to_owned(),
+        },
+    };
+    let slots = SHAPES
+        .iter()
+        .find(|(n, _)| *n == shape)
+        .map_or(4, |(_, n)| *n);
+    if file.panes.len() > slots {
+        problems.push(format!(
+            "layouts/{id}.toml: {shape} holds {slots} panes; the other {} are left out",
+            file.panes.len() - slots
+        ));
+    }
+    let panes = file
+        .panes
+        .into_iter()
+        .take(slots)
+        .map(|p| LayoutPane {
+            spell: p.spell.unwrap_or_else(|| "claude".into()),
+            branch: p.branch.filter(|b| !b.trim().is_empty()),
+        })
+        .collect();
+    Some(ProjectLayout {
+        id: id.to_owned(),
+        name: file.name.unwrap_or_else(|| id.to_owned()),
+        project,
+        shape,
+        panes,
+        path: path.to_path_buf(),
+    })
+}
+
+pub fn load_layouts(dir: Option<&Path>, home: Option<&Path>) -> LayoutList {
+    let mut layouts = Vec::new();
+    let mut problems = Vec::new();
+    if let Some(dir) = dir
+        && let Ok(entries) = std::fs::read_dir(dir)
+    {
+        let mut files: Vec<_> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|x| x == "toml"))
+            .collect();
+        files.sort();
+        for path in files {
+            let id = path
+                .file_stem()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
+            match std::fs::read_to_string(&path) {
+                Ok(text) => layouts.extend(parse_layout(&id, &path, &text, home, &mut problems)),
+                Err(e) => problems.push(format!("layouts/{id}.toml: {e}")),
+            }
+        }
+    }
+    LayoutList {
+        layouts,
+        problems,
+        dir: dir.map(Path::to_path_buf),
+    }
+}
+
+#[tauri::command]
+pub fn list_layouts() -> LayoutList {
+    load_layouts(layouts_dir().as_deref(), dirs::home_dir().as_deref())
+}
+
+const LAYOUT_TEMPLATE: &str = r#"# A hex project layout: opens a tab with these sessions. Pick it from the
+# "+" menu in the tab bar.
+name    = "My layout"
+project = "~/path/to/your/repo"   # the main clone
+shape   = "main-stack"            # single | columns | main-stack | grid-2x2
+                                  # (leave out to fit the number of panes)
+
+[[pane]]              # panes fill the shape in order
+spell  = "claude"
+branch = "ask"        # ask for a new worktree branch when opening
+
+[[pane]]
+spell  = "claude"
+branch = "main"       # a branch's worktree (created if needed)
+
+[[pane]]
+spell = "shell"       # no branch: the main clone
+"#;
+
+/// Write a commented template to the layouts folder; returns its path.
+#[tauri::command]
+pub fn new_layout_file() -> CmdResult<PathBuf> {
+    let dir = layouts_dir().ok_or("no config folder")?;
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let mut n = 1;
+    let path = loop {
+        let candidate = dir.join(if n == 1 {
+            "my-layout.toml".to_owned()
+        } else {
+            format!("my-layout-{n}.toml")
+        });
+        if !candidate.exists() {
+            break candidate;
+        }
+        n += 1;
+    };
+    std::fs::write(&path, LAYOUT_TEMPLATE).map_err(|e| e.to_string())?;
+    Ok(path)
+}
 
 /* ---------- themes ---------- */
 
@@ -489,6 +701,64 @@ mod tests {
         assert!(p.contains("no setting called nope"), "{p}");
         assert!(p.contains("palette needs 16"), "{p}");
         assert!(p.contains("broken"), "{p}");
+    }
+
+    #[test]
+    fn layout_files_parse_and_explain_problems() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir(home.path().join("proj")).unwrap();
+        let dir = home.path().join("layouts");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(
+            dir.join("dev.toml"),
+            "name = \"Dev\"\nproject = \"~/proj\"\n[[pane]]\nbranch = \"ask\"\n[[pane]]\nspell = \"shell\"\nbranch = \"\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("big.toml"),
+            "project = \"~/proj\"\nshape = \"single\"\n[[pane]]\n[[pane]]\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("gone.toml"), "project = \"~/nope\"\n[[pane]]\n").unwrap();
+        std::fs::write(
+            dir.join("odd.toml"),
+            "project = \"~/proj\"\nshape = \"hexagon\"\n[[pane]]\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("typo.toml"),
+            "project = \"~/proj\"\n[[pane]]\nspel = \"x\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("template.toml"),
+            LAYOUT_TEMPLATE.replace("~/path/to/your/repo", "~/proj"),
+        )
+        .unwrap();
+
+        let list = load_layouts(Some(&dir), Some(home.path()));
+        let ids: Vec<_> = list.layouts.iter().map(|l| l.id.as_str()).collect();
+        assert_eq!(ids, ["big", "dev", "template"]);
+
+        let dev = &list.layouts[1];
+        assert_eq!(dev.name, "Dev");
+        assert_eq!(dev.project, home.path().join("proj"));
+        assert_eq!(dev.shape, "columns"); // fitted to two panes
+        assert_eq!(
+            dev.panes[0],
+            LayoutPane {
+                spell: "claude".into(),
+                branch: Some("ask".into())
+            }
+        );
+        assert_eq!(dev.panes[1].branch, None);
+        assert_eq!(list.layouts[0].panes.len(), 1);
+        assert_eq!(list.layouts[2].panes.len(), 3);
+
+        let p = list.problems.join("\n");
+        for needle in ["left out", "doesn't exist", "hexagon", "spel"] {
+            assert!(p.contains(needle), "missing {needle:?} in {p}");
+        }
     }
 
     #[test]

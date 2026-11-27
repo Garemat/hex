@@ -163,6 +163,12 @@ const app: App = {
     renderAll(1);
   },
 
+  addTab(name, layout) {
+    L.addTab(app.ws, L.newTab(name, layout));
+    persist();
+    renderAll(1);
+  },
+
   closeTab(index) {
     const t = app.ws.tabs[index];
     const count = L.panes(t?.layout ?? null).filter((p) => p.session && sessions.has(p.session)).length;

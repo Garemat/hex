@@ -26,6 +26,16 @@ export interface Theme {
   terminal: TerminalColors;
 }
 
+export interface ProjectLayout {
+  id: string;
+  name: string;
+  project: string;
+  /** single | columns | main-stack | grid-2x2 */
+  shape: string;
+  panes: { spell: string; branch: string | null }[];
+  path: string;
+}
+
 export interface Settings {
   theme: string;
   keys: Record<string, string[]>;
@@ -46,6 +56,8 @@ export const config = {
   settings: structuredClone(DEFAULT_SETTINGS),
   bindings: effective({}, isMac) as Bindings,
   themes: [] as Theme[],
+  layouts: [] as ProjectLayout[],
+  layoutsDir: null as string | null,
   /** Problems with the user's theme or settings files. */
   problems: [] as string[],
   themesDir: null as string | null,
@@ -75,15 +87,18 @@ function apply() {
 }
 
 export async function loadConfig() {
-  const [themes, loaded] = await Promise.all([
+  const [themes, loaded, layouts] = await Promise.all([
     invoke<{ themes: Theme[]; problems: string[]; dir: string | null }>("list_themes"),
     invoke<{ settings: Settings; problem: string | null; path: string | null }>("get_settings"),
+    invoke<{ layouts: ProjectLayout[]; problems: string[]; dir: string | null }>("list_layouts"),
   ]);
+  config.layouts = layouts.layouts;
+  config.layoutsDir = layouts.dir;
   config.themes = themes.themes;
   config.themesDir = themes.dir;
   config.settings = loaded.settings;
   config.settingsPath = loaded.path;
-  config.problems = [...(loaded.problem ? [loaded.problem] : []), ...themes.problems];
+  config.problems = [...(loaded.problem ? [loaded.problem] : []), ...themes.problems, ...layouts.problems];
   apply();
 }
 

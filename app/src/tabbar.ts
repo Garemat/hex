@@ -4,7 +4,10 @@
 import type { App } from "./app";
 import { type Preset, panes } from "./layout";
 import type { SessionInfo } from "./protocol";
-import { closeMenu, h, hexmark, openMenu, worst } from "./ui";
+import { invoke } from "@tauri-apps/api/core";
+import { config } from "./config";
+import { openProjectLayout } from "./projectlayout";
+import { closeMenu, h, hexmark, openMenu, tilde, toast, worst } from "./ui";
 
 /** Tab being renamed, and the text typed so far (survives re-renders). */
 let editing: { id: string; draft: string } | null = null;
@@ -134,9 +137,26 @@ function openNewTabMenu(app: App, anchor: HTMLElement) {
       return b;
     }),
   );
+  const layouts = config.layouts.map((l) => {
+    const b = h("button.menu-item.two-line", { type: "button", role: "menuitem", title: tilde(l.path) }, h("span", {}, l.name), h("span.sub", {}, `${tilde(l.project)} · ${l.panes.map((p) => p.spell).join(", ")}`));
+    b.addEventListener("click", () => {
+      closeMenu();
+      void openProjectLayout(app, l);
+    });
+    return b;
+  });
   openMenu(anchor, [
     h("div.eyebrow", {}, "New tab from a grid"),
     shapes,
     { label: "Empty tab", run: () => app.newTab(null) },
+    h("div.eyebrow", {}, "Project layouts"),
+    ...(layouts.length ? layouts : [h("div.sub.pad", {}, "Layout files open a whole tab of sessions at once.")]),
+    {
+      label: "New layout file…",
+      run: () =>
+        void invoke<string>("new_layout_file")
+          .then((path) => invoke("open_path", { path }).then(() => toast("Edit and save it; it shows up here.")))
+          .catch((e) => toast(String(e))),
+    },
   ]);
 }

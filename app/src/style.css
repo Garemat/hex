@@ -288,6 +288,9 @@ body.resizing-y, body.resizing-y * { cursor: row-resize !important; user-select:
 .menu-item { display: flex; justify-content: space-between; align-items: center; gap: 18px; text-align: left; border: none; background: none; padding: 6px 10px; border-radius: 5px; cursor: pointer; }
 .menu-item:hover, .menu-item:focus-visible { background: var(--hover-2); outline: none; }
 .menu-item.danger { color: var(--attention); }
+.menu-item.two-line { flex-direction: column; align-items: flex-start; gap: 1px; }
+dialog.ask { width: min(460px, calc(100% - 32px)); }
+dialog.ask .cast-foot { justify-content: flex-end; }
 .menu-item:disabled { opacity: .45; cursor: default; }
 .shapes { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; padding: 2px 4px 6px; }
 .shape {

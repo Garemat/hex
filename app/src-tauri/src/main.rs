@@ -147,6 +147,8 @@ fn main() {
             config::ensure_themes_dir,
             config::get_settings,
             config::set_settings,
+            config::list_layouts,
+            config::new_layout_file,
         ])
         .run(tauri::generate_context!())
         .expect("error while running hex");
