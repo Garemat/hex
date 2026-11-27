@@ -58,6 +58,51 @@ hex's decision is a different one: "what kind of session should this work
 start as?" That's made once, when the work begins, so an LLM choosing from
 a short list of teams is enough. No classifier is needed.
 
+## Second-pass review (Codex, 2026-11-27)
+
+The plan was reviewed by Codex (`codex exec`, read-only, ephemeral) to try
+the second-pass idea by hand. It cost about 148k input tokens (118k of
+them cached) and 2k output, mostly from reading the files the brief
+pointed it to. So briefs should name only the files that matter. Changes
+it led to:
+
+- **Plans are saved through hex, not `Write`.** A lead in plan mode keeps
+  its subagents in plan mode (confirmed in Claude Code's docs), so a
+  planner couldn't write `PLAN.md`. Planners call a hex MCP tool,
+  `save_plan`, which stores a numbered revision. That also works the same
+  for every agent CLI. Leads don't use plan mode.
+- **Explicit plan sessions run on the planner model directly.** No sonnet
+  orchestrator in front of an opus planner when the whole session is
+  planning; that layer only adds rereading. The planner subagent is for
+  planning in the middle of other work, where keeping the main context
+  clean pays. Delegate only bounded lookups. Compare token totals against
+  a single-agent baseline (hex already reads usage from transcripts)
+  before turning delegation on by default.
+- **Approvals are single-use and bound to the exact action.** Each one is
+  owned by hexd, expires, is cancelled if the caller disconnects, and is
+  matched to the resolved action (spell, folder, model, prompt text).
+  Retries can't run an action twice. Waiting calls need long timeouts
+  (today's 30s `RunTool` timeout would cut them off).
+- **The gate is for consent, not security.** It stops a model from acting
+  without you. It isn't a sandbox: any process running as you can already
+  use hexd's socket. The docs say so plainly.
+- **MCP access is scoped.** The assistant (and MCP clients you add) see
+  every session. Team sessions get a team scope: their own sessions,
+  `save_plan` and `second_opinion`, not unrelated transcripts.
+- **`send_prompt` only goes to an agent waiting for a prompt.** That's
+  checked when the card is shown and again at delivery, and only for
+  adapters that report state (Claude Code via OSC 7501). Otherwise the
+  bytes could land in a shell or a permission prompt.
+- **Build from a specific plan revision,** chosen explicitly, not from
+  "idle with a `PLAN.md`".
+- **The second-pass runner is locked down:** no stdin, a timeout, bounded
+  output, no extra MCP servers or hooks, one run per plan revision, and a
+  bounded evidence bundle for API reviewers.
+- **Prove portability early.** Codex is installed now, so the teams step
+  includes a Codex lead adapter (`name`, `description`,
+  `developer_instructions` per agent), with generated config kept
+  session-scoped so it never lands in the project or its commits.
+
 ## Plan
 
 ### 1. Write tools with a confirmation gate
@@ -193,14 +238,16 @@ edited.
 
 ### Order
 
-1. Confirmation gate, `cast_session`, `send_prompt`, `show_session` (also
-   over MCP).
-2. Teams, with the Claude adapter and the built-in `plan` team; Team in
-   the cast dialog; team sessions get hex's MCP tools.
+1. Approvals in hexd (single-use, bound, expiring) and the confirmation
+   card; then `cast_session`, `send_prompt` (waiting agents only) and
+   `show_session`; MCP scopes.
+2. `save_plan` with revisions; teams with Claude and Codex lead adapters
+   and the built-in `plan` team; Team in the cast dialog.
 3. Second pass: `second_opinion` with the `codex` and `api` runners.
-4. Work folders and "Build from plan".
-5. Routing rules in the assistant.
-6. Later: Codex and opencode as team leads.
+4. Work folders and "Build from plan" (from a chosen revision).
+5. Routing rules in the assistant, after measuring delegation against a
+   single-agent baseline.
+6. Later: opencode as a team lead.
 
 ## Sources
 
