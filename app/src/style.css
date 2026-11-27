@@ -343,6 +343,16 @@ dialog.settings::backdrop { background: color-mix(in oklch, var(--win) 70%, tran
 .kb .chiprow { display: flex; flex-wrap: wrap; gap: 5px; }
 .kb td.acts { text-align: right; white-space: nowrap; }
 .kb td.acts .btn + .btn { margin-left: 6px; }
+.kb tr.off { opacity: .55; }
+.setsel {
+  padding: 3px 6px; border-radius: 5px;
+  background: var(--term); border: 1px solid var(--line);
+}
+.setsel:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.gestures td:nth-child(2) { width: 120px; }
+.gestures .setsel:not([aria-label="Modifier"]) { width: 100%; }
+.rev { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; }
+.rev input { accent-color: var(--accent); }
 .kbd-chip { display: inline-flex; align-items: center; gap: 4px; padding: 1px 4px 1px 7px; border-radius: 5px; border: 1px solid var(--line); border-bottom-width: 2px; background: var(--win); font: 500 11.5px var(--mono); color: var(--fg); }
 .kbd-chip.clash { border-color: var(--attention); }
 .kbd-x { border: none; background: none; color: var(--faint); cursor: pointer; padding: 0 3px; font-size: 12px; }

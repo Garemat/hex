@@ -2,7 +2,7 @@
 // saves straight to settings.toml; editing the files by hand works too.
 
 import { invoke } from "@tauri-apps/api/core";
-import { config, isMac, isWindows, onConfigChange, updateSettings } from "./config";
+import { config, type GestureId, isLinux, isMac, type Nav, onConfigChange, updateSettings } from "./config";
 import { ACTIONS, type Action, comboOf, conflicts, defaults, pretty } from "./keys";
 import { h, tilde, toast } from "./ui";
 
@@ -216,6 +216,55 @@ function layouts(): HTMLElement[] {
   ];
 }
 
+const NAVS: [Nav, string][] = [
+  ["sessions", "Sessions"],
+  ["tabs", "Tabs"],
+  ["projects", "Projects"],
+  ["off", "Off"],
+];
+
+const GESTURES: { id: GestureId; label: string; sub: string; linux?: boolean }[] = [
+  { id: "grid", label: "Two fingers sideways over the grid", sub: "Up and down scrolls the terminal" },
+  { id: "tab_bar", label: "Two fingers sideways over the tab bar", sub: "" },
+  { id: "vertical", label: "Two fingers up or down, holding", sub: "Anywhere in the window" },
+  { id: "three_sideways", label: "Three fingers sideways", sub: "Anywhere. Set it off if your desktop uses these", linux: true },
+  { id: "three_vertical", label: "Three fingers up or down", sub: "Anywhere. Set it off if your desktop uses these", linux: true },
+];
+
+function select<T extends string>(value: T, options: [T, string][], label: string, set: (v: T) => void, disabled = false) {
+  const el = h("select.setsel", { "aria-label": label }, ...options.map(([v, text]) => h("option", { value: v }, text))) as HTMLSelectElement;
+  el.value = value;
+  el.disabled = disabled;
+  el.addEventListener("change", () => set(el.value as T));
+  return el;
+}
+
+function gestureRow(row: (typeof GESTURES)[number]): HTMLElement {
+  const g = config.settings.gestures;
+  const unavailable = row.linux === true && !isLinux;
+  const modifier =
+    row.id === "vertical"
+      ? [" ", select(g.modifier, [["alt", isMac ? "Option" : "Alt"], ["ctrl", "Ctrl"]], "Modifier", (v) => save((s) => (s.gestures.modifier = v)))]
+      : [];
+  const reverse = h("input", { type: "checkbox", "aria-label": `Reverse ${row.label.toLowerCase()}` }) as HTMLInputElement;
+  reverse.checked = g.reverse.includes(row.id);
+  reverse.disabled = unavailable;
+  reverse.addEventListener("change", () =>
+    save((s) => {
+      s.gestures.reverse = s.gestures.reverse.filter((id) => id !== row.id);
+      if (reverse.checked) s.gestures.reverse.push(row.id);
+    }),
+  );
+  const sub = unavailable ? "Your system keeps three-finger swipes for itself" : row.sub;
+  return h(
+    `tr${unavailable ? ".off" : ""}`,
+    {},
+    h("td", {}, h("div", {}, row.label, ...modifier), sub ? h("span.sub", {}, sub) : ""),
+    h("td", {}, select(unavailable ? "off" : g[row.id], NAVS, row.label, (v) => save((s) => (s.gestures[row.id] = v)), unavailable)),
+    h("td.acts", {}, h("label.rev", {}, reverse, "Reverse")),
+  );
+}
+
 function gestures(): HTMLElement[] {
   const g = config.settings.gestures;
   const toggle = (label: string, on: boolean, set: (v: boolean) => void, sub: string) => {
@@ -237,21 +286,13 @@ function gestures(): HTMLElement[] {
       "fieldset",
       {},
       h("legend", {}, "Trackpad"),
-      toggle(
-        "Two-finger swipe to switch sessions",
-        g.swipe_sessions,
-        (v) => save((s) => (s.gestures.swipe_sessions = v)),
-        "Swipe left or right over the grid to move through sessions in sidebar order, changing tab when needed",
+      h("table.kb.gestures", {}, h("tbody", {}, ...GESTURES.map(gestureRow))),
+      h(
+        "div.preview",
+        {},
+        "Sessions step through the sidebar from top to bottom, changing tab when needed. Projects jump to the next project's session. Swiping left or up goes back; tick Reverse to flip a gesture.",
       ),
-      toggle(
-        "Three-finger swipe to switch tabs",
-        g.swipe_tabs,
-        (v) => save((s) => (s.gestures.swipe_tabs = v)),
-        isMac || isWindows
-          ? "Your system keeps three-finger swipes, so swipe with two fingers over the tab bar instead"
-          : "Swipe left or right anywhere. Two fingers over the tab bar also works, and is the fallback if your desktop uses three-finger swipes",
-      ),
-      h("label.setrow", {}, h("span", {}, h("span", {}, "Swipe distance "), distanceValue, h("span.sub.block", {}, "How far to swipe before it switches")), distance),
+      h("label.setrow", {}, h("span", {}, h("span", {}, "Swipe distance "), distanceValue, h("span.sub.block", {}, "How far to swipe with two fingers before it switches")), distance),
     ),
     h(
       "fieldset",

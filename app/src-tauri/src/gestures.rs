@@ -4,7 +4,7 @@
 //! swipe has to be caught by the native window. GTK delivers it as a touchpad
 //! swipe event on Wayland when the desktop doesn't claim three fingers for
 //! itself; we total the travel and emit `hex://swipe3` with `{dx, dy}` once it
-//! passes a threshold. macOS and Windows keep three-finger swipes for the system, so
+//! passes a threshold (either axis). macOS and Windows keep three-finger swipes for the system, so
 //! there's nothing to catch there.
 
 use tauri::WebviewWindow;
@@ -47,7 +47,7 @@ pub fn install(window: &WebviewWindow) {
         let (dx, dy) = swipe.delta();
         let (x, y) = (x + dx, y + dy);
         travel.set((x, y));
-        if !fired.get() && x.abs() >= THRESHOLD && x.abs() > y.abs() {
+        if !fired.get() && x.abs().max(y.abs()) >= THRESHOLD {
             fired.set(true);
             let _ = handle.emit("hex://swipe3", serde_json::json!({ "dx": x, "dy": y }));
         }

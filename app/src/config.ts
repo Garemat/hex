@@ -36,20 +36,42 @@ export interface ProjectLayout {
   path: string;
 }
 
+/** What a swipe steps through. "Next" is down the sidebar or right along the tabs. */
+export type Nav = "sessions" | "tabs" | "projects" | "off";
+export type GestureId = "grid" | "tab_bar" | "vertical" | "three_sideways" | "three_vertical";
+
+export interface Gestures extends Record<GestureId, Nav> {
+  modifier: "alt" | "ctrl";
+  /** Gesture ids whose direction is flipped. */
+  reverse: string[];
+  swipe_distance: number;
+}
+
 export interface Settings {
   theme: string;
   keys: Record<string, string[]>;
-  gestures: { swipe_sessions: boolean; swipe_tabs: boolean; swipe_distance: number };
+  gestures: Gestures;
   links: { require_modifier: boolean };
 }
 
 export const isMac = navigator.platform.toLowerCase().includes("mac");
 export const isWindows = navigator.platform.toLowerCase().startsWith("win");
+/** Only Linux hands three-finger swipes to apps. */
+export const isLinux = !isMac && !isWindows;
 
 export const DEFAULT_SETTINGS: Settings = {
   theme: "graphite",
   keys: {},
-  gestures: { swipe_sessions: true, swipe_tabs: true, swipe_distance: 140 },
+  gestures: {
+    grid: "sessions",
+    tab_bar: "tabs",
+    vertical: "projects",
+    modifier: "alt",
+    three_sideways: "tabs",
+    three_vertical: "off",
+    reverse: [],
+    swipe_distance: 140,
+  },
   links: { require_modifier: true },
 };
 

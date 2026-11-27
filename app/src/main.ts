@@ -19,7 +19,7 @@ import { DAEMON_EVENT, type DaemonEvent, type SessionInfo } from "./protocol";
 import { renderSidebar, sidebarOrder } from "./sidebar";
 import { renderTabs } from "./tabbar";
 import { Terminals } from "./terminals";
-import { config, loadConfig, onConfigChange, watchConfig } from "./config";
+import { config, type GestureId, loadConfig, onConfigChange, watchConfig } from "./config";
 import { GLOBAL_ACTIONS, actionFor } from "./keys";
 import { openSettings } from "./settings";
 import { cacheOf, fmtDuration, h, hexmark, setHome, stateText, toast, updateCache } from "./ui";
@@ -216,6 +216,25 @@ function stepTab(d: 1 | -1) {
   if (n > 1) app.switchTab((app.ws.active + d + n) % n, d);
 }
 
+/** Jump to the next project: its pane in this tab, else the tab that has it, else show it here. */
+function cycleProject(d: 1 | -1) {
+  const order = sidebarOrder(app);
+  const keys = [...new Set(order.map((s) => s.repo?.root ?? ""))];
+  if (keys.length === 0) return;
+  const cur = focusedSession();
+  const curKey = cur ? (sessions.get(cur)?.repo?.root ?? "") : keys[keys.length - 1];
+  const next = keys[(keys.indexOf(curKey) + d + keys.length) % keys.length];
+  const list = order.filter((s) => (s.repo?.root ?? "") === next);
+  const tab = L.activeTab(app.ws);
+  const target =
+    list.find((s) => L.paneShowing(tab.layout, s.id)) ??
+    list.find((s) => L.tabShowing(app.ws, s.id) >= 0) ??
+    list.find((s) => s.state.kind === "needs_attention") ??
+    list[0];
+  app.show(target.id);
+  toast(target.repo?.name ?? "No repo");
+}
+
 /** Step to the next session in sidebar order, switching tabs if it lives in another one. */
 function stepSession(d: 1 | -1) {
   const order = sidebarOrder(app);
@@ -351,13 +370,30 @@ $<HTMLButtonElement>("#settingsBtn").addEventListener("click", () => openSetting
 window.addEventListener("keydown", onKey, true);
 const g = () => config.settings.gestures;
 const swipe = { threshold: () => g().swipe_distance };
-// Two fingers sideways: sessions over the grid, tabs over the tab bar. Vertical
-// two-finger swipes stay with the terminal's scrollback.
-installSwipe(stage, stepSession, { ...swipe, when: () => g().swipe_sessions });
-installSwipe(tabsEl, stepTab, { ...swipe, when: () => g().swipe_tabs });
-// Three fingers sideways: tabs, anywhere. Only Linux reports these (see gestures.rs).
+/** Run what a gesture is set to in settings. `d` is 1 for "next" before any reverse. */
+function navigate(id: GestureId, d: 1 | -1) {
+  const dir = g().reverse.includes(id) ? (-d as 1 | -1) : d;
+  const nav = g()[id];
+  if (nav === "sessions") stepSession(dir);
+  else if (nav === "tabs") stepTab(dir);
+  else if (nav === "projects") cycleProject(dir);
+}
+const on = (id: GestureId) => () => g()[id] !== "off";
+// Two fingers sideways: over the grid and over the tab bar.
+installSwipe(stage, (d) => navigate("grid", d), { ...swipe, when: on("grid") });
+installSwipe(tabsEl, (d) => navigate("tab_bar", d), { ...swipe, when: on("tab_bar") });
+// Two fingers up/down with the modifier, anywhere (without it they scroll the terminal).
+// With natural scrolling fingers up gives deltaY > 0; that goes up the sidebar.
+const held = (e: WheelEvent) => (g().modifier === "ctrl" ? e.ctrlKey : e.altKey);
+installSwipe(document.body, (d) => navigate("vertical", d === 1 ? -1 : 1), {
+  ...swipe,
+  axis: "y",
+  when: (e) => on("vertical")() && held(e),
+});
+// Three fingers. Only Linux reports these (see gestures.rs); fingers up is dy < 0.
 void listen<{ dx: number; dy: number }>("hex://swipe3", ({ payload: { dx, dy } }) => {
-  if (g().swipe_tabs && Math.abs(dx) > Math.abs(dy)) stepTab(dx > 0 ? 1 : -1);
+  if (Math.abs(dx) > Math.abs(dy)) navigate("three_sideways", dx > 0 ? 1 : -1);
+  else navigate("three_vertical", dy > 0 ? 1 : -1);
 });
 installDrag(app);
 setInterval(tick, 1000);
