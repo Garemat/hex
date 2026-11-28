@@ -19,6 +19,11 @@ pub const MAX_LINES: u64 = 400;
 /// Tools that change something; they wait for the user's approval.
 pub const WRITE_TOOLS: &[&str] = &["cast_session", "send_prompt", "build_from_plan"];
 
+/// hex's tools for a team session (`hexd mcp --team`), and for a checker
+/// (`--review`). hexd only runs them for sessions started with them.
+pub const TEAM_TOOLS: &[&str] = &["save_plan", "second_opinion", "finish_build"];
+pub const REVIEW_TOOLS: &[&str] = &["save_review"];
+
 /// Whether `name` changes something (and so needs approval).
 pub fn is_write(name: &str) -> bool {
     WRITE_TOOLS.contains(&name)

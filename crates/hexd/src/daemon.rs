@@ -141,6 +141,7 @@ impl Daemon {
             let start = Start {
                 id: s.id,
                 resume: resume.clone(),
+                hex_tools: &[],
             };
             let extra = match self.team_args(&mut req, s.id) {
                 Ok(extra) => extra,
@@ -327,7 +328,7 @@ impl Daemon {
         let Some(team) = spawn.team.clone() else {
             return Ok(Vec::new());
         };
-        let program = self.spells.get(&spawn.spell).and_then(|s| s.tool_id());
+        let tool = self.spells.get(&spawn.spell).and_then(|s| s.tool());
         let folder = spawn
             .cwd
             .clone()
@@ -335,7 +336,7 @@ impl Daemon {
             .unwrap_or_default();
         let launch = self.teams.read().launch(
             &team,
-            program,
+            tool,
             &teams::Ctx {
                 session,
                 socket: &self.socket_addr,

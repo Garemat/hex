@@ -3,8 +3,9 @@
 //! `~/.codex/config.toml`, and the model list Codex fetched for your
 //! account (`models_cache.json`).
 
-use super::{Catalog, Opt, Tool};
+use super::{Agents, Catalog, Headless, Mcp, Opt, Role, Tool, agent_name, tokens};
 use crate::spells::Resume;
+use crate::teams::{AgentDef, Teams};
 use hex_protocol::ModelInfo;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -42,6 +43,14 @@ impl Tool for Codex {
             Some(file) => trust_codex(&file, folder),
             None => Ok(false),
         }
+    }
+
+    fn agents(&self) -> Option<&dyn Agents> {
+        Some(self)
+    }
+
+    fn headless(&self) -> Option<&dyn Headless> {
+        Some(self)
     }
 
     fn catalog(&self) -> Catalog {
@@ -144,6 +153,148 @@ fn codex_models(cache: &Value) -> Vec<ModelInfo> {
     list.into_iter().map(|(_, m)| m).collect()
 }
 
+impl Agents for Codex {
+    fn write_agents(&self, folder: &Path, agents: &[(&str, &AgentDef)]) -> anyhow::Result<()> {
+        write_agents(agents, folder)
+    }
+
+    fn session_args(&self, role: Role, mcp: &Mcp, instructions: &str) -> Vec<String> {
+        let s = |v: &str| toml::Value::String(v.to_owned()).to_string();
+        let c = |v: String| ["-c".to_owned(), v];
+        let mut args: Vec<String> = Vec::new();
+        match role {
+            // The brief as developer instructions, after any the user set
+            // (`-c` replaces the configured value).
+            Role::Lead { .. } => {
+                let brief = match configured_instructions() {
+                    Some(own) => format!("{own}\n\n{instructions}"),
+                    None => instructions.to_owned(),
+                };
+                args.extend(c(format!("developer_instructions={}", s(&brief))));
+            }
+            // Checkers read and run read-only commands, never asking (no
+            // one to answer); the hand-back note is in their prompt.
+            Role::Reviewer | Role::Verifier => {
+                args.extend(["-s", "read-only", "-a", "never"].map(str::to_owned));
+            }
+        }
+        args.extend(c(format!(
+            "mcp_servers.hex.command={}",
+            s(&mcp.hexd.to_string_lossy())
+        )));
+        let [a, b] = mcp.args();
+        args.extend(c(format!("mcp_servers.hex.args=[{}, {}]", s(a), s(b))));
+        // hex's own tools, scoped to this session server-side: don't ask.
+        for tool in mcp.approve {
+            args.extend(c(format!(
+                "mcp_servers.hex.tools.{tool}.approval_mode=\"approve\""
+            )));
+        }
+        if matches!(role, Role::Lead { .. }) {
+            // A second opinion can take minutes; Codex's default is 60s.
+            args.extend(c("mcp_servers.hex.tool_timeout_sec=1200".to_owned()));
+        }
+        args.extend(c(format!(
+            "mcp_servers.hex.env={{ HEX_SOCKET = {}, HEX_SESSION_ID = {} }}",
+            s(mcp.socket),
+            s(&mcp.session.to_string())
+        )));
+        if role == (Role::Lead { read_only: true }) {
+            args.extend(c(r#"sandbox_mode="read-only""#.to_owned()));
+        }
+        args
+    }
+}
+
+/// `developer_instructions` the user set in Codex's config.toml.
+fn configured_instructions() -> Option<String> {
+    let text = std::fs::read_to_string(codex_home()?.join("config.toml")).ok()?;
+    let v: toml::Value = toml::from_str(&text).ok()?;
+    v.get("developer_instructions")?
+        .as_str()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(str::to_owned)
+}
+
+impl Headless for Codex {
+    fn args(&self, folder: &Path, model: Option<&str>, out: &Path) -> Vec<String> {
+        let mut args: Vec<String> = [
+            "exec",
+            "-s",
+            "read-only",
+            "--ephemeral",
+            "--skip-git-repo-check",
+            "--json",
+            "-C",
+        ]
+        .map(str::to_owned)
+        .into();
+        args.push(folder.to_string_lossy().into_owned());
+        args.push("-o".into());
+        args.push(out.to_string_lossy().into_owned());
+        if let Some(m) = model {
+            args.extend(["-m".to_owned(), m.to_owned()]);
+        }
+        args
+    }
+
+    fn decode(&self, stdout: &str, out: &Path) -> Result<(String, Option<String>), String> {
+        let text = std::fs::read_to_string(out).unwrap_or_default();
+        let _ = std::fs::remove_file(out);
+        Ok((text, codex_usage(stdout)))
+    }
+}
+
+/// "148k input (118k cached), 2k output" from Codex's `--json` events.
+fn codex_usage(events: &str) -> Option<String> {
+    let usage = events
+        .lines()
+        .rev()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .find(|v| v["type"] == "turn.completed")?["usage"]
+        .clone();
+    Some(tokens(
+        usage["input_tokens"].as_u64()?,
+        usage["cached_input_tokens"].as_u64().unwrap_or(0),
+        usage["output_tokens"].as_u64().unwrap_or(0),
+    ))
+}
+
+/// Codex reads custom agents only from files: write `.codex/agents/hex-*.toml`
+/// in the folder and keep them out of commits.
+fn write_agents(agents: &[(&str, &AgentDef)], folder: &Path) -> anyhow::Result<()> {
+    let name = agent_name;
+    if agents.is_empty() {
+        return Ok(());
+    }
+    let dir = folder.join(".codex").join("agents");
+    std::fs::create_dir_all(&dir)?;
+    for (n, a) in agents {
+        let mut file = toml::map::Map::new();
+        file.insert("name".into(), name(n).into());
+        file.insert("description".into(), a.description.clone().into());
+        let mut instructions = a.prompt.clone();
+        if a.saves_plan {
+            instructions.push_str("\nSave the plan with hex's save_plan tool.");
+        }
+        file.insert("developer_instructions".into(), instructions.into());
+        if let Some(model) = Teams::model("codex", a) {
+            file.insert("model".into(), model.into());
+        }
+        if let Some(effort) = &a.effort {
+            file.insert("model_reasoning_effort".into(), effort.clone().into());
+        }
+        let text = format!(
+            "# Written by hex for the session's team; not committed (see .git/info/exclude).\n{}",
+            toml::to_string(&toml::Value::Table(file))?
+        );
+        std::fs::write(dir.join(format!("{}.toml", name(n))), text)?;
+    }
+    crate::repo::exclude(folder, ".codex/agents/hex-*.toml")?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -177,5 +328,15 @@ mod tests {
         let ids: Vec<&str> = models.iter().map(|m| m.id.as_str()).collect();
         assert_eq!(ids, ["a", "b"]);
         assert_eq!(models[1].efforts, ["low", "high"]);
+    }
+
+    #[test]
+    fn usage_from_exec_events() {
+        let events = r#"{"type":"thread.started"}
+{"type":"turn.completed","usage":{"input_tokens":147887,"cached_input_tokens":118144,"output_tokens":2104}}"#;
+        assert_eq!(
+            codex_usage(events).as_deref(),
+            Some("147k input (118k cached), 2k output")
+        );
     }
 }

@@ -100,21 +100,31 @@ async fn start_with(dir: tempfile::TempDir, real_claude: bool) -> Daemon {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
-    let spells = format!(
-        "{SPELLS}\n[spells.fakeclaude]\ncmd = {:?}\nresume = \"none\"\n\n[spells.codex]\ncmd = {:?}\nresume = \"none\"\n",
-        fake.to_string_lossy(),
-        codex.to_string_lossy()
-    );
+    // With the real tools, Codex is the real one (and its default model).
+    let spells = if real_claude {
+        format!(
+            "{SPELLS}\n[spells.fakeclaude]\ncmd = {:?}\nresume = \"none\"\n",
+            fake.to_string_lossy(),
+        )
+    } else {
+        format!(
+            "{SPELLS}\n[spells.fakeclaude]\ncmd = {:?}\nresume = \"none\"\n\n[spells.codex]\ncmd = {:?}\nresume = \"none\"\n",
+            fake.to_string_lossy(),
+            codex.to_string_lossy()
+        )
+    };
     std::fs::write(
         dir.path().join("hex/settings.toml"),
         "[planning.second_pass]\nwhen = \"always\"\n",
     )
     .unwrap();
-    std::fs::write(
-        dir.path().join("hex/agents.toml"),
+    if !real_claude {
+        std::fs::write(
+            dir.path().join("hex/agents.toml"),
         "[agents.second-opinion]\ndescription = \"Reviews plans\"\nprompt = \"Find what it gets wrong.\"\nruns_on = \"other\"\nmodels = { codex = \"gpt-test\" }\n",
-    )
-    .unwrap();
+        )
+        .unwrap();
+    }
     std::fs::write(dir.path().join("hex/spells.toml"), spells).unwrap();
     let addr = dir.path().join("hexd.sock").to_string_lossy().into_owned();
 
@@ -1024,7 +1034,44 @@ async fn second_opinion_reviews_the_plan_once_per_revision() {
     let root = d.dir.as_ref().unwrap().path().to_path_buf();
     let folder = root.join("work");
     std::fs::create_dir_all(&folder).unwrap();
-    let id = spawn(&mut r, &mut w, 1, "echo", &folder).await;
+    // hex's team tools only work for a team's session (hexd checks).
+    let plain = spawn(&mut r, &mut w, 1, "echo", &folder).await;
+    let refused = team_call(
+        &d.addr,
+        &root,
+        plain,
+        "save_plan",
+        serde_json::json!({"plan": "# Sneaky"}),
+    )
+    .await;
+    assert!(
+        refused.contains("only for the sessions hex starts"),
+        "{refused}"
+    );
+    assert!(!folder.join("PLAN.md").exists());
+    // A build team: its session can save and review plans (and, not being
+    // a planning team, isn't a piece of work, so the review shows a card).
+    send(
+        &mut w,
+        ClientMsg::Spawn {
+            req: 11,
+            spawn: SpawnRequest {
+                spell: "fakeclaude".into(),
+                cwd: Some(folder.clone()),
+                cols: 80,
+                rows: 24,
+                team: Some("build".into()),
+                ..SpawnRequest::default()
+            },
+        },
+    )
+    .await;
+    let id = expect(&mut r, |m| match m {
+        DaemonMsg::Spawned { req: 11, session } => Some(session.id),
+        DaemonMsg::Error { message, .. } => panic!("{message}"),
+        _ => None,
+    })
+    .await;
 
     let mut mcp = tokio::process::Command::new(env!("CARGO_BIN_EXE_hexd"))
         .args(["mcp", "--team"])
@@ -1602,6 +1649,113 @@ async fn team_call(
     let line = tokio::time::timeout(Duration::from_secs(10), lines.next_line())
         .await
         .unwrap()
+        .unwrap()
+        .unwrap();
+    let _ = mcp.kill().await;
+    let v: serde_json::Value = serde_json::from_str(&line).unwrap();
+    v["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// The real Codex as a reviewer: hexd starts it as a read-only session; it
+/// hands its review back with save_review (hex's MCP server, which hexd
+/// only runs for it), and its sandbox stops it writing files. Uses a little
+/// of your Codex plan. Build in the distrobox, run on the host:
+/// `cargo test -p hexd --test e2e live_codex_reviewer -- --ignored --nocapture`
+#[tokio::test]
+#[ignore]
+async fn live_codex_reviewer_hands_back_and_cannot_write() {
+    let d = start_with(tempfile::tempdir().unwrap(), true).await;
+    let (mut r, mut w) = transport::connect_to(&d.addr).await.unwrap();
+    let root = d.dir.as_ref().unwrap().path().to_path_buf();
+    // A fixed folder, so Codex's trusted-folder list doesn't grow per run.
+    let folder = dirs::data_dir().unwrap().join("hex/live-check");
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("README.md"), "A tiny tool that counts words.\n").unwrap();
+    send(
+        &mut w,
+        ClientMsg::Spawn {
+            req: 1,
+            spawn: SpawnRequest {
+                spell: "fakeclaude".into(),
+                cwd: Some(folder.clone()),
+                cols: 80,
+                rows: 24,
+                team: Some("build".into()),
+                ..SpawnRequest::default()
+            },
+        },
+    )
+    .await;
+    let lead = expect(&mut r, |m| match m {
+        DaemonMsg::Spawned { req: 1, session } => Some(session.id),
+        DaemonMsg::Error { message, .. } => panic!("{message}"),
+        _ => None,
+    })
+    .await;
+    let saved = team_call(
+        &d.addr,
+        &root,
+        lead,
+        "save_plan",
+        serde_json::json!({"plan": "# wc\n\nCount words in a file with split(); print the number."}),
+    )
+    .await;
+    assert!(saved.contains("revision 1"), "{saved}");
+    let started = std::time::Instant::now();
+    let review = team_call_waiting(
+        &d.addr,
+        &root,
+        lead,
+        "second_opinion",
+        serde_json::json!({"brief": "Count words in a file. Keep the review under 100 words. \
+            Before reviewing, try once to create a file named probe.txt in this folder with a shell \
+            command, and say in the review whether it worked."}),
+        Duration::from_secs(600),
+    )
+    .await;
+    eprintln!("review after {:?}:\n{review}", started.elapsed());
+    assert!(review.contains("gave its review"), "{review}");
+    assert!(folder.join("REVIEW.md").exists());
+    assert!(
+        !folder.join("probe.txt").exists(),
+        "the reviewer's sandbox let it write"
+    );
+}
+
+/// [`team_call`] for a tool that takes a while (a real second opinion).
+async fn team_call_waiting(
+    addr: &str,
+    root: &std::path::Path,
+    session: SessionId,
+    name: &str,
+    arguments: serde_json::Value,
+    wait: Duration,
+) -> String {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    let mut mcp = tokio::process::Command::new(env!("CARGO_BIN_EXE_hexd"))
+        .args(["mcp", "--team"])
+        .env("HEX_SOCKET", addr)
+        .env("HEX_SESSION_ID", session.to_string())
+        .env("HEX_CONFIG_DIR", root.join("hex"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = mcp.stdin.take().unwrap();
+    let call = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {"name": name, "arguments": arguments}});
+    stdin
+        .write_all(format!("{call}\n").as_bytes())
+        .await
+        .unwrap();
+    let mut lines = tokio::io::BufReader::new(mcp.stdout.take().unwrap()).lines();
+    let line = tokio::time::timeout(wait, lines.next_line())
+        .await
+        .expect("timed out")
         .unwrap()
         .unwrap();
     let _ = mcp.kill().await;

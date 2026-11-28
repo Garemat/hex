@@ -20,10 +20,11 @@
 //! teams: `plan` and `build`; `~/.config/hex/teams.toml` adds or replaces
 //! teams by name.
 
+use crate::adapters::{Mcp, Role};
 pub use hex_protocol::{AgentDef, AgentTools as Tools};
 use hex_protocol::{AgentInfo, SessionId, TeamInfo};
 use serde::Deserialize;
-use serde_json::{Value, json};
+
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
@@ -69,9 +70,10 @@ pub struct Teams {
     teams: BTreeMap<String, TeamDef>,
 }
 
-/// Agent CLIs that can run teams.
-pub fn supports(program: Option<&str>) -> bool {
-    matches!(program, Some("claude" | "codex"))
+/// Whether tool `id` can run teams (its adapter has agent support).
+pub fn supports(id: Option<&str>) -> bool {
+    id.and_then(crate::adapters::get)
+        .is_some_and(|t| t.agents().is_some())
 }
 
 const AGENTS: &str = r#"
@@ -366,7 +368,12 @@ impl Teams {
 
     /// Translate team `name` for `program`. This also writes the team's
     /// agent files into the folder.
-    pub fn launch(&self, name: &str, program: Option<&str>, ctx: &Ctx) -> Result<Launch, String> {
+    pub fn launch(
+        &self,
+        name: &str,
+        tool: Option<&dyn crate::adapters::Tool>,
+        ctx: &Ctx,
+    ) -> Result<Launch, String> {
         let team = self.get(name).ok_or_else(|| {
             let names: Vec<&str> = self.teams.keys().map(String::as_str).collect();
             format!(
@@ -377,24 +384,32 @@ impl Teams {
         let lead = self
             .lead(team)
             .ok_or_else(|| format!("the {name} team's lead, {}, isn't an agent", team.lead))?;
+        let tool = tool.ok_or("teams run on an agent tool hex has an adapter for")?;
+        let agents = tool
+            .agents()
+            .ok_or_else(|| format!("{} can't run hex's teams", tool.name()))?;
         let hexd = crate::claude_code::hexd_exe().map_err(|e| e.to_string())?;
-        let mut launch = Launch {
-            model: None,
-            effort: lead.effort.clone(),
-            args: Vec::new(),
+        agents
+            .write_agents(ctx.folder, &self.members(Some(name), team))
+            .map_err(|e| format!("couldn't write {}'s agent files: {e:#}", tool.name()))?;
+        let mcp = Mcp {
+            hexd: &hexd,
+            socket: ctx.socket,
+            session: ctx.session,
+            review: false,
+            approve: hex_protocol::assistant::TEAM_TOOLS,
         };
-        match program {
-            Some(p @ ("claude" | "codex")) => {
-                launch.model = Self::model(p, lead);
-                launch.args = if p == "claude" {
-                    self.claude_args(name, team, ctx, &hexd)?
-                } else {
-                    self.codex_args(name, team, ctx, &hexd)?
-                };
-            }
-            _ => return Err("teams run on Claude Code or Codex".into()),
-        }
-        Ok(launch)
+        Ok(Launch {
+            model: Self::model(tool.id(), lead),
+            effort: lead.effort.clone(),
+            args: agents.session_args(
+                Role::Lead {
+                    read_only: team.read_only,
+                },
+                &mcp,
+                &self.brief(name, team, crate::adapters::agent_name),
+            ),
+        })
     }
 
     fn brief(&self, name: &str, team: &TeamDef, names: impl Fn(&str) -> String) -> String {
@@ -419,183 +434,6 @@ impl Teams {
         }
         brief.trim().to_owned()
     }
-
-    fn claude_args(
-        &self,
-        team_name: &str,
-        team: &TeamDef,
-        ctx: &Ctx,
-        hexd: &Path,
-    ) -> Result<Vec<String>, String> {
-        let name = |n: &str| format!("hex-{n}");
-        // Interactive Claude Code ignores `--agents` (2.1.326 honours it only
-        // with --print), so agents go in files, as for Codex.
-        write_claude_agents(&self.members(Some(team_name), team), ctx.folder, name)
-            .map_err(|e| format!("couldn't write Claude Code's agent files: {e:#}"))?;
-        let mut args = vec![
-            "--mcp-config".to_owned(),
-            mcp_json(hexd, ctx).to_string(),
-            "--allowedTools".to_owned(),
-            "mcp__hex".to_owned(),
-        ];
-        if team.read_only {
-            args.extend([
-                "--disallowedTools".to_owned(),
-                "Edit,Write,NotebookEdit".to_owned(),
-            ]);
-        }
-        // Last, and taking exactly one value, so a trailing prompt argument
-        // isn't swallowed by the list-taking flags above.
-        args.extend([
-            "--append-system-prompt".to_owned(),
-            self.brief(team_name, team, name),
-        ]);
-        Ok(args)
-    }
-
-    fn codex_args(
-        &self,
-        team_name: &str,
-        team: &TeamDef,
-        ctx: &Ctx,
-        hexd: &Path,
-    ) -> Result<Vec<String>, String> {
-        let name = |n: &str| format!("hex-{n}");
-        write_codex_agents(&self.members(Some(team_name), team), ctx.folder, name)
-            .map_err(|e| format!("couldn't write Codex's agent files: {e:#}"))?;
-        let toml_str = |s: &str| toml::Value::String(s.to_owned()).to_string();
-        let mut args = vec![
-            "-c".to_owned(),
-            format!(
-                "developer_instructions={}",
-                toml_str(&self.brief(team_name, team, name))
-            ),
-            "-c".to_owned(),
-            format!(
-                "mcp_servers.hex.command={}",
-                toml_str(&hexd.to_string_lossy())
-            ),
-            "-c".to_owned(),
-            r#"mcp_servers.hex.args=["mcp", "--team"]"#.to_owned(),
-            // hex's own tool, scoped to this session's folder: don't ask.
-            "-c".to_owned(),
-            r#"mcp_servers.hex.tools.save_plan.approval_mode="approve""#.to_owned(),
-            "-c".to_owned(),
-            r#"mcp_servers.hex.tools.second_opinion.approval_mode="approve""#.to_owned(),
-            "-c".to_owned(),
-            r#"mcp_servers.hex.tools.finish_build.approval_mode="approve""#.to_owned(),
-            // A second opinion can take minutes; Codex's default is 60s.
-            "-c".to_owned(),
-            "mcp_servers.hex.tool_timeout_sec=1200".to_owned(),
-            "-c".to_owned(),
-            format!(
-                "mcp_servers.hex.env={{ HEX_SOCKET = {}, HEX_SESSION_ID = {} }}",
-                toml_str(ctx.socket),
-                toml_str(&ctx.session.to_string())
-            ),
-        ];
-        if team.read_only {
-            args.extend(["-c".to_owned(), r#"sandbox_mode="read-only""#.to_owned()]);
-        }
-        Ok(args)
-    }
-}
-
-/// hex's MCP server in team scope, for Claude Code's `--mcp-config`.
-fn mcp_json(hexd: &Path, ctx: &Ctx) -> Value {
-    json!({"mcpServers": {"hex": {
-        "type": "stdio",
-        "command": hexd,
-        "args": ["mcp", "--team"],
-        "env": {"HEX_SOCKET": ctx.socket, "HEX_SESSION_ID": ctx.session.to_string()},
-    }}})
-}
-
-/// Claude Code agent files: `.claude/agents/hex-*.md` in the folder, kept
-/// out of commits.
-fn write_claude_agents(
-    agents: &[(&str, &AgentDef)],
-    folder: &Path,
-    name: impl Fn(&str) -> String,
-) -> anyhow::Result<()> {
-    if agents.is_empty() {
-        return Ok(());
-    }
-    let dir = folder.join(".claude").join("agents");
-    std::fs::create_dir_all(&dir)?;
-    // JSON strings are valid YAML scalars, which keeps the front matter safe.
-    let q = |s: &str| Value::String(s.to_owned()).to_string();
-    for (n, a) in agents {
-        let mut front = vec![
-            format!("name: {}", q(&name(n))),
-            format!("description: {}", q(&a.description)),
-        ];
-        let mut tools: Vec<&str> = match a.tools {
-            Tools::Read => vec!["Read", "Grep", "Glob"],
-            Tools::Research => vec!["Read", "Grep", "Glob", "WebSearch", "WebFetch"],
-            Tools::All => vec![],
-        };
-        if a.saves_plan && !tools.is_empty() {
-            tools.extend(["mcp__hex__save_plan", "mcp__hex__second_opinion"]);
-        }
-        if !tools.is_empty() {
-            front.push(format!("tools: {}", q(&tools.join(", "))));
-        }
-        if let Some(model) = Teams::model("claude", a) {
-            front.push(format!("model: {}", q(&model)));
-        }
-        if let Some(effort) = &a.effort {
-            front.push(format!("effort: {}", q(effort)));
-        }
-        if let Some(turns) = a.max_turns {
-            front.push(format!("maxTurns: {turns}"));
-        }
-        let text = format!(
-            "---\n{}\n---\n\n<!-- Written by hex for the session's team; not committed (see .git/info/exclude). -->\n\n{}\n",
-            front.join("\n"),
-            a.prompt.trim()
-        );
-        std::fs::write(dir.join(format!("{}.md", name(n))), text)?;
-    }
-    crate::repo::exclude(folder, ".claude/agents/hex-*.md")?;
-    Ok(())
-}
-
-/// Codex reads custom agents only from files: write `.codex/agents/hex-*.toml`
-/// in the folder and keep them out of commits.
-fn write_codex_agents(
-    agents: &[(&str, &AgentDef)],
-    folder: &Path,
-    name: impl Fn(&str) -> String,
-) -> anyhow::Result<()> {
-    if agents.is_empty() {
-        return Ok(());
-    }
-    let dir = folder.join(".codex").join("agents");
-    std::fs::create_dir_all(&dir)?;
-    for (n, a) in agents {
-        let mut file = toml::map::Map::new();
-        file.insert("name".into(), name(n).into());
-        file.insert("description".into(), a.description.clone().into());
-        let mut instructions = a.prompt.clone();
-        if a.saves_plan {
-            instructions.push_str("\nSave the plan with hex's save_plan tool.");
-        }
-        file.insert("developer_instructions".into(), instructions.into());
-        if let Some(model) = Teams::model("codex", a) {
-            file.insert("model".into(), model.into());
-        }
-        if let Some(effort) = &a.effort {
-            file.insert("model_reasoning_effort".into(), effort.clone().into());
-        }
-        let text = format!(
-            "# Written by hex for the session's team; not committed (see .git/info/exclude).\n{}",
-            toml::to_string(&toml::Value::Table(file))?
-        );
-        std::fs::write(dir.join(format!("{}.toml", name(n))), text)?;
-    }
-    crate::repo::exclude(folder, ".codex/agents/hex-*.toml")?;
-    Ok(())
 }
 
 #[cfg(test)]
@@ -615,7 +453,9 @@ mod tests {
             socket: "/run/hex.sock",
             folder: dir.path(),
         };
-        let launch = t.launch("plan", Some("claude"), &ctx).unwrap();
+        let launch = t
+            .launch("plan", crate::adapters::get("claude"), &ctx)
+            .unwrap();
         assert_eq!(launch.model.as_deref(), Some("opus"));
         assert_eq!(launch.effort.as_deref(), Some("high"));
         let args = &launch.args;
@@ -627,7 +467,7 @@ mod tests {
             "a one-value flag goes last"
         );
         assert!(args.last().unwrap().contains("- hex-researcher:"));
-        let mcp: Value = serde_json::from_str(&args[at("--mcp-config") + 1]).unwrap();
+        let mcp: serde_json::Value = serde_json::from_str(&args[at("--mcp-config") + 1]).unwrap();
         assert_eq!(mcp["mcpServers"]["hex"]["args"][1], "--team");
         assert_eq!(
             mcp["mcpServers"]["hex"]["env"]["HEX_SESSION_ID"],
@@ -646,7 +486,8 @@ mod tests {
         );
         assert!(agent.contains("tools: \"Read, Grep, Glob, WebSearch, WebFetch\""));
 
-        t.launch("build", Some("claude"), &ctx).unwrap();
+        t.launch("build", crate::adapters::get("claude"), &ctx)
+            .unwrap();
         let planner =
             std::fs::read_to_string(dir.path().join(".claude/agents/hex-planner.md")).unwrap();
         assert!(
@@ -654,9 +495,9 @@ mod tests {
             "{planner}"
         );
 
-        assert!(t.launch("plan", Some("bash"), &ctx).is_err());
+        assert!(t.launch("plan", None, &ctx).is_err());
         assert!(
-            t.launch("nope", Some("claude"), &ctx)
+            t.launch("nope", crate::adapters::get("claude"), &ctx)
                 .unwrap_err()
                 .contains("plan")
         );
@@ -672,7 +513,9 @@ mod tests {
             socket: "/run/hex.sock",
             folder: dir.path(),
         };
-        let launch = t.launch("plan", Some("codex"), &ctx).unwrap();
+        let launch = t
+            .launch("plan", crate::adapters::get("codex"), &ctx)
+            .unwrap();
         assert_eq!(
             launch.model, None,
             "Codex keeps its own model unless mapped"

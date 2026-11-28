@@ -14,8 +14,66 @@ mod claude;
 mod codex;
 
 use crate::spells::{Adapter, Launch, Resume};
-use hex_protocol::{ModelInfo, ProviderInfo};
+use crate::teams::AgentDef;
+use hex_protocol::{ModelInfo, ProviderInfo, SessionId};
 use std::path::Path;
+
+/// What a session hex starts is for. Each adapter maps it to its own
+/// controls (Codex: sandbox, approval policy, MCP tool approvals; Claude
+/// Code: allowed and disallowed tools).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    /// A team's lead; a planner doesn't edit files.
+    Lead { read_only: bool },
+    /// The second opinion on a plan: reads, hands back with save_review.
+    Reviewer,
+    /// Checks a build: reads and may run commands (tests), hands back
+    /// with save_review.
+    Verifier,
+}
+
+/// hex's MCP server, as the session will run it.
+pub struct Mcp<'a> {
+    pub hexd: &'a Path,
+    pub socket: &'a str,
+    /// The session it speaks for (hexd checks what that session may do).
+    pub session: SessionId,
+    /// `--review` (save_review only) rather than `--team`.
+    pub review: bool,
+    /// hex's tools the session may call without the tool asking.
+    pub approve: &'a [&'a str],
+}
+
+impl Mcp<'_> {
+    pub fn args(&self) -> [&'static str; 2] {
+        ["mcp", if self.review { "--review" } else { "--team" }]
+    }
+}
+
+/// Running hex's teams and checkers: agent files, hex's MCP server, the
+/// role's permissions. Tools without it run plain sessions only.
+pub trait Agents: Sync {
+    /// Write the team's agents where the tool reads them, kept out of
+    /// commits; names are prefixed `hex-`.
+    fn write_agents(&self, folder: &Path, agents: &[(&str, &AgentDef)]) -> anyhow::Result<()>;
+    /// Arguments for a session in `role`, with hex's MCP server and
+    /// `instructions` (the team's brief, or a checker's hand-back note).
+    fn session_args(&self, role: Role, mcp: &Mcp, instructions: &str) -> Vec<String>;
+}
+
+/// One-shot runs without a terminal (the checkers' background fallback).
+pub trait Headless: Sync {
+    /// Arguments, before the prompt (which goes last), for a read-only run
+    /// in `folder` that leaves its answer for [`decode`](Self::decode).
+    fn args(&self, folder: &Path, model: Option<&str>, out: &Path) -> Vec<String>;
+    /// The answer and a line on what it used, from stdout and `out`.
+    fn decode(&self, stdout: &str, out: &Path) -> Result<(String, Option<String>), String>;
+}
+
+/// An agent's name in the files hex writes.
+pub fn agent_name(name: &str) -> String {
+    format!("hex-{name}")
+}
 
 /// An option hex can start a tool with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,6 +124,12 @@ pub trait Tool: Send + Sync {
         Ok(false)
     }
     fn catalog(&self) -> Catalog;
+    fn agents(&self) -> Option<&dyn Agents> {
+        None
+    }
+    fn headless(&self) -> Option<&dyn Headless> {
+        None
+    }
 }
 
 static CLAUDE: claude::Claude = claude::Claude;
@@ -120,4 +184,21 @@ pub(crate) fn model(id: &str, name: &str, description: &str) -> ModelInfo {
         description: (!description.is_empty()).then(|| description.into()),
         efforts: Vec::new(),
     }
+}
+
+/// "148k input (118k cached), 2k output".
+pub(crate) fn tokens(input: u64, cached: u64, output: u64) -> String {
+    let k = |n: u64| {
+        if n >= 1000 {
+            format!("{}k", n / 1000)
+        } else {
+            n.to_string()
+        }
+    };
+    format!(
+        "{} input ({} cached), {} output",
+        k(input),
+        k(cached),
+        k(output)
+    )
 }

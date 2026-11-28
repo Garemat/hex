@@ -25,6 +25,9 @@ pub fn now_ms() -> u64 {
 
 pub struct Session {
     info: Mutex<SessionInfo>,
+    /// hex's own MCP tools this session was started with (a team's, a
+    /// checker's); hexd runs no others for it.
+    hex_tools: Mutex<&'static [&'static str]>,
     writer: Mutex<Box<dyn Write + Send>>,
     master: Mutex<Box<dyn MasterPty + Send>>,
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
@@ -51,6 +54,9 @@ pub struct Session {
 pub struct Start {
     pub id: SessionId,
     pub resume: Option<String>,
+    /// hex's MCP tools it may call, beyond a team's (which any session
+    /// started as a team gets): a checker's `save_review`.
+    pub hex_tools: &'static [&'static str],
 }
 
 impl Start {
@@ -58,6 +64,7 @@ impl Start {
         Self {
             id: SessionId::new(),
             resume: None,
+            hex_tools: &[],
         }
     }
 }
@@ -72,6 +79,7 @@ impl Session {
         events: broadcast::Sender<DaemonMsg>,
     ) -> anyhow::Result<Arc<Self>> {
         let id = start.id;
+        let req_team = req.team.is_some();
         let pty = native_pty_system().openpty(PtySize {
             rows: req.rows.max(1),
             cols: req.cols.max(1),
@@ -139,6 +147,12 @@ impl Session {
                 ..options
             },
             info: Mutex::new(info),
+            // Set before the program can call back: it starts right away.
+            hex_tools: Mutex::new(if req_team {
+                hex_protocol::assistant::TEAM_TOOLS
+            } else {
+                start.hex_tools
+            }),
             writer: Mutex::new(writer),
             master: Mutex::new(pty.master),
             killer: Mutex::new(killer),
@@ -293,6 +307,10 @@ impl Session {
     }
 
     /// Tag the session with its piece of work and role, and announce it.
+    pub fn allows(&self, tool: &str) -> bool {
+        self.hex_tools.lock().contains(&tool)
+    }
+
     pub fn set_work(&self, tag: Option<hex_protocol::WorkTag>) {
         let info = {
             let mut info = self.info.lock();

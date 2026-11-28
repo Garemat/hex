@@ -16,8 +16,11 @@
 //!
 //! One run per plan revision: asking again returns the same review.
 
-use crate::{approvals::setting_at, spells::Spells};
-use serde_json::Value;
+use crate::{
+    adapters::{Mcp, Role},
+    approvals::setting_at,
+    spells::Spells,
+};
 use std::{path::Path, process::Stdio, time::Duration};
 use tokio::process::Command;
 
@@ -130,11 +133,7 @@ impl Policy {
 
     /// "Codex (gpt-5.5)", for cards and replies.
     pub fn who(&self) -> String {
-        let name = match self.runner.as_str() {
-            "codex" => "Codex",
-            "claude" => "Claude Code",
-            other => other,
-        };
+        let name = crate::adapters::get(&self.runner).map_or(self.runner.as_str(), |t| t.name());
         match &self.model {
             Some(m) => format!("{name} ({m})"),
             None => name.to_owned(),
@@ -198,60 +197,26 @@ const HAND_BACK: &str = "Don't change any files. When you're done, call hex's sa
      whole review: that's how it reaches the agent whose work you're checking, and hex closes this \
      session then.";
 
-/// `None` when the runner isn't Claude Code or Codex (it runs in the
-/// background instead).
+/// `None` when the runner's tool can't run hex's checkers as a session (it
+/// runs in the background instead, if it can).
 pub fn reviewer(
     spells: &Spells,
     policy: &Policy,
+    role: Role,
     prompt: &str,
     description: String,
     ctx: &Ctx,
 ) -> Option<Reviewer> {
     let mut spell = spells.get(&policy.runner)?.clone();
-    let toml_str = |s: &str| toml::Value::String(s.to_owned()).to_string();
-    let program = spell.tool_id().map(str::to_owned);
-    let extra = match program.as_deref() {
-        Some("codex") => vec![
-            "-s".to_owned(),
-            "read-only".to_owned(),
-            "-a".to_owned(),
-            "never".to_owned(),
-            "-c".to_owned(),
-            format!(
-                "mcp_servers.hex.command={}",
-                toml_str(&ctx.hexd.to_string_lossy())
-            ),
-            "-c".to_owned(),
-            r#"mcp_servers.hex.args=["mcp", "--review"]"#.to_owned(),
-            "-c".to_owned(),
-            r#"mcp_servers.hex.tools.save_review.approval_mode="approve""#.to_owned(),
-            "-c".to_owned(),
-            format!(
-                "mcp_servers.hex.env={{ HEX_SOCKET = {}, HEX_SESSION_ID = {} }}",
-                toml_str(ctx.socket),
-                toml_str(&ctx.session.to_string())
-            ),
-        ],
-        Some("claude") => vec![
-            "--mcp-config".to_owned(),
-            serde_json::json!({"mcpServers": {"hex": {
-                "type": "stdio",
-                "command": ctx.hexd,
-                "args": ["mcp", "--review"],
-                "env": {"HEX_SOCKET": ctx.socket, "HEX_SESSION_ID": ctx.session.to_string()},
-            }}})
-            .to_string(),
-            "--allowedTools".to_owned(),
-            "mcp__hex,Read,Grep,Glob".to_owned(),
-            "--disallowedTools".to_owned(),
-            "Edit,Write,NotebookEdit".to_owned(),
-            // Last, and taking one value, so the prompt after it isn't
-            // swallowed by the list-taking flags.
-            "--append-system-prompt".to_owned(),
-            HAND_BACK.to_owned(),
-        ],
-        _ => return None,
+    let agents = spell.tool()?.agents()?;
+    let mcp = Mcp {
+        hexd: ctx.hexd,
+        socket: ctx.socket,
+        session: ctx.session,
+        review: true,
+        approve: hex_protocol::assistant::REVIEW_TOOLS,
     };
+    let extra = agents.session_args(role, &mcp, HAND_BACK);
     spell.def.description = Some(description);
     spell.def.resume = Some(crate::spells::Resume::None);
     Some(Reviewer {
@@ -273,51 +238,29 @@ pub struct Outcome {
     pub usage: Option<String>,
 }
 
-/// Run the second pass in `folder`.
+/// Run the second pass in `folder`, without a terminal.
 pub async fn run(
     spells: &Spells,
     policy: &Policy,
     folder: &Path,
     prompt: &str,
 ) -> Result<Outcome, String> {
-    let program = spells
+    let spell = spells
         .get(&policy.runner)
-        .and_then(|s| s.def.cmd.clone())
+        .ok_or_else(|| format!("there's no {} spell to run it with", policy.runner))?;
+    let headless = spell
+        .tool()
+        .and_then(|t| t.headless())
+        .ok_or_else(|| format!("{} can't run without a terminal", policy.who()))?;
+    let program = spell
+        .def
+        .cmd
+        .clone()
         .unwrap_or_else(|| policy.runner.clone());
-    let mut cmd = Command::new(&program);
     let out_file = tempfile_path(folder);
-    match policy.runner.as_str() {
-        "codex" => {
-            cmd.args([
-                "exec",
-                "-s",
-                "read-only",
-                "--ephemeral",
-                "--skip-git-repo-check",
-                "--json",
-            ])
-            .arg("-C")
-            .arg(folder)
-            .arg("-o")
-            .arg(&out_file);
-            if let Some(m) = &policy.model {
-                cmd.args(["-m", m]);
-            }
-        }
-        "claude" => {
-            cmd.args(["-p", "--output-format", "json", "--no-session-persistence"])
-                .args(["--tools", "Read,Grep,Glob"]);
-            if let Some(m) = &policy.model {
-                cmd.args(["--model", m]);
-            }
-        }
-        other => {
-            return Err(format!(
-                "unknown second-pass runner '{other}' (use codex or claude)"
-            ));
-        }
-    }
-    cmd.arg(prompt)
+    let mut cmd = Command::new(&program);
+    cmd.args(headless.args(folder, policy.model.as_deref(), &out_file))
+        .arg(prompt)
         .current_dir(folder)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -333,31 +276,8 @@ pub async fn run(
             ),
             _ => format!("couldn't start {}: {e}", policy.who()),
         })?;
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let outcome = match policy.runner.as_str() {
-        "codex" => {
-            let text = std::fs::read_to_string(&out_file).unwrap_or_default();
-            let _ = std::fs::remove_file(&out_file);
-            Outcome {
-                text,
-                usage: codex_usage(&stdout),
-            }
-        }
-        _ => {
-            let v: Value = serde_json::from_str(stdout.trim()).unwrap_or(Value::Null);
-            if v["is_error"] == true {
-                return Err(format!(
-                    "Claude Code: {}",
-                    v["result"].as_str().unwrap_or("failed")
-                ));
-            }
-            Outcome {
-                text: v["result"].as_str().unwrap_or_default().to_owned(),
-                usage: claude_usage(&v),
-            }
-        }
-    };
-    if outcome.text.trim().is_empty() {
+    let (text, usage) = headless.decode(&String::from_utf8_lossy(&output.stdout), &out_file)?;
+    if text.trim().is_empty() {
         let err = String::from_utf8_lossy(&output.stderr);
         return Err(format!(
             "{} gave no answer: {}",
@@ -365,7 +285,7 @@ pub async fn run(
             err.trim().lines().last().unwrap_or("no output")
         ));
     }
-    Ok(outcome)
+    Ok(Outcome { text, usage })
 }
 
 /// A fresh file for Codex's last message.
@@ -373,49 +293,6 @@ fn tempfile_path(_folder: &Path) -> std::path::PathBuf {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     std::env::temp_dir().join(format!("hex-second-{}-{n}.md", std::process::id()))
-}
-
-/// "148k input (118k cached), 2k output" from Codex's `--json` events.
-fn codex_usage(events: &str) -> Option<String> {
-    let usage = events
-        .lines()
-        .rev()
-        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
-        .find(|v| v["type"] == "turn.completed")?["usage"]
-        .clone();
-    Some(tokens(
-        usage["input_tokens"].as_u64()?,
-        usage["cached_input_tokens"].as_u64().unwrap_or(0),
-        usage["output_tokens"].as_u64().unwrap_or(0),
-    ))
-}
-
-fn claude_usage(v: &Value) -> Option<String> {
-    let u = &v["usage"];
-    let fresh =
-        u["input_tokens"].as_u64()? + u["cache_creation_input_tokens"].as_u64().unwrap_or(0);
-    let cached = u["cache_read_input_tokens"].as_u64().unwrap_or(0);
-    Some(tokens(
-        fresh + cached,
-        cached,
-        u["output_tokens"].as_u64().unwrap_or(0),
-    ))
-}
-
-fn tokens(input: u64, cached: u64, output: u64) -> String {
-    let k = |n: u64| {
-        if n >= 1000 {
-            format!("{}k", n / 1000)
-        } else {
-            n.to_string()
-        }
-    };
-    format!(
-        "{} input ({} cached), {} output",
-        k(input),
-        k(cached),
-        k(output)
-    )
 }
 
 /// The review cut to what the lead needs to read.
@@ -453,7 +330,15 @@ mod tests {
             instructions: String::new(),
             missing: None,
         };
-        let codex = reviewer(&spells, &policy("codex"), "P", "d".into(), &ctx).unwrap();
+        let codex = reviewer(
+            &spells,
+            &policy("codex"),
+            Role::Reviewer,
+            "P",
+            "d".into(),
+            &ctx,
+        )
+        .unwrap();
         assert_eq!(
             codex.extra,
             [
@@ -474,8 +359,16 @@ mod tests {
             ]
         );
         assert!(codex.prompt.starts_with("P\n\n") && codex.prompt.contains("save_review"));
-        let claude = reviewer(&spells, &policy("claude"), "P", "d".into(), &ctx).unwrap();
-        let mcp: Value = serde_json::from_str(&claude.extra[1]).unwrap();
+        let claude = reviewer(
+            &spells,
+            &policy("claude"),
+            Role::Reviewer,
+            "P",
+            "d".into(),
+            &ctx,
+        )
+        .unwrap();
+        let mcp: serde_json::Value = serde_json::from_str(&claude.extra[1]).unwrap();
         assert_eq!(mcp["mcpServers"]["hex"]["args"][1], "--review");
         assert_eq!(
             claude.extra[2..6],
@@ -487,7 +380,17 @@ mod tests {
             ]
         );
         assert_eq!(claude.extra[6], "--append-system-prompt");
-        assert!(reviewer(&spells, &policy("shell"), "P", "d".into(), &ctx).is_none());
+        assert!(
+            reviewer(
+                &spells,
+                &policy("shell"),
+                Role::Reviewer,
+                "P",
+                "d".into(),
+                &ctx
+            )
+            .is_none()
+        );
     }
 
     #[test]
@@ -545,18 +448,7 @@ mod tests {
     }
 
     #[test]
-    fn usage_lines() {
-        let events = r#"{"type":"thread.started"}
-{"type":"turn.completed","usage":{"input_tokens":147887,"cached_input_tokens":118144,"output_tokens":2104}}"#;
-        assert_eq!(
-            codex_usage(events).as_deref(),
-            Some("147k input (118k cached), 2k output")
-        );
-        let v = serde_json::json!({"usage": {"input_tokens": 4, "cache_creation_input_tokens": 3463, "cache_read_input_tokens": 3392, "output_tokens": 63}});
-        assert_eq!(
-            claude_usage(&v).as_deref(),
-            Some("6k input (3k cached), 63 output")
-        );
+    fn long_reviews_are_cut_for_the_lead() {
         assert!(for_lead(&"x".repeat(20_000)).ends_with("in the file …]"));
     }
 }

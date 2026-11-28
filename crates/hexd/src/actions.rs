@@ -117,6 +117,27 @@ impl Daemon {
         from: Option<SessionId>,
         gone: watch::Receiver<bool>,
     ) -> Result<String, String> {
+        // A team's or a checker's tool: only from a session started with it
+        // (the MCP server's scope is only what the session was given; hexd
+        // checks it here, by the calling session's role).
+        let own = |list: &[&str]| list.contains(&name);
+        if own(hex_protocol::assistant::TEAM_TOOLS) || own(hex_protocol::assistant::REVIEW_TOOLS) {
+            // A session's program can call before hexd has registered it.
+            let mut session = None;
+            for _ in 0..20 {
+                session = from.and_then(|id| self.session(&id));
+                if session.is_some() || from.is_none() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            let allowed = session.is_some_and(|s| s.allows(name));
+            if !allowed {
+                return Err(format!(
+                    "{name} is only for the sessions hex starts for it (a team's, or a checker's)"
+                ));
+            }
+        }
         let infos: Vec<SessionInfo> = self.all_sessions().iter().map(|s| s.info()).collect();
         let text = |key: &str| input[key].as_str().map(str::trim).filter(|s| !s.is_empty());
         match name {
@@ -529,7 +550,13 @@ impl Daemon {
             "verifier" => format!("Verifying the build, on {}", policy.who()),
             _ => format!("Second opinion from {}", policy.who()),
         };
-        let Some(r) = second::reviewer(&self.spells, policy, prompt, description, &ctx) else {
+        let as_role = if role == "verifier" {
+            crate::adapters::Role::Verifier
+        } else {
+            crate::adapters::Role::Reviewer
+        };
+        let Some(r) = second::reviewer(&self.spells, policy, as_role, prompt, description, &ctx)
+        else {
             return second::run(&self.spells, policy, folder, prompt).await;
         };
         if let Err(e) = crate::adapters::trust(r.spell.tool_id(), folder) {
@@ -548,6 +575,10 @@ impl Daemon {
             model: policy.model.clone(),
             prompt: Some(r.prompt.clone()),
             ..SpawnRequest::default()
+        };
+        let start = crate::session::Start {
+            hex_tools: hex_protocol::assistant::REVIEW_TOOLS,
+            ..start
         };
         let reviewer = self.spawn_spell(&r.spell, request, start, r.extra)?;
         if let Some(w) = work {
