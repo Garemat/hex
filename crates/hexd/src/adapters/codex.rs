@@ -38,6 +38,10 @@ impl Tool for Codex {
         Resume::None
     }
 
+    fn reads_agents_md(&self) -> bool {
+        true
+    }
+
     fn trust(&self, folder: &Path) -> anyhow::Result<bool> {
         match codex_file() {
             Some(file) => trust_codex(&file, folder),

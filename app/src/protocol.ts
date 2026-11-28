@@ -106,6 +106,10 @@ export interface Instructions {
   files: InstructionFile[];
   /** Where a new project CLAUDE.md would go. */
   suggested: string;
+  /** How the shared AGENTS.md reaches the focused session's tool. */
+  handoff?: string | null;
+  /** That tool gets the AGENTS.md text. */
+  agents_md_used?: boolean;
 }
 
 export interface RepoDetails {

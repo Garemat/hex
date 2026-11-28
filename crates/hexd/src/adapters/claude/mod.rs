@@ -80,6 +80,32 @@ impl Tool for Claude {
         Some(self)
     }
 
+    fn imports_agents_md(&self, folder: &Path) -> bool {
+        crate::instructions::claude_imports_agents_md(folder)
+    }
+
+    fn trusts(&self, folder: &Path) -> bool {
+        claude_file()
+            .and_then(|f| std::fs::read(f).ok())
+            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+            .is_some_and(|state| trusted_in(&state, folder))
+    }
+
+    /// Into the one `--append-system-prompt` (it takes a single value):
+    /// after a team's brief if there is one, else a new one at the end.
+    fn takes_instructions(&self) -> bool {
+        true
+    }
+
+    fn add_instructions(&self, args: &mut Vec<String>, text: &str) {
+        match args.iter().rposition(|a| a == "--append-system-prompt") {
+            Some(i) if i + 1 < args.len() => {
+                args[i + 1] = format!("{}\n\n{text}", args[i + 1]);
+            }
+            _ => args.extend(["--append-system-prompt".to_owned(), text.to_owned()]),
+        }
+    }
+
     fn headless(&self) -> Option<&dyn Headless> {
         Some(self)
     }
@@ -351,6 +377,13 @@ fn live_conversation_in(root: &Path, pid: u32) -> Option<String> {
         .flatten()
 }
 
+/// Whether Claude's state trusts `folder` or a folder above it.
+fn trusted_in(state: &Value, folder: &Path) -> bool {
+    folder.ancestors().any(|dir| {
+        state["projects"][dir.to_string_lossy().as_ref()]["hasTrustDialogAccepted"] == true
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -417,5 +450,30 @@ mod tests {
             transcript_in(root, Path::new("/no/such/app"), "c0"),
             Path::new("/home/me/.claude/projects/-no-such-app/c0.jsonl")
         );
+    }
+
+    #[test]
+    fn instructions_join_the_one_system_prompt_flag() {
+        let mut team = vec![
+            "--x".to_owned(),
+            "--append-system-prompt".into(),
+            "Brief".into(),
+        ];
+        Claude.add_instructions(&mut team, "AGENTS");
+        assert_eq!(team, ["--x", "--append-system-prompt", "Brief\n\nAGENTS"]);
+        let mut plain = vec!["--model".to_owned(), "opus".into()];
+        Claude.add_instructions(&mut plain, "AGENTS");
+        assert_eq!(
+            plain,
+            ["--model", "opus", "--append-system-prompt", "AGENTS"]
+        );
+    }
+
+    #[test]
+    fn trust_covers_folders_below() {
+        let state = serde_json::json!({"projects": {"/work": {"hasTrustDialogAccepted": true}, "/other": {}}});
+        assert!(trusted_in(&state, Path::new("/work/app/src")));
+        assert!(!trusted_in(&state, Path::new("/other/app")));
+        assert!(!trusted_in(&state, Path::new("/elsewhere")));
     }
 }

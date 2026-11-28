@@ -124,14 +124,19 @@ async fn search(
 async fn get_instructions(
     client: State<'_, DaemonClient>,
     cwd: PathBuf,
+    tool: Option<String>,
 ) -> CmdResult<Instructions> {
-    client.get_instructions(cwd).await
+    client.get_instructions(cwd, tool).await
 }
 
-/// Create `dir/CLAUDE.md` if missing; returns its path.
+/// Create `dir/<name>` (AGENTS.md by default) if missing; returns its path.
 #[tauri::command]
-async fn create_instructions(client: State<'_, DaemonClient>, dir: PathBuf) -> CmdResult<PathBuf> {
-    client.create_instructions(dir).await
+async fn create_instructions(
+    client: State<'_, DaemonClient>,
+    dir: PathBuf,
+    name: Option<String>,
+) -> CmdResult<PathBuf> {
+    client.create_instructions(dir, name).await
 }
 
 /// Create (or find) the worktree for `branch`; returns its folder.

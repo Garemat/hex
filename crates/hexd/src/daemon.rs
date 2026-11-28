@@ -149,7 +149,7 @@ impl Daemon {
                 resume: resume.clone(),
                 hex_tools: &[],
             };
-            let extra = match self.team_args(&mut req, s.id) {
+            let mut extra = match self.team_args(&mut req, s.id) {
                 Ok(extra) => extra,
                 Err(e) => {
                     tracing::warn!(id = %s.id, "restoring without its team: {e}");
@@ -157,6 +157,7 @@ impl Daemon {
                     Vec::new()
                 }
             };
+            crate::adapters::pass_instructions(spell.tool(), req.cwd.as_deref(), &mut extra);
             match Session::spawn(
                 spell,
                 req,
@@ -387,7 +388,8 @@ impl Daemon {
             .ok_or_else(|| format!("unknown spell '{}'", spawn.spell))?;
         let start = Start::new();
         let plan_team = spawn.team.as_deref() == Some("plan");
-        let extra = self.team_args(&mut spawn, start.id)?;
+        let mut extra = self.team_args(&mut spawn, start.id)?;
+        crate::adapters::pass_instructions(spell.tool(), spawn.cwd.as_deref(), &mut extra);
         let session = Session::spawn(
             spell,
             spawn,
@@ -909,16 +911,27 @@ impl Daemon {
                     })
                 });
             }
-            ClientMsg::GetInstructions { req, cwd } => blocking(tx, req, move || {
+            ClientMsg::GetInstructions { req, cwd, tool } => blocking(tx, req, move || {
+                let mut found = instructions::find(&cwd);
+                if let Some(t) = tool.as_deref().and_then(crate::adapters::get) {
+                    let handoff = crate::adapters::handoff(t, &cwd);
+                    found.agents_md_used = matches!(
+                        handoff,
+                        crate::adapters::Handoff::Native
+                            | crate::adapters::Handoff::Imported
+                            | crate::adapters::Handoff::Passed(_)
+                    );
+                    found.handoff = Some(handoff.describe(t));
+                }
                 Ok(DaemonMsg::Instructions {
                     req,
-                    instructions: instructions::find(&cwd),
+                    instructions: found,
                 })
             }),
-            ClientMsg::CreateInstructions { req, dir } => blocking(tx, req, move || {
+            ClientMsg::CreateInstructions { req, dir, name } => blocking(tx, req, move || {
                 Ok(DaemonMsg::Created {
                     req,
-                    path: instructions::create(&dir)?,
+                    path: instructions::create(&dir, name.as_deref().unwrap_or("AGENTS.md"))?,
                 })
             }),
             ClientMsg::GetRepo { req, path } => blocking(tx, req, move || {

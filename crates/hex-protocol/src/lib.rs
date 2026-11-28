@@ -305,8 +305,16 @@ pub struct InstructionFile {
 pub struct Instructions {
     pub cwd: PathBuf,
     pub files: Vec<InstructionFile>,
-    /// Where a new project CLAUDE.md would go (the checkout's top folder).
+    /// Where a new project instructions file would go (the checkout's top
+    /// folder).
     pub suggested: PathBuf,
+    /// How the shared AGENTS.md reaches the asked-about tool, in a line
+    /// ("Codex reads it itself", "hex passes it in at start"...).
+    #[serde(default)]
+    pub handoff: Option<String>,
+    /// That tool gets the AGENTS.md text (it reads it, or hex passes it).
+    #[serde(default)]
+    pub agents_md_used: bool,
 }
 
 /// A git project found on disk (a main clone, not a linked worktree).
@@ -792,11 +800,17 @@ pub enum ClientMsg {
     GetInstructions {
         req: u64,
         cwd: PathBuf,
+        /// The tool asked about ("claude", "codex"), for `handoff`.
+        #[serde(default)]
+        tool: Option<String>,
     },
-    /// Create `dir/CLAUDE.md` if it doesn't exist; replies `Created`.
+    /// Create `dir/<name>` (AGENTS.md by default) if it doesn't exist;
+    /// replies `Created`.
     CreateInstructions {
         req: u64,
         dir: PathBuf,
+        #[serde(default)]
+        name: Option<String>,
     },
     /// Check `branch` out in a worktree next to the main clone (creating the
     /// branch from the main clone's HEAD if `new_branch`). For an existing

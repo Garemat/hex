@@ -485,11 +485,21 @@ claude mcp add hex -- hexd mcp              # read and act (actions wait for app
 claude mcp add hex -- hexd mcp --read-only  # read only
 ```
 
-## CLAUDE.md panel
+## Instructions
 
-**CLAUDE.md** in the title bar (`Ctrl+Shift+M`) opens a panel listing the
-instruction files the focused session loads, in the order Claude Code loads
-them:
+`AGENTS.md` is the one place for a project's instructions, for every
+agent. Codex reads it itself. For tools that don't (Claude Code), hex passes
+it in when it starts a session, labelled as the project's instructions, on
+every way a session starts (casts, teams, builds, checkers, restores). It
+follows Codex's rules: each folder from the checkout's top down to the
+session's, `AGENTS.override.md` over `AGENTS.md`, up to 32 KiB. hex skips
+it when the tool already gets it (a `CLAUDE.md` with `@AGENTS.md`), and
+in folders the tool doesn't trust, so an untrusted clone's `AGENTS.md`
+isn't promoted to its instructions.
+
+**Instructions** in the title bar (`Ctrl+Shift+M`) opens a panel listing
+the files the focused session's agent loads, in order, with a line saying
+how `AGENTS.md` reaches it. For Claude Code that's:
 
 - **Managed**: your organisation's policy file.
 - **You**: `~/.claude/CLAUDE.md` and `~/.claude/rules/`.
@@ -500,14 +510,16 @@ them:
 - **Local**: `CLAUDE.local.md`.
 - **Import**: files pulled in with `@path`, nested under the file that
   imports them.
-- **AGENTS.md**: for other agents. It's listed, but Claude reads it only
-  when imported.
+- **Shared**: `AGENTS.md`.
 
 Each shows its size and a rough token count, and opens to a formatted
-preview where every heading folds (top-level sections start open), with
-**Source** for the raw text, **Edit** and **Show in folder**. If the project has no CLAUDE.md yet, the
-panel offers to create one at the top of the checkout. It refreshes every
-few seconds while open, so edits (yours or Claude's) show up.
+preview where every heading folds, with **Source**, **Edit** (in hex's
+editor) and **Show in folder**. Without an `AGENTS.md`, the panel offers to
+create one (starting from your `CLAUDE.md`, if there is one). With a
+`CLAUDE.md` that has instructions of its own, **Move into AGENTS.md** opens
+`AGENTS.md` with them added under a heading, for you to tidy and save; then
+**Replace CLAUDE.md with @AGENTS.md** leaves one file to keep. Nothing is
+written until you save or click.
 
 ## Links, copy and paste
 
@@ -569,7 +581,7 @@ under **Gestures & links** (defaults shown).
 | Cast a new spell | `Ctrl+Shift+T` |
 | New empty tab | `Ctrl+Shift+N` |
 | Settings | `Ctrl+,` |
-| CLAUDE.md panel | `Ctrl+Shift+M` |
+| Instructions panel | `Ctrl+Shift+M` |
 | Search every session | `Ctrl+Shift+F` |
 | Ask hex about your sessions | `Ctrl+Shift+A`, or click the hex logo |
 | Copy / paste | `Ctrl+Shift+C` / `Ctrl+Shift+V` (`Cmd+C` / `Cmd+V` on macOS) |

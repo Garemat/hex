@@ -1,6 +1,6 @@
 # Tool adapters
 
-Status: in progress, for v0.2 (before it merges). Steps 1–4 done.
+Status: done for v0.2 (steps 1–5). Left for later: the assistant's Claude Code provider on any tool's headless mode; Codex resume.
 
 ## Goal
 

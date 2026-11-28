@@ -25,7 +25,7 @@ export const ACTIONS: { id: Action; label: string }[] = [
   { id: "copy", label: "Copy" },
   { id: "paste", label: "Paste" },
   { id: "settings", label: "Settings" },
-  { id: "instructions", label: "Show or hide CLAUDE.md panel" },
+  { id: "instructions", label: "Show or hide the instructions panel" },
   { id: "search", label: "Search every session" },
   { id: "assistant", label: "Ask hex about your sessions" },
 ];

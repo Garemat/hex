@@ -593,7 +593,9 @@ impl Daemon {
             hex_tools: hex_protocol::assistant::REVIEW_TOOLS,
             ..start
         };
-        let reviewer = self.spawn_spell(&r.spell, request, start, r.extra)?;
+        let mut extra = r.extra;
+        crate::adapters::pass_instructions(r.spell.tool(), Some(folder), &mut extra);
+        let reviewer = self.spawn_spell(&r.spell, request, start, extra)?;
         if let Some(w) = work {
             if let Some(s) = self.session(&reviewer.id) {
                 s.set_work(Some(hex_protocol::WorkTag {

@@ -492,10 +492,15 @@ function openDocument(path: string, session: string | null) {
   if (at && at.tab !== app.ws.active) app.switchTab(at.tab);
 }
 setDocOpener(openDocument);
-initInstructions($<HTMLElement>("#instructions"), () => {
-  const id = focusedSession();
-  return (id && sessions.get(id)) || null;
-});
+initInstructions(
+  $<HTMLElement>("#instructions"),
+  () => {
+    const id = focusedSession();
+    return (id && sessions.get(id)) || null;
+  },
+  (s) => app.spells.find((sp) => sp.name === s.spell)?.tool ?? null,
+  (path) => openDocument(path, null),
+);
 window.addEventListener("keydown", onKey, true);
 const g = () => config.settings.gestures;
 const swipe = { threshold: () => g().swipe_distance };

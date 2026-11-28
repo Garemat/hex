@@ -404,11 +404,16 @@ impl DaemonClient {
         self.shared.sessions.lock().values().cloned().collect()
     }
 
-    pub async fn get_instructions(&self, cwd: PathBuf) -> Result<Instructions, String> {
+    pub async fn get_instructions(
+        &self,
+        cwd: PathBuf,
+        tool: Option<String>,
+    ) -> Result<Instructions, String> {
         match self
             .request(Duration::from_secs(10), |req| ClientMsg::GetInstructions {
                 req,
                 cwd,
+                tool,
             })
             .await?
         {
@@ -417,10 +422,14 @@ impl DaemonClient {
         }
     }
 
-    pub async fn create_instructions(&self, dir: PathBuf) -> Result<PathBuf, String> {
+    pub async fn create_instructions(
+        &self,
+        dir: PathBuf,
+        name: Option<String>,
+    ) -> Result<PathBuf, String> {
         match self
             .request(Duration::from_secs(10), |req| {
-                ClientMsg::CreateInstructions { req, dir }
+                ClientMsg::CreateInstructions { req, dir, name }
             })
             .await?
         {

@@ -200,6 +200,101 @@ pub trait Tool: Send + Sync {
     fn conversations(&self) -> Option<&dyn Conversations> {
         None
     }
+
+    /// It reads the project's AGENTS.md itself.
+    fn reads_agents_md(&self) -> bool {
+        false
+    }
+    /// Its own instruction files in `folder` already pull in AGENTS.md.
+    fn imports_agents_md(&self, _folder: &Path) -> bool {
+        false
+    }
+    /// It trusts `folder` (it won't ask about it, and runs its config).
+    fn trusts(&self, _folder: &Path) -> bool {
+        false
+    }
+    /// It can be given extra instructions at launch.
+    fn takes_instructions(&self) -> bool {
+        false
+    }
+    /// Add `text` to its instructions in `args` (a launch's arguments).
+    fn add_instructions(&self, _args: &mut Vec<String>, _text: &str) {}
+}
+
+/// How the project's AGENTS.md reaches a tool started in a folder.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Handoff {
+    /// It reads AGENTS.md itself.
+    Native,
+    /// There's no AGENTS.md here.
+    Nothing,
+    /// Its own instructions already import it.
+    Imported,
+    /// The folder isn't one the tool trusts: an AGENTS.md from a repo you
+    /// haven't trusted isn't promoted to its instructions.
+    Untrusted,
+    /// It has no way to take extra instructions.
+    Unsupported,
+    /// hex passes this text in at launch.
+    Passed(String),
+}
+
+impl Handoff {
+    pub fn describe(&self, tool: &dyn Tool) -> String {
+        let name = tool.name();
+        match self {
+            Handoff::Native => format!("{name} reads AGENTS.md itself."),
+            Handoff::Nothing => format!("No AGENTS.md here; {name} gets only its own files."),
+            Handoff::Imported => {
+                format!("{name}'s own instructions import AGENTS.md, so hex adds nothing.")
+            }
+            Handoff::Untrusted => format!(
+                "{name} doesn't read AGENTS.md, and this folder isn't trusted, so hex doesn't pass it in."
+            ),
+            Handoff::Unsupported => {
+                format!("{name} doesn't read AGENTS.md, and can't be given it.")
+            }
+            Handoff::Passed(_) => format!(
+                "{name} doesn't read AGENTS.md; hex passes it in when it starts a session here."
+            ),
+        }
+    }
+}
+
+/// How AGENTS.md reaches `tool` in `folder`; see [`Handoff`].
+pub fn handoff(tool: &dyn Tool, folder: &Path) -> Handoff {
+    if tool.reads_agents_md() {
+        return Handoff::Native;
+    }
+    let Some(text) = crate::instructions::agents_md(folder) else {
+        return Handoff::Nothing;
+    };
+    if tool.imports_agents_md(folder) {
+        return Handoff::Imported;
+    }
+    if !tool.takes_instructions() {
+        return Handoff::Unsupported;
+    }
+    let real = dunce::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf());
+    if !tool.trusts(&real) {
+        return Handoff::Untrusted;
+    }
+    let place =
+        crate::repo::detect(&real).map_or_else(|| real.to_string_lossy().into_owned(), |r| r.name);
+    Handoff::Passed(format!(
+        "Project instructions, from AGENTS.md in {place} (the project's shared instructions for every agent):\n\n{text}"
+    ))
+}
+
+/// Pass the project's AGENTS.md to `tool` in `args`, where it needs it
+/// (every launch path calls this).
+pub fn pass_instructions(tool: Option<&dyn Tool>, folder: Option<&Path>, args: &mut Vec<String>) {
+    let (Some(tool), Some(folder)) = (tool, folder) else {
+        return;
+    };
+    if let Handoff::Passed(text) = handoff(tool, folder) {
+        tool.add_instructions(args, &text);
+    }
 }
 
 static CLAUDE: claude::Claude = claude::Claude;

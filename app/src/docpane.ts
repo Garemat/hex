@@ -33,6 +33,20 @@ const isPlan = (path: string) => basename(path) === "PLAN.md";
 const folderOf = (path: string) => path.slice(0, -basename(path).length - 1);
 
 const docs = new Map<string, DocState>();
+/** Text to start editing with when a document next loads (a merge). */
+const drafts = new Map<string, string>();
+
+/**
+ * Start editing `path` with `text` in place of what's saved (e.g. two files
+ * merged, for the user to tidy); nothing is written until they save.
+ */
+export function startDraft(path: string, text: string) {
+  const st = docs.get(path);
+  if (st?.loaded) {
+    st.draft = text;
+    rerender(path);
+  } else drafts.set(path, text);
+}
 /** Section open/closed choices, per document. */
 const sections = new Map<string, boolean>();
 let rerender: (path: string) => void = () => {};
@@ -56,6 +70,11 @@ async function load(st: DocState, fresh: boolean) {
     st.loaded = true;
     st.error = null;
     st.stale = false;
+    const draft = drafts.get(st.path);
+    if (draft !== undefined) {
+      drafts.delete(st.path);
+      st.draft = draft;
+    }
     if (isPlan(st.path)) st.revisions = await invoke<PlanRevision[]>("plan_revisions", { folder: folderOf(st.path) }).catch(() => []);
   } catch (e) {
     st.error = String(e);

@@ -258,8 +258,10 @@ pub async fn run(
         .clone()
         .unwrap_or_else(|| policy.runner.clone());
     let out_file = tempfile_path(folder);
+    let mut args = headless.args(folder, policy.model.as_deref(), &out_file);
+    crate::adapters::pass_instructions(spell.tool(), Some(folder), &mut args);
     let mut cmd = Command::new(&program);
-    cmd.args(headless.args(folder, policy.model.as_deref(), &out_file))
+    cmd.args(args)
         .arg(prompt)
         .current_dir(folder)
         .stdin(Stdio::null())

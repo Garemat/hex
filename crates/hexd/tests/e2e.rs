@@ -866,6 +866,55 @@ async fn agents(r: &mut transport::Reader) -> Vec<hex_protocol::AgentInfo> {
     .await
 }
 
+/// A tool that doesn't read AGENTS.md (Claude Code) gets it at launch,
+/// labelled, in a folder it trusts; in one it doesn't, it isn't promoted.
+#[tokio::test]
+async fn agents_md_reaches_claude_only_in_trusted_folders() {
+    let d = start().await;
+    let (mut r, mut w) = transport::connect_to(&d.addr).await.unwrap();
+    let root = d.dir.as_ref().unwrap().path().to_path_buf();
+    let trusted = root.join("trusted");
+    let other = root.join("other");
+    for dir in [&trusted, &other] {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("AGENTS.md"), "Use pnpm, not npm.\n").unwrap();
+    }
+    let real = std::fs::canonicalize(&trusted).unwrap();
+    std::fs::create_dir_all(root.join("claude")).unwrap();
+    std::fs::write(
+        root.join("claude/.claude.json"),
+        serde_json::json!({"projects": {real.to_string_lossy(): {"hasTrustDialogAccepted": true}}})
+            .to_string(),
+    )
+    .unwrap();
+    let args = async |r: &mut transport::Reader, w: &mut transport::Writer, req, folder| {
+        let id = spawn(r, w, req, "fakeclaude", folder).await;
+        send(w, ClientMsg::Attach { session: id }).await;
+        // The stand-in prints its arguments on one line.
+        let mut seen = String::new();
+        expect(r, |m| match m {
+            DaemonMsg::Output { session, data } if session == id => {
+                seen.push_str(&String::from_utf8_lossy(&data));
+                let line = seen.find("args:").map(|at| &seen[at..]);
+                line.filter(|l| l.contains('\n')).map(str::to_owned)
+            }
+            _ => None,
+        })
+        .await
+    };
+    let given = args(&mut r, &mut w, 1, &trusted).await;
+    assert!(
+        given.contains("Project instructions, from AGENTS.md")
+            && given.contains("Use pnpm, not npm."),
+        "{given}"
+    );
+    let given = args(&mut r, &mut w, 2, &other).await;
+    assert!(
+        !given.contains("pnpm"),
+        "an untrusted folder's AGENTS.md was passed: {given}"
+    );
+}
+
 /// Settings changes an agent: it's saved to agents.toml and used from then
 /// on; resetting a built-in brings hex's own back.
 #[tokio::test]
