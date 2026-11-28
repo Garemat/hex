@@ -23,7 +23,7 @@ args = ["-c", "stty raw -echo; printf '\\033]7501;?\\007'; head -c 10 >/dev/null
 # An agent with no state reporting: works, then asks and waits.
 [spells.ask]
 cmd = "/bin/sh"
-args = ["-c", "echo thinking; sleep 0.3; printf 'Apply these changes? (y/n) '; exec cat"]
+args = ["-c", "for i in 1 2 3 4 5 6 7 8 9 10; do echo thinking $i; sleep 0.1; done; printf 'Apply these changes? (y/n) '; exec cat"]
 idle_after_ms = 400
 
 # Stands in for Claude Code: shows the conversation args hexd passes.
