@@ -312,6 +312,11 @@ function startup(): HTMLElement[] {
 
 /* ---------- routing ---------- */
 
+/** The tool used when none is named: the one picked, else the first installed. */
+function defaultTool(): string {
+  return config.settings.default_tool || providers().find((p) => p.teams)?.id || providers()[0]?.id || "";
+}
+
 /** The routing rules: what to start for which kind of work. */
 function routing(): HTMLElement {
   const routes = config.settings.assistant.routes;
@@ -328,36 +333,57 @@ function routing(): HTMLElement {
       "tr",
       {},
       h("td", {}, field(r.when, "Kind of work", "e.g. Fixing a failing test", (v) => setRoutes((list) => (list[i].when = v)))),
-      h("td", {}, field(r.spell, "Agent", "claude", (v) => setRoutes((list) => (list[i].spell = v)), "routeSpells")),
-      h("td", {}, field(r.team, "Team", "none", (v) => setRoutes((list) => (list[i].team = v)), "routeTeams")),
+      h("td", {}, field(r.spell, "Tool", "your default", (v) => setRoutes((list) => (list[i].spell = v)), "routeSpells")),
       h(
         "td",
         {},
-        providerOf(r.spell)
-          ? modelSelect(r.spell, r.model, "Model", (v) => setRoutes((list) => (list[i].model = v)), { defaultLabel: r.team ? "The team's" : "Default" })
-          : field(r.model, "Model", "default", (v) => setRoutes((list) => (list[i].model = v))),
+        // A team, or one of hex's agents on its own (it picks the model).
+        select(
+          r.team ? `team:${r.team}` : r.agent ? `agent:${r.agent}` : "",
+          [
+            ["", "Neither"],
+            ...["plan", "build"].map((t) => [`team:${t}`, `${t} team`] as [string, string]),
+            ...agentList()
+              .filter((a) => !a.def.runs_on)
+              .map((a) => [`agent:${a.name}`, `${a.name} agent`] as [string, string]),
+          ],
+          "Team or agent",
+          (v) =>
+            setRoutes((list) => {
+              list[i].team = v.startsWith("team:") ? v.slice(5) : "";
+              list[i].agent = v.startsWith("agent:") ? v.slice(6) : "";
+            }),
+        ),
+      ),
+      h(
+        "td",
+        {},
+        r.team || r.agent
+          ? h("span.sub", {}, r.team ? "The team's" : "The agent's")
+          : providerOf(r.spell || defaultTool())
+            ? modelSelect(r.spell || defaultTool(), r.model, "Model", (v) => setRoutes((list) => (list[i].model = v)))
+            : field(r.model, "Model", "default", (v) => setRoutes((list) => (list[i].model = v))),
       ),
       h("td.acts", {}, remove),
     );
   });
   const add = h("button.btn.small", { type: "button" }, "Add rule");
-  add.addEventListener("click", () => setRoutes((list) => list.push({ when: "", spell: "claude", team: "", model: "" })));
+  add.addEventListener("click", () => setRoutes((list) => list.push({ when: "", spell: "", team: "", agent: "", model: "" })));
   const reset = h("button.btn.small", { type: "button" }, "Reset to defaults");
   reset.addEventListener("click", () => save((s) => (s.assistant.routes = structuredClone(DEFAULT_ROUTES))));
   return h(
     "fieldset",
     {},
     h("legend", {}, "Routing"),
-    h("div.preview", {}, "When you ask the assistant to start work, it uses the first rule that fits and shows which one on the approval card. A team picks its own models (its agents, under Agents); leave the model on “The team’s” for it."),
-    h("datalist", { id: "routeSpells" }, ...["claude", "codex", "shell"].map((v) => h("option", { value: v }))),
-    h("datalist", { id: "routeTeams" }, ...["plan", "build"].map((v) => h("option", { value: v }))),
+    h("div.preview", {}, "When you ask the assistant to start work, it uses the first rule that fits and shows which one on the approval card. Leave the tool empty for your default (under Agents). A team or an agent picks its own model for whichever tool runs it."),
+    h("datalist", { id: "routeSpells" }, ...[...providers().map((p) => p.id), "shell"].map((v) => h("option", { value: v }))),
     h(
       "div.route-wrap",
       {},
       h(
         "table.kb.routes",
         {},
-        h("thead", {}, h("tr", {}, h("th", {}, "Kind of work"), h("th", {}, "Agent"), h("th", {}, "Team"), h("th", {}, "Model"), h("th", {}, ""))),
+        h("thead", {}, h("tr", {}, h("th", {}, "Kind of work"), h("th", {}, "Tool"), h("th", {}, "Team or agent"), h("th", {}, "Model"), h("th", {}, ""))),
         h("tbody", {}, ...rows),
       ),
     ),
@@ -585,6 +611,16 @@ function agentsSection(): HTMLElement[] {
       "fieldset",
       {},
       h("legend", {}, "Agents"),
+      row(
+        "Default tool",
+        "What runs work when nothing names a tool: routing rules, layouts, builds",
+        select(
+          config.settings.default_tool,
+          [["", `The first installed${providers()[0] ? ` (${providers().find((p) => p.teams)?.tool ?? providers()[0].tool})` : ""}`], ...providers().map((p) => [p.id, providerLabel(p)] as [string, string])],
+          "Default tool",
+          (v) => save((s) => (s.default_tool = v)),
+        ),
+      ),
       h("div.preview", {}, "The agents hex runs: team leads, the agents they hand work to, and the ones hex runs itself. Pick each one's provider and model (Codex's list is its own; Claude Code's is hex's, where the aliases always mean the latest), effort and instructions. Saved to agents.toml; built-ins can be reset."),
       list,
       addForm ?? h("div.setrow", {}, h("span"), h("span.setctl", {}, add)),

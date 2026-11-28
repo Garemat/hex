@@ -50,6 +50,8 @@ export interface Gestures extends Record<GestureId, Nav> {
 
 export interface Settings {
   theme: string;
+  /** The agent tool used when none is named; empty for the first installed. */
+  default_tool: string;
   keys: Record<string, string[]>;
   gestures: Gestures;
   links: { require_modifier: boolean };
@@ -98,15 +100,19 @@ export interface AssistantSettings {
 /** For work like `when`, start `spell` (as `team`, on `model`); empty fields use the defaults. */
 export interface Route {
   when: string;
+  /** Empty for the default agent tool. */
   spell: string;
   team: string;
+  /** One of hex's agents (instead of a team), which picks the model. */
+  agent?: string;
   model: string;
 }
 
 export const DEFAULT_ROUTES: Route[] = [
-  { when: "Planning: a new project, a large feature, or anything with open design questions", spell: "claude", team: "plan", model: "" },
-  { when: "Building something planned or sizeable (several steps or files)", spell: "claude", team: "build", model: "" },
-  { when: "A small, specific change or fix", spell: "claude", team: "", model: "sonnet" },
+  { when: "Planning: a new project, a large feature, or anything with open design questions", spell: "", team: "plan", agent: "", model: "" },
+  { when: "Building something planned or sizeable (several steps or files)", spell: "", team: "build", agent: "", model: "" },
+  // The builder agent: Sonnet on Claude Code, its own pick on other tools.
+  { when: "A small, specific change or fix", spell: "", team: "", agent: "builder", model: "" },
 ];
 
 export const isMac = navigator.platform.toLowerCase().includes("mac");
@@ -116,6 +122,7 @@ export const isLinux = !isMac && !isWindows;
 
 export const DEFAULT_SETTINGS: Settings = {
   theme: "graphite",
+  default_tool: "",
   keys: {},
   gestures: {
     grid: "sessions",

@@ -22,6 +22,8 @@ export interface ProviderInfo {
   source: string;
   /** The tool is installed where hexd can find it. */
   installed: boolean;
+  /** It can run hex's teams and checkers. */
+  teams: boolean;
 }
 
 let list: ProviderInfo[] = [];

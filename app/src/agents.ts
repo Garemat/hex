@@ -57,7 +57,10 @@ export function runsAs(name: string, lead: string | null): string | null {
   const pinned = a?.runs_on && a.runs_on !== "other" ? a.runs_on : null;
   // Before the list loads, assume what hexd defaults to.
   const installed = (id: string) => provider(id)?.installed ?? !providers().length;
-  const on = pinned ? (installed(pinned) ? pinned : null) : (["codex", "claude"].find((p) => p !== lead && installed(p)) ?? null);
+  // As hexd picks: a pinned tool if it's there, else another installed tool
+  // that can run checkers than the work's.
+  const others = providers().filter((p) => p.teams && p.id !== lead);
+  const on = pinned ? (installed(pinned) ? pinned : null) : (others[0]?.id ?? null);
   if (!on) return null;
   const model = a?.models?.[on]?.trim();
   return `${provider(on)?.tool ?? on}${model ? ` (${model})` : ""}`;

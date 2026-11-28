@@ -1,6 +1,6 @@
 # Tool adapters
 
-Status: in progress, for v0.2 (before it merges). Steps 1–3 done.
+Status: in progress, for v0.2 (before it merges). Steps 1–4 done.
 
 ## Goal
 
@@ -213,6 +213,12 @@ Nothing is de-duplicated or written for you.
 4. **Defaults and app.** Selection by role in hexd; `default_tool`
    setting; tool ids/capabilities to the app; no tool names in the app
    outside display strings from hexd.
+   *Done, plus:* routing rules can name one of hex's agents instead of
+   a team (the small-change rule uses the builder agent, so it's Sonnet
+   on Claude Code and that agent's pick elsewhere, rather than "sonnet"
+   everywhere), and an empty tool means the default. *Left for later:*
+   the assistant's "Claude Code" provider running on any tool's headless
+   mode (it still needs Claude Code).
 5. **Instructions.** `AGENTS.md` lookup (Codex's rules), launch injection
    for Claude on every path, the Instructions panel, Move into AGENTS.md.
 

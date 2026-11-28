@@ -61,9 +61,6 @@ impl When {
     }
 }
 
-/// Agent tools hex can run checkers on, in order of preference.
-const RUNNERS: &[&str] = &["codex", "claude"];
-
 /// The CLI an agent hex runs on its own uses, next to a session on `lead`
 /// (a program name): `other` is an installed provider other than the
 /// lead's. `None` when there isn't one installed (e.g. only Claude Code).
@@ -72,19 +69,22 @@ pub fn runner_for(
     lead: Option<&str>,
     installed: impl Fn(&str) -> bool,
 ) -> Option<String> {
+    // Tools that can run a checker session, in the adapters' order.
+    let can = |id: &str| crate::adapters::get(id).is_some_and(|t| t.agents().is_some());
     match agent.runs_on.as_deref().map(str::trim) {
-        Some(r @ ("claude" | "codex")) => installed(r).then(|| r.to_owned()),
-        _ => RUNNERS
-            .iter()
-            .find(|r| Some(**r) != lead && installed(r))
-            .map(|r| (*r).to_owned()),
+        Some(r) if !r.is_empty() && r != "other" => (can(r) && installed(r)).then(|| r.to_owned()),
+        _ => crate::adapters::all()
+            .into_iter()
+            .map(|t| t.id())
+            .find(|r| Some(*r) != lead && can(r) && installed(r))
+            .map(str::to_owned),
     }
 }
 
 /// Why a checker can't run, for the agent that asked.
 pub fn unavailable(agent: &crate::teams::AgentDef) -> String {
     match agent.runs_on.as_deref().map(str::trim) {
-        Some(r @ ("claude" | "codex")) => {
+        Some(r) if !r.is_empty() && r != "other" => {
             format!("it's set to run on {r}, which isn't installed where hex can find it")
         }
         _ => {
@@ -116,7 +116,7 @@ impl Policy {
         when: When,
     ) -> Self {
         let agent = teams.agent(name).cloned().unwrap_or_default();
-        let runner = runner_for(&agent, lead, |r| spells.installed(r));
+        let runner = runner_for(&agent, lead, |r| spells.has_tool(r));
         Self {
             when: if runner.is_some() { when } else { When::Never },
             independent: name == "second-opinion"
@@ -207,7 +207,7 @@ pub fn reviewer(
     description: String,
     ctx: &Ctx,
 ) -> Option<Reviewer> {
-    let mut spell = spells.get(&policy.runner)?.clone();
+    let mut spell = spells.for_tool(&policy.runner)?.clone();
     let agents = spell.tool()?.agents()?;
     let mcp = Mcp {
         hexd: ctx.hexd,
@@ -246,8 +246,8 @@ pub async fn run(
     prompt: &str,
 ) -> Result<Outcome, String> {
     let spell = spells
-        .get(&policy.runner)
-        .ok_or_else(|| format!("there's no {} spell to run it with", policy.runner))?;
+        .for_tool(&policy.runner)
+        .ok_or_else(|| format!("there's no spell that runs {}", policy.who()))?;
     let headless = spell
         .tool()
         .and_then(|t| t.headless())

@@ -55,7 +55,12 @@ export function openCast(app: App, onCast: (s: SessionInfo) => void) {
     mode: "new" as Mode,
     newBranch: "",
     existing: "",
-    spell: app.spells.find((s) => s.name === "claude" && s.installed !== false)?.name ?? app.spells.find((s) => s.installed !== false)?.name ?? "",
+    // The default tool's spell, else the first installed agent, else anything installed.
+    spell:
+      app.spells.find((s) => s.installed !== false && !!s.tool && s.tool === config.settings.default_tool)?.name ??
+      app.spells.find((s) => s.installed !== false && !!s.tool)?.name ??
+      app.spells.find((s) => s.installed !== false)?.name ??
+      "",
     team: "",
     /** For a team: a second opinion on its plan (null: ask when it's ready). */
     second: null as boolean | null,
@@ -240,7 +245,7 @@ export function openCast(app: App, onCast: (s: SessionInfo) => void) {
     // The second opinion is decided now, once, rather than asked later.
     const sp = config.settings.planning.second_pass;
     // Only when there's another tool installed to give it.
-    const reviewer = runsAs("second-opinion", state.spell === "codex" ? "codex" : "claude");
+    const reviewer = runsAs("second-opinion", app.spells.find((s) => s.name === state.spell)?.tool ?? null);
     secondRow.hidden = !state.team || sp.when === "never" || !reviewer;
     if (state.second === null) state.second = sp.when === "always";
     if (!reviewer) state.second = false;

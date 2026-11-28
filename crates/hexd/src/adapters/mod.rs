@@ -205,9 +205,9 @@ pub trait Tool: Send + Sync {
 static CLAUDE: claude::Claude = claude::Claude;
 static CODEX: codex::Codex = codex::Codex;
 
-/// Every adapter, in order of preference.
+/// Every adapter, in order of preference (where nothing else decides).
 pub fn all() -> [&'static dyn Tool; 2] {
-    [&CODEX, &CLAUDE]
+    [&CLAUDE, &CODEX]
 }
 
 pub fn get(id: &str) -> Option<&'static dyn Tool> {
@@ -242,6 +242,7 @@ pub fn providers(spells: &crate::spells::Spells) -> Vec<ProviderInfo> {
                 efforts: c.efforts,
                 source: c.source,
                 installed: spells.has_tool(t.id()),
+                teams: t.agents().is_some(),
             }
         })
         .collect()

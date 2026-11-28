@@ -102,6 +102,16 @@ struct Cast {
 }
 
 impl Daemon {
+    /// The spell to use when none was named (see `Spells::default_spell`).
+    pub(crate) fn default_spell_name(&self, teams: bool) -> Result<String, String> {
+        self.spells
+            .default_spell(teams)
+            .map(|s| s.name.clone())
+            .ok_or_else(|| {
+                "No agent tool hex can use for this is installed (Claude Code or Codex, say). Install one, or name a spell.".to_owned()
+            })
+    }
+
     /// The second pass on a plan made by a session of `spell`.
     fn second_policy(&self, spell: &str) -> second::Policy {
         let program = self.spells.get(spell).and_then(|s| s.tool_id());
@@ -463,7 +473,10 @@ impl Daemon {
                 };
                 let revision = input["revision"].as_u64().map(|n| n as u32);
                 let (n, plan) = Self::plan_for_build(&folder, revision)?;
-                let spell = text("spell").unwrap_or("claude").to_owned();
+                let spell = match text("spell") {
+                    Some(s) => s.to_owned(),
+                    None => self.default_spell_name(true)?,
+                };
                 let team = text("team").map(str::to_owned).or_else(|| {
                     let program = self.spells.get(&spell).and_then(|s| s.tool_id());
                     crate::teams::supports(program).then(|| "build".to_owned())
@@ -716,7 +729,10 @@ impl Daemon {
             });
             (restored, format!(", restored from revision {n}"))
         };
-        let spell = spell.unwrap_or_else(|| "claude".into());
+        let spell = match spell {
+            Some(s) => s,
+            None => self.default_spell_name(true)?,
+        };
         // Verifying needs the builder to say when it's done (finish_build,
         // a team tool), so only a team build can be verified.
         // (And only when there's a tool to run the verifier on.)
@@ -1021,7 +1037,10 @@ impl Daemon {
 
     fn resolve_cast(&self, input: &Value, infos: &[SessionInfo]) -> Result<Cast, String> {
         let text = |key: &str| input[key].as_str().map(str::trim).filter(|s| !s.is_empty());
-        let spell_name = text("spell").unwrap_or("claude").to_owned();
+        let spell_name = match text("spell") {
+            Some(s) => s.to_owned(),
+            None => self.default_spell_name(text("team").is_some())?,
+        };
         let spell = self.spells.get(&spell_name).ok_or_else(|| {
             let names: Vec<String> = self.spells.infos().into_iter().map(|s| s.name).collect();
             format!(
@@ -1039,12 +1058,29 @@ impl Daemon {
                 .map(str::to_owned),
             ..Options::default()
         };
+        // An agent (not a team) on its own: its model and effort for this
+        // tool, unless given.
+        let mut options = options;
+        if let Some(agent) = text("agent") {
+            let teams = self.teams.read();
+            let def = teams
+                .agent(agent)
+                .ok_or_else(|| format!("there's no agent called {agent}"))?;
+            if options.model.is_none() {
+                options.model = spell
+                    .tool_id()
+                    .and_then(|t| crate::teams::Teams::model(t, def));
+            }
+            if options.effort.is_none() {
+                options.effort = def.effort.clone();
+            }
+        }
         spell.option_args(&options)?;
         let team = text("team").map(str::to_owned);
         if let Some(name) = &team {
             if !crate::teams::supports(spell.tool_id()) {
                 return Err(format!(
-                    "the {spell_name} spell can't run teams; use claude or codex"
+                    "the {spell_name} spell can't run teams (its tool has no adapter with agent support)"
                 ));
             }
             let teams = self.teams.read();
@@ -1110,11 +1146,10 @@ impl Daemon {
         details.push((
             "Folder".into(),
             if cast.create {
-                let trusted = match spell.and_then(|s| s.tool_id()) {
-                    Some("claude") => "; trusted for Claude Code",
-                    Some("codex") => "; trusted for Codex",
-                    _ => "",
-                };
+                let trusted = spell
+                    .and_then(|s| s.tool())
+                    .map(|t| format!("; trusted for {}", t.name()))
+                    .unwrap_or_default();
                 format!("{folder} (new, empty git folder{trusted})")
             } else {
                 folder.clone()

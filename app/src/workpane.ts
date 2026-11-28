@@ -114,7 +114,7 @@ export function buildWorkPane(app: App, node: PaneNode, w: WorkInfo, focused: bo
   }
   // At the plan: verify the build when it's done? Asked here when settings
   // say ask (Build reads it).
-  const lead = planner?.spell === "codex" ? "codex" : "claude";
+  const lead = app.spells.find((s) => s.name === planner?.spell)?.tool ?? null;
   const verifierRuns = runsAs("verifier", lead);
   if (w.stage === "ready" && face(w) === "plan" && config.settings.build.verify.when === "ask" && verifierRuns) {
     const box = h("input", { type: "checkbox" }) as HTMLInputElement;

@@ -377,6 +377,10 @@ impl Daemon {
 
     /// Start a session and announce it.
     pub(crate) fn spawn_session(&self, mut spawn: SpawnRequest) -> Result<SessionInfo, String> {
+        // No spell named (a layout pane, a routing rule): the default tool.
+        if spawn.spell.trim().is_empty() {
+            spawn.spell = self.default_spell_name(spawn.team.is_some())?;
+        }
         let spell = self
             .spells
             .get(&spawn.spell)

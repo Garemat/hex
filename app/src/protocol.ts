@@ -122,6 +122,8 @@ export interface SpellInfo {
   teams?: boolean;
   /** Its program can be found. */
   installed?: boolean;
+  /** The tool it runs ("claude", "codex"), when hex has an adapter for it. */
+  tool?: string | null;
 }
 
 /** A team a session can start as: a lead with agents on their own models. */

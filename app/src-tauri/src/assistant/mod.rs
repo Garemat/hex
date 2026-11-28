@@ -37,14 +37,17 @@ fn system_prompt(settings: &AssistantSettings) -> String {
         .iter()
         .filter(|r| !r.when.trim().is_empty())
         .map(|r| {
-            let mut how = vec![format!(
-                "spell '{}'",
-                if r.spell.trim().is_empty() {
-                    "claude"
-                } else {
-                    r.spell.trim()
-                }
-            )];
+            let mut how = vec![if r.spell.trim().is_empty() {
+                "the default agent tool (leave spell out)".to_owned()
+            } else {
+                format!("spell '{}'", r.spell.trim())
+            }];
+            if !r.agent.trim().is_empty() {
+                how.push(format!(
+                    "agent '{}' (it picks its own model and effort)",
+                    r.agent.trim()
+                ));
+            }
             if !r.team.trim().is_empty() {
                 how.push(format!(
                     "team '{}' (it picks its own model and effort)",
@@ -324,8 +327,8 @@ mod tests {
     fn routing_rules_reach_the_prompt() {
         let prompt = system_prompt(&AssistantSettings::default());
         assert!(prompt.starts_with(SYSTEM));
-        assert!(prompt.contains("- Planning: a new project, a large feature, or anything with open design questions: spell 'claude', team 'plan'"), "{prompt}");
-        assert!(prompt.contains("A small, specific change or fix: spell 'claude', model 'sonnet'"));
+        assert!(prompt.contains("- Planning: a new project, a large feature, or anything with open design questions: the default agent tool (leave spell out), team 'plan'"), "{prompt}");
+        assert!(prompt.contains("A small, specific change or fix: the default agent tool (leave spell out), agent 'builder'"));
         assert!(prompt.contains("Answer questions and lookups yourself"));
         let none = AssistantSettings {
             routes: vec![],

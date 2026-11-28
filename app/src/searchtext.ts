@@ -81,7 +81,7 @@ export function parseQuery(input: string): Query {
 /** Put a query back together, e.g. after a filter chip is toggled. */
 export function formatQuery(q: Query): string {
   const quote = (v: string) => (/\s/.test(v) ? `"${v}"` : v);
-  const name: Record<Source, string> = { you: "me", agent: "claude", terminal: "term" };
+  const name: Record<Source, string> = { you: "me", agent: "agent", terminal: "term" };
   return [
     ...(q.project ? [`in:${quote(q.project)}`] : []),
     ...(q.branch ? [`branch:${quote(q.branch)}`] : []),

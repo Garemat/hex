@@ -290,9 +290,31 @@ impl Spells {
         self.0.iter().find(|s| s.name == name)
     }
 
-    /// Whether spell `name` exists and its program can be found.
-    pub fn installed(&self, name: &str) -> bool {
-        self.get(name).is_some_and(Spell::installed)
+    /// The spell that runs tool `id`: an installed one if there is one.
+    pub fn for_tool(&self, id: &str) -> Option<&Spell> {
+        let of = |s: &&Spell| s.tool_id() == Some(id);
+        self.0
+            .iter()
+            .filter(of)
+            .find(|s| s.installed())
+            .or_else(|| self.0.iter().find(of))
+    }
+
+    /// The spell to use when none was named: the tool picked in Settings
+    /// (`default_tool`), else the first installed spell with a tool that
+    /// can do the job (`teams`: run hex's teams). `None` when nothing
+    /// installed can.
+    pub fn default_spell(&self, teams: bool) -> Option<&Spell> {
+        let fits = |s: &&Spell| {
+            s.installed()
+                && s.tool_id()
+                    .is_some_and(|t| !teams || crate::teams::supports(Some(t)))
+        };
+        let picked = crate::approvals::setting_at(&["default_tool"]).filter(|t| !t.is_empty());
+        picked
+            .and_then(|t| self.for_tool(&t))
+            .filter(fits)
+            .or_else(|| self.0.iter().find(fits))
     }
 
     /// Whether an installed spell runs tool `id`.
@@ -309,6 +331,7 @@ impl Spells {
                 name: s.name.clone(),
                 description: s.def.description.clone(),
                 teams: crate::teams::supports(s.tool_id()),
+                tool: s.tool_id().map(str::to_owned),
                 installed: s.installed(),
             })
             .collect()
@@ -539,6 +562,17 @@ mod tests {
         let installed = |id: &str| providers.iter().find(|p| p.id == id).unwrap().installed;
         assert!(!installed("claude") && installed("codex"));
         assert!(spells.get("shell").unwrap().installed());
+        // Nothing named: the first installed spell whose tool fits.
+        assert_eq!(spells.default_spell(true).unwrap().name, "my-codex");
+        assert_eq!(spells.for_tool("codex").unwrap().name, "my-codex");
+        let none = merge(
+            defaults(),
+            toml::from_str(
+                "[spells.claude]\ncmd = \"hex-test-no-such-claude\"\n[spells.codex]\ncmd = \"hex-test-no-such-codex\"\n",
+            )
+            .unwrap(),
+        );
+        assert!(none.default_spell(false).is_none());
     }
 
     #[test]

@@ -174,7 +174,8 @@ fn parse_layout(
         .into_iter()
         .take(slots)
         .map(|p| LayoutPane {
-            spell: p.spell.unwrap_or_else(|| "claude".into()),
+            // Empty: the default agent tool.
+            spell: p.spell.unwrap_or_default(),
             branch: p.branch.filter(|b| !b.trim().is_empty()),
         })
         .collect();
@@ -527,6 +528,9 @@ pub fn ensure_themes_dir() -> CmdResult<PathBuf> {
 #[serde(default)]
 pub struct Settings {
     pub theme: String,
+    /// The agent tool to use when none is named ("claude", "codex"); empty
+    /// for the first one installed. hexd reads this.
+    pub default_tool: String,
     /// Action → key combos, only where they differ from the defaults.
     pub keys: BTreeMap<String, Vec<String>>,
     pub gestures: Gestures,
@@ -595,6 +599,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             theme: "graphite".into(),
+            default_tool: String::new(),
             keys: BTreeMap::new(),
             gestures: Gestures::default(),
             links: Links::default(),
@@ -647,18 +652,22 @@ pub struct AssistantSettings {
 #[serde(default)]
 pub struct Route {
     pub when: String,
+    /// Empty for the default agent tool.
     pub spell: String,
     pub team: String,
+    /// One of hex's agents (instead of a team): it picks the model and
+    /// effort for whichever tool runs it.
+    pub agent: String,
     pub model: String,
 }
 
 impl Route {
-    fn new(when: &str, spell: &str, team: &str, model: &str) -> Self {
+    fn new(when: &str, team: &str, agent: &str) -> Self {
         Self {
             when: when.into(),
-            spell: spell.into(),
             team: team.into(),
-            model: model.into(),
+            agent: agent.into(),
+            ..Self::default()
         }
     }
 }
@@ -667,17 +676,16 @@ pub fn default_routes() -> Vec<Route> {
     vec![
         Route::new(
             "Planning: a new project, a large feature, or anything with open design questions",
-            "claude",
             "plan",
             "",
         ),
         Route::new(
             "Building something planned or sizeable (several steps or files)",
-            "claude",
             "build",
             "",
         ),
-        Route::new("A small, specific change or fix", "claude", "", "sonnet"),
+        // The builder agent: Sonnet on Claude Code, its own pick on others.
+        Route::new("A small, specific change or fix", "", "builder"),
     ]
 }
 
@@ -994,7 +1002,7 @@ mod tests {
         assert_eq!(
             dev.panes[0],
             LayoutPane {
-                spell: "claude".into(),
+                spell: String::new(),
                 branch: Some("ask".into())
             }
         );

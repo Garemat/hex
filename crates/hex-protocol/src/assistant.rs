@@ -161,7 +161,8 @@ pub fn specs() -> Vec<ToolSpec> {
             schema: json!({
                 "type": "object",
                 "properties": {
-                    "spell": {"type": "string", "description": "What to run: a spell name such as 'claude', 'codex' or 'shell' (default 'claude')."},
+                    "spell": {"type": "string", "description": "What to run: a spell name such as 'claude', 'codex' or 'shell'. Leave out for the user's default agent tool."},
+                    "agent": {"type": "string", "description": "Start it as one of hex's agents (e.g. 'builder'), which picks its model and effort for whichever tool runs it. For a routing rule that names an agent."},
                     "folder": {"type": "string", "description": "Folder to start in (absolute, or starting with ~)."},
                     "project": {"type": "string", "description": "Instead of folder: the name of a project open in hex; starts in its main clone."},
                     "new_project": {"type": "string", "description": "Instead of folder: a short name for a new, empty git folder for new work."},
@@ -186,7 +187,7 @@ pub fn specs() -> Vec<ToolSpec> {
                     "folder": {"type": "string", "description": "Instead of session: the plan's folder."},
                     "project": {"type": "string", "description": "Instead: a project open in hex (its main clone)."},
                     "revision": {"type": "integer", "description": "Plan revision to build from (default: the latest)."},
-                    "spell": {"type": "string", "description": "What runs the build (default 'claude')."},
+                    "spell": {"type": "string", "description": "What runs the build (default: the user's default agent tool)."},
                     "team": {"type": "string", "description": "Team for the builder (default 'build' for Claude Code and Codex)."},
                 },
             }),

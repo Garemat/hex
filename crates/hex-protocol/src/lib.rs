@@ -401,6 +401,9 @@ pub struct SpellInfo {
     /// Its program can be found (it isn't, e.g., a tool you don't use).
     #[serde(default = "yes")]
     pub installed: bool,
+    /// The tool it runs ("claude", "codex"), when hex has an adapter for it.
+    #[serde(default)]
+    pub tool: Option<String>,
 }
 
 fn yes() -> bool {
@@ -476,6 +479,9 @@ pub struct ProviderInfo {
     /// The tool is installed where hexd can find it.
     #[serde(default = "yes")]
     pub installed: bool,
+    /// It can run hex's teams and checkers.
+    #[serde(default)]
+    pub teams: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
