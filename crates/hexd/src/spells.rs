@@ -414,6 +414,74 @@ mod tests {
         assert!(spells.get("shell").is_some());
     }
 
+    /// The exact command lines the built-in tools get today, pinned before
+    /// tool knowledge moves into adapters.
+    #[test]
+    fn launch_argv_is_pinned() {
+        let spells = merge(defaults(), SpellsFile::default());
+        let argv = |name: &str, launch: Launch, options: &Options| -> Vec<String> {
+            spells
+                .get(name)
+                .unwrap()
+                .command(launch, options)
+                .unwrap()
+                .get_argv()
+                .iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect()
+        };
+        let full = Options {
+            model: Some("opus".into()),
+            effort: Some("high".into()),
+            prompt: Some("Plan it".into()),
+            extra: vec!["--extra".into()],
+            ..Options::default()
+        };
+        assert_eq!(
+            argv("claude", Launch::New { id: "u1" }, &full),
+            [
+                "claude",
+                "--session-id",
+                "u1",
+                "--extra",
+                "--model",
+                "opus",
+                "--effort",
+                "high",
+                "Plan it"
+            ]
+        );
+        assert_eq!(
+            argv("claude", Launch::Resume { id: "u2" }, &Options::default()),
+            ["claude", "--resume", "u2"]
+        );
+        assert_eq!(
+            argv("codex", Launch::New { id: "u1" }, &full),
+            [
+                "codex",
+                "--extra",
+                "-m",
+                "opus",
+                "-c",
+                "model_reasoning_effort=\"high\"",
+                "Plan it"
+            ]
+        );
+        assert_eq!(
+            argv("codex", Launch::Resume { id: "u2" }, &Options::default()),
+            ["codex"]
+        );
+        assert_eq!(spells.get("codex").unwrap().adapter(), Adapter::Activity);
+        assert_eq!(spells.get("codex").unwrap().resume(), Resume::None);
+        assert!(
+            spells
+                .get("shell")
+                .unwrap()
+                .command(Launch::New { id: "u1" }, &full)
+                .is_err()
+        );
+    }
+
     #[test]
     fn claude_spells_pick_their_conversation() {
         let file: SpellsFile = toml::from_str(

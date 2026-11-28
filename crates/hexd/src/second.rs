@@ -434,6 +434,62 @@ pub fn for_lead(text: &str) -> String {
 mod tests {
     use super::*;
 
+    /// The reviewer sessions' extra arguments, pinned before the move into
+    /// adapters.
+    #[test]
+    fn reviewer_args_are_pinned() {
+        let spells = crate::spells::load().unwrap();
+        let session = hex_protocol::SessionId::new();
+        let ctx = Ctx {
+            session,
+            socket: "/run/hex.sock",
+            hexd: Path::new("/bin/hexd"),
+        };
+        let policy = |runner: &str| Policy {
+            when: When::Always,
+            independent: false,
+            runner: runner.into(),
+            model: None,
+            instructions: String::new(),
+            missing: None,
+        };
+        let codex = reviewer(&spells, &policy("codex"), "P", "d".into(), &ctx).unwrap();
+        assert_eq!(
+            codex.extra,
+            [
+                "-s".to_owned(),
+                "read-only".into(),
+                "-a".into(),
+                "never".into(),
+                "-c".into(),
+                "mcp_servers.hex.command=\"/bin/hexd\"".into(),
+                "-c".into(),
+                r#"mcp_servers.hex.args=["mcp", "--review"]"#.into(),
+                "-c".into(),
+                r#"mcp_servers.hex.tools.save_review.approval_mode="approve""#.into(),
+                "-c".into(),
+                format!(
+                    "mcp_servers.hex.env={{ HEX_SOCKET = \"/run/hex.sock\", HEX_SESSION_ID = \"{session}\" }}"
+                ),
+            ]
+        );
+        assert!(codex.prompt.starts_with("P\n\n") && codex.prompt.contains("save_review"));
+        let claude = reviewer(&spells, &policy("claude"), "P", "d".into(), &ctx).unwrap();
+        let mcp: Value = serde_json::from_str(&claude.extra[1]).unwrap();
+        assert_eq!(mcp["mcpServers"]["hex"]["args"][1], "--review");
+        assert_eq!(
+            claude.extra[2..6],
+            [
+                "--allowedTools",
+                "mcp__hex,Read,Grep,Glob",
+                "--disallowedTools",
+                "Edit,Write,NotebookEdit"
+            ]
+        );
+        assert_eq!(claude.extra[6], "--append-system-prompt");
+        assert!(reviewer(&spells, &policy("shell"), "P", "d".into(), &ctx).is_none());
+    }
+
     #[test]
     fn checkers_run_on_an_installed_other_provider_or_not_at_all() {
         let other = crate::teams::AgentDef {
