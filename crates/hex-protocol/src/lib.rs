@@ -398,6 +398,13 @@ pub struct SpellInfo {
     /// It can run teams (Claude Code, Codex).
     #[serde(default)]
     pub teams: bool,
+    /// Its program can be found (it isn't, e.g., a tool you don't use).
+    #[serde(default = "yes")]
+    pub installed: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// A team a session can start as: a lead with agents on their own models.
@@ -466,6 +473,9 @@ pub struct ProviderInfo {
     pub efforts: Vec<String>,
     /// Where the list came from.
     pub source: String,
+    /// The tool is installed where hexd can find it.
+    #[serde(default = "yes")]
+    pub installed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

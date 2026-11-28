@@ -121,7 +121,29 @@ pub struct Spell {
     pub def: SpellDef,
 }
 
+/// Whether `cmd` (a path, or a name looked up on PATH) can be run.
+pub fn on_path(cmd: &str) -> bool {
+    let path = std::path::Path::new(cmd);
+    if path.components().count() > 1 {
+        return path.is_file();
+    }
+    let Some(dirs) = std::env::var_os("PATH") else {
+        return false;
+    };
+    let exts: &[&str] = if cfg!(windows) {
+        &["", ".exe", ".cmd", ".bat"]
+    } else {
+        &[""]
+    };
+    std::env::split_paths(&dirs).any(|d| exts.iter().any(|e| d.join(format!("{cmd}{e}")).is_file()))
+}
+
 impl Spell {
+    /// Its program can be found (a shell spell with no `cmd` always can).
+    pub fn installed(&self) -> bool {
+        self.def.cmd.as_deref().is_none_or(on_path)
+    }
+
     /// The program's name without folder or extension ("claude", "codex").
     pub fn program(&self) -> Option<&str> {
         self.def
@@ -253,6 +275,11 @@ impl Spells {
         self.0.iter().find(|s| s.name == name)
     }
 
+    /// Whether spell `name` exists and its program can be found.
+    pub fn installed(&self, name: &str) -> bool {
+        self.get(name).is_some_and(Spell::installed)
+    }
+
     pub fn infos(&self) -> Vec<SpellInfo> {
         self.0
             .iter()
@@ -260,6 +287,7 @@ impl Spells {
                 name: s.name.clone(),
                 description: s.def.description.clone(),
                 teams: crate::teams::supports(s.program()),
+                installed: s.installed(),
             })
             .collect()
     }

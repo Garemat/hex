@@ -105,7 +105,7 @@ impl Daemon {
     /// The second pass on a plan made by a session of `spell`.
     fn second_policy(&self, spell: &str) -> second::Policy {
         let program = self.spells.get(spell).and_then(|s| s.program());
-        second::Policy::load(&self.teams.read(), program)
+        second::Policy::load(&self.teams.read(), &self.spells, program)
     }
 
     /// Run the action tool `name` for `caller`.
@@ -259,10 +259,11 @@ impl Daemon {
                 let folder = info.cwd.clone().ok_or("this session has no folder")?;
                 let policy = self.second_policy(&info.spell);
                 if policy.when == second::When::Never {
-                    return Err(
-                        "the second pass is turned off in hex's settings; carry on without it"
-                            .into(),
-                    );
+                    // Not an error: the plan is fine without one.
+                    return Ok(match &policy.missing {
+                        Some(why) => format!("No second opinion: {why}. Carry on without it."),
+                        None => "The second opinion is turned off in hex's settings; carry on without it.".into(),
+                    });
                 }
                 let (revision, plan) =
                     plans::latest(&folder).ok_or("save the plan with save_plan first")?;
@@ -687,7 +688,10 @@ impl Daemon {
         let spell = spell.unwrap_or_else(|| "claude".into());
         // Verifying needs the builder to say when it's done (finish_build,
         // a team tool), so only a team build can be verified.
-        let verify = verify.unwrap_or(self.verify_policy(&spell).when == second::When::Always);
+        // (And only when there's a tool to run the verifier on.)
+        let policy = self.verify_policy(&spell);
+        let verify =
+            policy.missing.is_none() && verify.unwrap_or(policy.when == second::When::Always);
         let team = team.or_else(|| {
             let program = self.spells.get(&spell).and_then(|s| s.program());
             crate::teams::supports(program).then(|| "build".to_owned())
@@ -751,16 +755,13 @@ impl Daemon {
     /// The verifier for a build by a session of `spell`.
     fn verify_policy(&self, spell: &str) -> second::Policy {
         let program = self.spells.get(spell).and_then(|s| s.program());
-        let teams = self.teams.read();
-        let agent = teams.agent("verifier").cloned().unwrap_or_default();
-        let runner = second::runner_for(&agent, program);
-        second::Policy {
-            when: second::When::load(&["build", "verify"]),
-            independent: false,
-            model: crate::teams::Teams::model(&runner, &agent),
-            runner,
-            instructions: agent.prompt,
-        }
+        second::Policy::for_agent(
+            &self.teams.read(),
+            &self.spells,
+            program,
+            "verifier",
+            second::When::load(&["build", "verify"]),
+        )
     }
 
     /// The builder of a piece of work said it's finished: verify the build
@@ -783,7 +784,9 @@ impl Daemon {
             return Ok("Noted.".into());
         }
         let info = self.session(&from).map(|s| s.info());
-        if !work.verify || work.verified {
+        let spell = info.as_ref().map(|i| i.spell.clone()).unwrap_or_default();
+        let policy = self.verify_policy(&spell);
+        if !work.verify || work.verified || policy.missing.is_some() {
             self.update_work(
                 &work.id,
                 Some((
@@ -795,8 +798,6 @@ impl Daemon {
             );
             return Ok("Thanks; hex has marked this work as built.".into());
         }
-        let spell = info.as_ref().map(|i| i.spell.clone()).unwrap_or_default();
-        let policy = self.verify_policy(&spell);
         let (revision, _) = plans::latest(&work.folder).unwrap_or((0, String::new()));
         let prompt = format!(
             "You're verifying a build another model just finished, from the plan in PLAN.md (revision \

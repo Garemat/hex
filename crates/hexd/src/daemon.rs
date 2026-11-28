@@ -554,7 +554,7 @@ impl Daemon {
             }),
             ClientMsg::ListProviders { req } => reply(DaemonMsg::Providers {
                 req,
-                providers: crate::providers::list(),
+                providers: crate::providers::list(&self.spells),
             }),
             ClientMsg::ListAgents { req } => reply(DaemonMsg::Agents {
                 req,

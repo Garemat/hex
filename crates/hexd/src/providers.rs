@@ -16,8 +16,14 @@ use serde_json::Value;
 
 const CLAUDE_EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
 
-pub fn list() -> Vec<ProviderInfo> {
-    vec![claude(), codex()]
+/// The providers, each marked installed or not (its spell's program can
+/// be found): a tool you don't use isn't offered.
+pub fn list(spells: &crate::spells::Spells) -> Vec<ProviderInfo> {
+    let mut list = vec![claude(), codex()];
+    for p in &mut list {
+        p.installed = spells.installed(&p.id);
+    }
+    list
 }
 
 fn model(id: &str, name: &str, description: &str) -> ModelInfo {
@@ -50,6 +56,7 @@ fn claude() -> ProviderInfo {
         efforts: CLAUDE_EFFORTS.iter().map(|e| (*e).to_owned()).collect(),
         source: "hex's list (Claude Code doesn't publish one); the aliases always mean the latest"
             .into(),
+        installed: true,
     }
 }
 
@@ -88,6 +95,7 @@ fn codex() -> ProviderInfo {
         models,
         efforts,
         source,
+        installed: true,
     }
 }
 

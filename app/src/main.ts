@@ -1,5 +1,6 @@
 import "@fontsource/ibm-plex-sans/400.css";
 import { loadAgents } from "./agents";
+import { loadProviders } from "./catalog";
 import "@fontsource/ibm-plex-sans/500.css";
 import "@fontsource/ibm-plex-sans/600.css";
 import "@fontsource/jetbrains-mono/400.css";
@@ -334,6 +335,7 @@ function onDaemon(ev: DaemonEvent) {
       app.teams = ev.teams ?? [];
       // Connected (again): the agents, for cards that name who runs them.
       void loadAgents().catch(() => {});
+      void loadProviders(true);
       break;
     case "sessions": {
       sessions.clear();

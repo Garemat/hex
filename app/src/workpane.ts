@@ -114,12 +114,13 @@ export function buildWorkPane(app: App, node: PaneNode, w: WorkInfo, focused: bo
   }
   // At the plan: verify the build when it's done? Asked here when settings
   // say ask (Build reads it).
-  if (w.stage === "ready" && face(w) === "plan" && config.settings.build.verify.when === "ask") {
+  const lead = planner?.spell === "codex" ? "codex" : "claude";
+  const verifierRuns = runsAs("verifier", lead);
+  if (w.stage === "ready" && face(w) === "plan" && config.settings.build.verify.when === "ask" && verifierRuns) {
     const box = h("input", { type: "checkbox" }) as HTMLInputElement;
     box.checked = verifyChoice.get(w.id) ?? false;
     box.addEventListener("change", () => verifyChoice.set(w.id, box.checked));
-    const lead = planner?.spell === "codex" ? "codex" : "claude";
-    switcher.push(h("label.inline-check.work-verify", { title: "When the builder finishes, the verifier checks the build against the plan" }, box, h("span.label", {}, `Verify on ${runsAs("verifier", lead)}`)));
+    switcher.push(h("label.inline-check.work-verify", { title: "When the builder finishes, the verifier checks the build against the plan" }, box, h("span.label", {}, `Verify on ${verifierRuns}`)));
   }
   const head = h(
     "header.pane-head.work-head",

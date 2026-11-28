@@ -34,6 +34,8 @@ pub struct Policy {
     pub model: Option<String>,
     /// The agent's instructions for a review.
     pub instructions: String,
+    /// Why it can't run (no tool installed to run it on).
+    pub missing: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,30 +58,72 @@ impl When {
     }
 }
 
+/// Agent tools hex can run checkers on, in order of preference.
+const RUNNERS: &[&str] = &["codex", "claude"];
+
 /// The CLI an agent hex runs on its own uses, next to a session on `lead`
-/// (a program name): `other` is the other provider.
-pub fn runner_for(agent: &crate::teams::AgentDef, lead: Option<&str>) -> String {
+/// (a program name): `other` is an installed provider other than the
+/// lead's. `None` when there isn't one installed (e.g. only Claude Code).
+pub fn runner_for(
+    agent: &crate::teams::AgentDef,
+    lead: Option<&str>,
+    installed: impl Fn(&str) -> bool,
+) -> Option<String> {
     match agent.runs_on.as_deref().map(str::trim) {
-        Some("claude") => "claude".into(),
-        Some("codex") => "codex".into(),
-        _ => match lead {
-            Some("codex") => "claude".into(),
-            _ => "codex".into(),
-        },
+        Some(r @ ("claude" | "codex")) => installed(r).then(|| r.to_owned()),
+        _ => RUNNERS
+            .iter()
+            .find(|r| Some(**r) != lead && installed(r))
+            .map(|r| (*r).to_owned()),
+    }
+}
+
+/// Why a checker can't run, for the agent that asked.
+pub fn unavailable(agent: &crate::teams::AgentDef) -> String {
+    match agent.runs_on.as_deref().map(str::trim) {
+        Some(r @ ("claude" | "codex")) => {
+            format!("it's set to run on {r}, which isn't installed where hex can find it")
+        }
+        _ => {
+            "it runs on another provider than this session's, and no other agent tool is installed"
+                .to_owned()
+        }
     }
 }
 
 impl Policy {
     /// The second pass on a plan by a session running `lead` (a program).
-    pub fn load(teams: &crate::teams::Teams, lead: Option<&str>) -> Self {
-        let agent = teams.agent("second-opinion").cloned().unwrap_or_default();
-        let runner = runner_for(&agent, lead);
+    pub fn load(teams: &crate::teams::Teams, spells: &Spells, lead: Option<&str>) -> Self {
+        Self::for_agent(
+            teams,
+            spells,
+            lead,
+            "second-opinion",
+            When::load(&["planning", "second_pass"]),
+        )
+    }
+
+    /// A checker agent's run beside a session on `lead`. With no tool to run
+    /// it on, `when` is `Never` and `missing` says why.
+    pub fn for_agent(
+        teams: &crate::teams::Teams,
+        spells: &Spells,
+        lead: Option<&str>,
+        name: &str,
+        when: When,
+    ) -> Self {
+        let agent = teams.agent(name).cloned().unwrap_or_default();
+        let runner = runner_for(&agent, lead, |r| spells.installed(r));
         Self {
-            when: When::load(&["planning", "second_pass"]),
-            independent: setting_at(&["planning", "second_pass", "mode"]).as_deref()
-                == Some("independent"),
-            model: crate::teams::Teams::model(&runner, &agent),
-            runner,
+            when: if runner.is_some() { when } else { When::Never },
+            independent: name == "second-opinion"
+                && setting_at(&["planning", "second_pass", "mode"]).as_deref()
+                    == Some("independent"),
+            model: runner
+                .as_deref()
+                .and_then(|r| crate::teams::Teams::model(r, &agent)),
+            missing: runner.is_none().then(|| unavailable(&agent)),
+            runner: runner.unwrap_or_default(),
             instructions: agent.prompt,
         }
     }
@@ -391,6 +435,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn checkers_run_on_an_installed_other_provider_or_not_at_all() {
+        let other = crate::teams::AgentDef {
+            runs_on: Some("other".into()),
+            ..Default::default()
+        };
+        let both = |_: &str| true;
+        let only_claude = |r: &str| r == "claude";
+        assert_eq!(
+            runner_for(&other, Some("claude"), both).as_deref(),
+            Some("codex")
+        );
+        assert_eq!(
+            runner_for(&other, Some("codex"), both).as_deref(),
+            Some("claude")
+        );
+        assert_eq!(runner_for(&other, Some("claude"), only_claude), None);
+        let pinned = crate::teams::AgentDef {
+            runs_on: Some("codex".into()),
+            ..Default::default()
+        };
+        assert_eq!(runner_for(&pinned, Some("claude"), only_claude), None);
+        assert!(unavailable(&pinned).contains("codex"));
+    }
+
+    #[test]
     fn prompts_fit_the_mode() {
         let mut p = Policy {
             when: When::Ask,
@@ -398,6 +467,7 @@ mod tests {
             runner: "codex".into(),
             model: Some("gpt-5.5".into()),
             instructions: "Find what it gets wrong.".into(),
+            missing: None,
         };
         let review = prompt(
             &p,
@@ -461,6 +531,7 @@ mod live {
                 .unwrap()
                 .prompt
                 .clone(),
+            missing: None,
         };
         let plan = "# Plan\n\nSync with `cp -r a/* b/` every minute from cron.";
         let prompt = prompt(

@@ -558,7 +558,13 @@ function agentsSection(): HTMLElement[] {
   });
   const addForm = adding ? newAgentForm() : null;
 
+  // With one agent tool installed there's no other provider to ask.
+  const lonely =
+    providers().length === 1
+      ? h("div.doc-note", { role: "note" }, `Only ${providers()[0].tool} is installed, so a second opinion or verification set to run on the other provider is skipped (quietly; nothing fails). Install another agent tool, such as Codex, to use them, or pick ${providers()[0].tool} for them under Agents.`)
+      : null;
   return [
+    ...(lonely ? [lonely] : []),
     h(
       "fieldset",
       {},
@@ -643,7 +649,16 @@ function agentEditor(a: AgentInfo): HTMLElement {
       row(
         "Provider",
         "Another provider than the work's catches what one model misses",
-        select(def.runs_on, [["other", "The other provider from the work's"], ...providers().map((p) => [p.id, providerLabel(p)] as [string, string])], "Provider", (v) => {
+        select(
+          def.runs_on,
+          [
+            ["other", "The other provider from the work's"],
+            ...providers().map((p) => [p.id, providerLabel(p)] as [string, string]),
+            // Pinned to a tool that's since gone: show it, marked.
+            ...(def.runs_on !== "other" && !providers().some((p) => p.id === def.runs_on) ? [[def.runs_on, `${def.runs_on} (not installed)`] as [string, string]] : []),
+          ],
+          "Provider",
+          (v) => {
           def.runs_on = v;
           void put();
         }),

@@ -20,13 +20,18 @@ export interface ProviderInfo {
   models: ModelInfo[];
   efforts: string[];
   source: string;
+  /** The tool is installed where hexd can find it. */
+  installed: boolean;
 }
 
 let list: ProviderInfo[] = [];
 let loading: Promise<void> | null = null;
 const listeners: (() => void)[] = [];
 
-export const providers = () => list;
+/** The providers whose tool is installed (the ones worth offering). */
+export const providers = () => list.filter((p) => p.installed);
+/** Every provider hex knows, installed or not. */
+export const allProviders = () => list;
 export const provider = (id: string) => list.find((p) => p.id === id);
 export const onProviders = (f: () => void) => listeners.push(f);
 /** "Anthropic · Claude Code". */

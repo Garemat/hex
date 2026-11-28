@@ -55,7 +55,7 @@ export function openCast(app: App, onCast: (s: SessionInfo) => void) {
     mode: "new" as Mode,
     newBranch: "",
     existing: "",
-    spell: app.spells.find((s) => s.name === "claude")?.name ?? app.spells[0]?.name ?? "",
+    spell: app.spells.find((s) => s.name === "claude" && s.installed !== false)?.name ?? app.spells.find((s) => s.installed !== false)?.name ?? "",
     team: "",
     /** For a team: a second opinion on its plan (null: ask when it's ready). */
     second: null as boolean | null,
@@ -221,12 +221,16 @@ export function openCast(app: App, onCast: (s: SessionInfo) => void) {
 
     // Spell
     spells.replaceChildren(
-      ...app.spells.map((sp) =>
-        pick(sp.name, sp.description ?? "", state.spell === sp.name, () => {
+      ...app.spells.map((sp) => {
+        // A tool that isn't installed is shown, but can't be picked.
+        const missing = sp.installed === false;
+        const b = pick(sp.name, missing ? "Not installed" : (sp.description ?? ""), state.spell === sp.name, () => {
           state.spell = sp.name;
           render();
-        }),
-      ),
+        }, missing ? `hex can't find ${sp.name} on its PATH` : undefined);
+        (b as HTMLButtonElement).disabled = missing;
+        return b;
+      }),
     );
 
     // Team: only for spells that can run one.
@@ -235,10 +239,13 @@ export function openCast(app: App, onCast: (s: SessionInfo) => void) {
     teamSet.hidden = !canTeam;
     // The second opinion is decided now, once, rather than asked later.
     const sp = config.settings.planning.second_pass;
-    secondRow.hidden = !state.team || sp.when === "never";
+    // Only when there's another tool installed to give it.
+    const reviewer = runsAs("second-opinion", state.spell === "codex" ? "codex" : "claude");
+    secondRow.hidden = !state.team || sp.when === "never" || !reviewer;
     if (state.second === null) state.second = sp.when === "always";
+    if (!reviewer) state.second = false;
     secondBox.checked = state.second;
-    secondRow.lastElementChild!.textContent = `Get a second opinion on the plan from ${runsAs("second-opinion", state.spell === "codex" ? "codex" : "claude")}`;
+    secondRow.lastElementChild!.textContent = `Get a second opinion on the plan from ${reviewer}`;
     teams.replaceChildren(
       pick("None", "Just the agent", state.team === "", () => {
         state.team = "";

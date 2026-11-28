@@ -120,6 +120,8 @@ export interface SpellInfo {
   description: string | null;
   /** It can run teams (Claude Code, Codex). */
   teams?: boolean;
+  /** Its program can be found. */
+  installed?: boolean;
 }
 
 /** A team a session can start as: a lead with agents on their own models. */
