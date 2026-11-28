@@ -11,6 +11,7 @@
 //! heuristic). See docs/ADAPTERS.md.
 
 mod claude;
+pub(crate) use claude::claude_dir;
 mod codex;
 
 use crate::spells::{Adapter, Launch, Resume};
@@ -68,6 +69,72 @@ pub trait Headless: Sync {
     fn args(&self, folder: &Path, model: Option<&str>, out: &Path) -> Vec<String>;
     /// The answer and a line on what it used, from stdout and `out`.
     fn decode(&self, stdout: &str, out: &Path) -> Result<(String, Option<String>), String>;
+}
+
+/// Who said something in a conversation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Speaker {
+    You,
+    Agent,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hit {
+    pub role: Speaker,
+    pub text: String,
+    /// Where the match starts in `text`, in characters.
+    pub at: u32,
+    pub time_ms: Option<u64>,
+}
+
+/// A prompt or reply in a conversation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Message {
+    pub role: Speaker,
+    pub text: String,
+    pub time_ms: Option<u64>,
+}
+
+/// A tool's own record of its conversations: which one a session is on,
+/// its transcript (what was said, what it used), and resuming it.
+pub trait Conversations: Sync {
+    /// The conversation a running process is on now (it can change, e.g.
+    /// after `/clear`).
+    fn live(&self, pid: u32) -> Option<String>;
+    /// The transcript of conversation `id`, run in `cwd`.
+    fn transcript(&self, cwd: &Path, id: &str) -> Option<std::path::PathBuf>;
+    /// A reader that follows a transcript as it grows.
+    fn tracker(&self) -> Box<dyn Tracker>;
+    /// Every prompt and reply, oldest first.
+    fn messages(&self, transcript: &Path) -> Vec<Message>;
+    /// Messages containing `query` (case-insensitive), newest first;
+    /// `(you, agent)` picks whose.
+    fn search(&self, transcript: &Path, query: &str, limit: usize, who: (bool, bool)) -> Vec<Hit>;
+}
+
+/// Follows one transcript: usage so far, and the conversation's names.
+pub trait Tracker: Send {
+    /// Read what the file gained; the usage, or `None` before any request.
+    fn poll(&mut self, transcript: &Path) -> Option<hex_protocol::Usage>;
+    /// The name the user gave it (`/rename`).
+    fn name(&self) -> Option<String>;
+    /// The tool's own title for it.
+    fn summary(&self) -> Option<String>;
+}
+
+/// The conversation to resume for a saved session: the one it was on (or
+/// the id hex gave it), if its transcript exists; else start fresh.
+pub fn resumable(
+    conversations: &dyn Conversations,
+    cwd: &Path,
+    conversation: Option<&str>,
+    session: SessionId,
+) -> Option<String> {
+    let id = conversation.map_or_else(|| session.to_string(), str::to_owned);
+    conversations
+        .transcript(cwd, &id)
+        .is_some_and(|p| p.is_file())
+        .then_some(id)
 }
 
 /// An agent's name in the files hex writes.
@@ -128,6 +195,9 @@ pub trait Tool: Send + Sync {
         None
     }
     fn headless(&self) -> Option<&dyn Headless> {
+        None
+    }
+    fn conversations(&self) -> Option<&dyn Conversations> {
         None
     }
 }
@@ -201,4 +271,54 @@ pub(crate) fn tokens(input: u64, cached: u64, output: u64) -> String {
         k(cached),
         k(output)
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Transcripts at `<dir>/<id>.jsonl`.
+    struct Files(std::path::PathBuf);
+
+    impl Conversations for Files {
+        fn live(&self, _pid: u32) -> Option<String> {
+            None
+        }
+        fn transcript(&self, _cwd: &Path, id: &str) -> Option<std::path::PathBuf> {
+            Some(self.0.join(format!("{id}.jsonl")))
+        }
+        fn tracker(&self) -> Box<dyn Tracker> {
+            unimplemented!()
+        }
+        fn messages(&self, _: &Path) -> Vec<Message> {
+            Vec::new()
+        }
+        fn search(&self, _: &Path, _: &str, _: usize, _: (bool, bool)) -> Vec<Hit> {
+            Vec::new()
+        }
+    }
+
+    #[test]
+    fn resumes_its_own_conversation_if_it_has_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = Files(dir.path().to_path_buf());
+        let id = SessionId::new();
+        let cwd = Path::new("/work");
+        // No transcript yet: start fresh.
+        assert_eq!(resumable(&files, cwd, Some("c0"), id), None);
+        std::fs::write(dir.path().join("c0.jsonl"), "{}\n").unwrap();
+        assert_eq!(
+            resumable(&files, cwd, Some("c0"), id).as_deref(),
+            Some("c0")
+        );
+        // A neighbour's newer conversation in the same folder isn't ours.
+        std::fs::write(dir.path().join("c1.jsonl"), "{}\n").unwrap();
+        assert_eq!(
+            resumable(&files, cwd, Some("c0"), id).as_deref(),
+            Some("c0")
+        );
+        // Never told its conversation: the one hex named after it.
+        std::fs::write(dir.path().join(format!("{id}.jsonl")), "{}\n").unwrap();
+        assert_eq!(resumable(&files, cwd, None, id), Some(id.to_string()));
+    }
 }

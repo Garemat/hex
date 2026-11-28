@@ -1,7 +1,7 @@
 use crate::{
-    activity, hooks, osc, repo, restore,
+    activity, hooks, osc, repo,
     spells::{Adapter, Launch, Spell},
-    usage, vt,
+    vt,
 };
 use bytes::Bytes;
 use hex_protocol::{
@@ -39,7 +39,10 @@ pub struct Session {
     screen: Mutex<vt::Screen>,
     /// The child process (for Claude, its `sessions/<pid>.json`).
     pid: Option<u32>,
-    usage: Mutex<usage::Tracker>,
+    /// The tool it runs, if hex has an adapter for it.
+    tool: Option<&'static dyn crate::adapters::Tool>,
+    /// Follows its conversation's transcript, where its tool keeps one.
+    usage: Mutex<Option<Box<dyn crate::adapters::Tracker>>>,
     /// The agent's transcript, once found (Claude Code).
     transcript: Mutex<Option<std::path::PathBuf>>,
     /// Model and effort it was started with (kept for restore; the first
@@ -161,6 +164,7 @@ impl Session {
             activity: Mutex::default(),
             started: std::time::Instant::now(),
             pid,
+            tool: spell.tool(),
             usage: Mutex::default(),
             transcript: Mutex::default(),
             output,
@@ -436,9 +440,37 @@ impl Session {
         hooks::apply(&mut info, &value, now_ms())
     }
 
-    /// Follow a Claude session's conversation and read new usage from its
-    /// transcript (blocking file IO). Returns whether the session changed.
+    /// Its tool's record of its conversations, if the tool keeps one.
+    pub fn conversations(&self) -> Option<&'static dyn crate::adapters::Conversations> {
+        self.tool.and_then(|t| t.conversations())
+    }
+
+    /// Every prompt and reply in its conversation, if its tool keeps one.
+    pub fn messages(&self) -> Option<Vec<crate::adapters::Message>> {
+        let path = self.transcript()?;
+        Some(self.conversations()?.messages(&path))
+    }
+
+    /// Its messages containing `query`, newest first.
+    pub fn search_conversation(
+        &self,
+        query: &str,
+        limit: usize,
+        who: (bool, bool),
+    ) -> Vec<crate::adapters::Hit> {
+        match (self.conversations(), self.transcript()) {
+            (Some(c), Some(path)) => c.search(&path, query, limit, who),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Follow its conversation and read new usage from its transcript
+    /// (blocking file IO), where its tool keeps one. Returns whether the
+    /// session changed.
     pub fn refresh_usage(&self) -> bool {
+        let Some(conversations) = self.conversations() else {
+            return false;
+        };
         let (cwd, known) = {
             let info = self.info.lock();
             if matches!(info.state, AgentState::Exited { .. }) {
@@ -447,16 +479,17 @@ impl Session {
             (info.cwd.clone(), info.agent_session_id.clone())
         };
         let Some(cwd) = cwd else { return false };
-        let Some(conversation) = self.pid.and_then(restore::live_conversation).or(known) else {
+        let Some(conversation) = self.pid.and_then(|pid| conversations.live(pid)).or(known) else {
             return false;
         };
-        let Some(path) = restore::transcript_path(&cwd, &conversation) else {
+        let Some(path) = conversations.transcript(&cwd, &conversation) else {
             return false;
         };
         let (usage, name, summary) = {
             let mut tracker = self.usage.lock();
+            let tracker = tracker.get_or_insert_with(|| conversations.tracker());
             let usage = tracker.poll(&path);
-            (usage, tracker.name.clone(), tracker.summary.clone())
+            (usage, tracker.name(), tracker.summary())
         };
         *self.transcript.lock() = Some(path);
         let mut info = self.info.lock();

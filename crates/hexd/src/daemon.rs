@@ -125,7 +125,13 @@ impl Daemon {
             let resume = match spell.resume() {
                 Resume::None => continue,
                 Resume::Rerun => None,
-                Resume::Native => restore::claude_conversation(s),
+                Resume::Native => spell
+                    .tool()
+                    .and_then(|t| t.conversations())
+                    .zip(s.cwd.as_deref())
+                    .and_then(|(c, cwd)| {
+                        crate::adapters::resumable(c, cwd, s.conversation.as_deref(), s.id)
+                    }),
             };
             let mut req = SpawnRequest {
                 spell: s.spell.clone(),
@@ -284,11 +290,7 @@ impl Daemon {
                 let sessions: Vec<Arc<Session>> =
                     daemon.sessions.lock().values().cloned().collect();
                 for s in sessions {
-                    let claude = daemon
-                        .spells
-                        .get(&s.info().spell)
-                        .is_some_and(|spell| spell.resume() == Resume::Native);
-                    if claude && s.refresh_usage() {
+                    if s.refresh_usage() {
                         daemon.publish(DaemonMsg::SessionUpdated { session: s.info() });
                     }
                 }

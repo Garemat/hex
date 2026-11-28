@@ -3,7 +3,7 @@
 //! `hex_protocol::assistant`). The tools run here so the app's model loop
 //! and `hexd mcp` (Claude Code) share one implementation.
 
-use crate::{session::Session, transcript, vt};
+use crate::{adapters::Speaker, session::Session, vt};
 use hex_protocol::{
     HitSource, ReadWhat, SearchHit, SessionId, SessionInfo, TextEntry,
     assistant::{
@@ -49,14 +49,14 @@ pub fn search(
     for s in sessions {
         let session = s.info().id;
         let conversation = wants(HitSource::You) || wants(HitSource::Agent);
-        if let Some(path) = s.transcript().filter(|_| conversation) {
+        if conversation {
             let roles = (wants(HitSource::You), wants(HitSource::Agent));
-            for h in transcript::search(&path, query, per_session, roles) {
+            for h in s.search_conversation(query, per_session, roles) {
                 hits.push(SearchHit {
                     session,
                     source: match h.role {
-                        transcript::Role::You => HitSource::You,
-                        transcript::Role::Agent => HitSource::Agent,
+                        Speaker::You => HitSource::You,
+                        Speaker::Agent => HitSource::Agent,
                     },
                     lines_ago: 0,
                     time_ms: h.time_ms,
@@ -92,17 +92,18 @@ pub fn read_session(
 ) -> anyhow::Result<(u32, Vec<TextEntry>)> {
     let entries: Vec<TextEntry> = match what {
         ReadWhat::Conversation => {
-            let path = session.transcript().ok_or_else(|| {
-                anyhow::anyhow!(
-                    "this session has no conversation to read (only Claude Code sessions do); read its terminal instead"
-                )
-            })?;
-            transcript::messages(&path)
+            session
+                .messages()
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "this session has no conversation hex can read (its tool keeps no transcript hex knows); read its terminal instead"
+                    )
+                })?
                 .into_iter()
                 .map(|m| TextEntry {
                     source: match m.role {
-                        transcript::Role::You => HitSource::You,
-                        transcript::Role::Agent => HitSource::Agent,
+                        Speaker::You => HitSource::You,
+                        Speaker::Agent => HitSource::Agent,
                     },
                     text: shorten(&m.text, READ_MESSAGE_CHARS),
                     time_ms: m.time_ms,

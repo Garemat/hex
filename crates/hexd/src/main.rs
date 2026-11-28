@@ -24,9 +24,7 @@ mod session;
 mod spells;
 mod teams;
 mod tools;
-mod transcript;
 
-mod usage;
 mod vt;
 mod works;
 mod workspace;

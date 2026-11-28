@@ -3,7 +3,13 @@
 //! `~/.claude.json`, and hex's own model list (Claude Code has none to
 //! read; the aliases always mean the latest).
 
-use super::{Agents, Catalog, Headless, Mcp, Opt, Role, Tool, agent_name, model, tokens};
+mod transcript;
+mod usage;
+
+use super::{
+    Agents, Catalog, Conversations, Headless, Hit, Mcp, Message, Opt, Role, Tool, Tracker,
+    agent_name, model, tokens,
+};
 use crate::spells::{Adapter, Launch, Resume};
 use crate::teams::{AgentDef, Teams, Tools};
 use serde_json::{Value, json};
@@ -67,6 +73,10 @@ impl Tool for Claude {
     }
 
     fn agents(&self) -> Option<&dyn Agents> {
+        Some(self)
+    }
+
+    fn conversations(&self) -> Option<&dyn Conversations> {
         Some(self)
     }
 
@@ -271,6 +281,76 @@ fn write_agents(agents: &[(&str, &AgentDef)], folder: &Path) -> anyhow::Result<(
     Ok(())
 }
 
+impl Conversations for Claude {
+    fn live(&self, pid: u32) -> Option<String> {
+        live_conversation_in(&claude_dir()?, pid)
+    }
+
+    fn transcript(&self, cwd: &Path, id: &str) -> Option<PathBuf> {
+        Some(transcript_in(&claude_dir()?, cwd, id))
+    }
+
+    fn tracker(&self) -> Box<dyn Tracker> {
+        Box::new(usage::Tracker::default())
+    }
+
+    fn messages(&self, path: &Path) -> Vec<Message> {
+        transcript::messages(path)
+    }
+
+    fn search(&self, path: &Path, query: &str, limit: usize, who: (bool, bool)) -> Vec<Hit> {
+        transcript::search(path, query, limit, who)
+    }
+}
+
+impl Tracker for usage::Tracker {
+    fn poll(&mut self, path: &Path) -> Option<hex_protocol::Usage> {
+        usage::Tracker::poll(self, path)
+    }
+    fn name(&self) -> Option<String> {
+        self.name.clone()
+    }
+    fn summary(&self) -> Option<String> {
+        self.summary.clone()
+    }
+}
+
+/// Where Claude Code keeps transcripts: `$CLAUDE_CONFIG_DIR` or `~/.claude`.
+pub fn claude_dir() -> Option<PathBuf> {
+    match std::env::var_os("CLAUDE_CONFIG_DIR") {
+        Some(dir) if !dir.is_empty() => Some(dir.into()),
+        _ => dirs::home_dir().map(|h| h.join(".claude")),
+    }
+}
+
+/// Claude's folder name for a project: the real path with every
+/// non-alphanumeric character replaced by `-`.
+fn project_key(cwd: &Path) -> String {
+    let real = dunce::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+    real.to_string_lossy()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect()
+}
+
+/// Where Claude keeps conversation `id` for a session run in `cwd`, under
+/// `root` (its config folder).
+fn transcript_in(root: &Path, cwd: &Path, id: &str) -> PathBuf {
+    root.join("projects")
+        .join(project_key(cwd))
+        .join(format!("{id}.jsonl"))
+}
+
+/// The conversation a running Claude process is on right now. Claude keeps
+/// `sessions/<pid>.json` up to date, including after `/clear`.
+fn live_conversation_in(root: &Path, pid: u32) -> Option<String> {
+    let text = std::fs::read_to_string(root.join("sessions").join(format!("{pid}.json"))).ok()?;
+    let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+    (v["pid"].as_u64() == Some(u64::from(pid)))
+        .then(|| v["sessionId"].as_str().map(str::to_owned))
+        .flatten()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -297,6 +377,45 @@ mod tests {
         assert_eq!(
             claude_usage(&v).as_deref(),
             Some("6k input (3k cached), 63 output")
+        );
+    }
+
+    #[test]
+    fn project_keys_match_claude() {
+        assert_eq!(
+            project_key(Path::new("/no/such/hex.app/x_y")),
+            "-no-such-hex-app-x-y"
+        );
+    }
+
+    #[test]
+    fn reads_the_live_conversation_by_pid() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(root.path().join("sessions")).unwrap();
+        std::fs::write(
+            root.path().join("sessions/42.json"),
+            r#"{"pid":42,"sessionId":"abc","cwd":"/x"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.path().join("sessions/43.json"),
+            r#"{"pid":7,"sessionId":"stale"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            live_conversation_in(root.path(), 42).as_deref(),
+            Some("abc")
+        );
+        assert_eq!(live_conversation_in(root.path(), 43), None);
+        assert_eq!(live_conversation_in(root.path(), 44), None);
+    }
+
+    #[test]
+    fn transcripts_live_under_the_project_key() {
+        let root = Path::new("/home/me/.claude");
+        assert_eq!(
+            transcript_in(root, Path::new("/no/such/app"), "c0"),
+            Path::new("/home/me/.claude/projects/-no-such-app/c0.jsonl")
         );
     }
 }

@@ -8,7 +8,7 @@
 //! `AGENTS.md` files come last: other agents read them, Claude only when a
 //! CLAUDE.md imports one.
 
-use crate::{repo, restore::claude_dir};
+use crate::{adapters::claude_dir, repo};
 use hex_protocol::{InstructionFile, InstructionScope as Scope, Instructions};
 use std::{
     collections::HashSet,

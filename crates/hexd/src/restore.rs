@@ -124,69 +124,6 @@ fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     std::fs::rename(&tmp, path)
 }
 
-/* ---------- Claude Code conversations ---------- */
-
-/// Where Claude Code keeps transcripts: `$CLAUDE_CONFIG_DIR` or `~/.claude`.
-pub fn claude_dir() -> Option<PathBuf> {
-    match std::env::var_os("CLAUDE_CONFIG_DIR") {
-        Some(dir) if !dir.is_empty() => Some(dir.into()),
-        _ => dirs::home_dir().map(|h| h.join(".claude")),
-    }
-}
-
-/// Claude's folder name for a project: the real path with every
-/// non-alphanumeric character replaced by `-`.
-fn project_key(cwd: &Path) -> String {
-    let real = dunce::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
-    real.to_string_lossy()
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-        .collect()
-}
-
-/// Where Claude keeps conversation `id` for a session run in `cwd`.
-pub fn transcript_path(cwd: &Path, id: &str) -> Option<PathBuf> {
-    Some(
-        claude_dir()?
-            .join("projects")
-            .join(project_key(cwd))
-            .join(format!("{id}.jsonl")),
-    )
-}
-
-/// The conversation a running Claude process is on right now. Claude keeps
-/// `sessions/<pid>.json` up to date, including after `/clear`.
-pub fn live_conversation(pid: u32) -> Option<String> {
-    live_conversation_in(&claude_dir()?, pid)
-}
-
-fn live_conversation_in(root: &Path, pid: u32) -> Option<String> {
-    let text = std::fs::read_to_string(root.join("sessions").join(format!("{pid}.json"))).ok()?;
-    let v: serde_json::Value = serde_json::from_str(&text).ok()?;
-    (v["pid"].as_u64() == Some(u64::from(pid)))
-        .then(|| v["sessionId"].as_str().map(str::to_owned))
-        .flatten()
-}
-
-/// The conversation to resume for `session`, or `None` to start fresh (it
-/// never got as far as a transcript).
-pub fn claude_conversation(session: &Saved) -> Option<String> {
-    claude_conversation_in(&claude_dir()?, session)
-}
-
-fn claude_conversation_in(root: &Path, session: &Saved) -> Option<String> {
-    let cwd = session.cwd.as_deref()?;
-    let id = session
-        .conversation
-        .clone()
-        .unwrap_or_else(|| session.id.to_string());
-    let path = root
-        .join("projects")
-        .join(project_key(cwd))
-        .join(format!("{id}.jsonl"));
-    path.is_file().then_some(id)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -205,61 +142,6 @@ mod tests {
             team: None,
             second_opinion: None,
         }
-    }
-
-    fn transcript(root: &Path, cwd: &Path, id: &str) {
-        let dir = root.join("projects").join(project_key(cwd));
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join(format!("{id}.jsonl")), "{}\n").unwrap();
-    }
-
-    #[test]
-    fn project_keys_match_claude() {
-        assert_eq!(
-            project_key(Path::new("/no/such/hex.app/x_y")),
-            "-no-such-hex-app-x-y"
-        );
-    }
-
-    #[test]
-    fn resumes_its_own_conversation_if_it_has_one() {
-        let root = tempfile::tempdir().unwrap();
-        let work = tempfile::tempdir().unwrap();
-        let s = saved(work.path(), 0, Some("c0"));
-        assert_eq!(claude_conversation_in(root.path(), &s), None);
-        transcript(root.path(), work.path(), "c0");
-        assert_eq!(
-            claude_conversation_in(root.path(), &s).as_deref(),
-            Some("c0")
-        );
-        // A neighbour's newer conversation in the same folder isn't ours.
-        transcript(root.path(), work.path(), "c1");
-        assert_eq!(
-            claude_conversation_in(root.path(), &s).as_deref(),
-            Some("c0")
-        );
-    }
-
-    #[test]
-    fn reads_the_live_conversation_by_pid() {
-        let root = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(root.path().join("sessions")).unwrap();
-        std::fs::write(
-            root.path().join("sessions/42.json"),
-            r#"{"pid":42,"sessionId":"abc","cwd":"/x"}"#,
-        )
-        .unwrap();
-        std::fs::write(
-            root.path().join("sessions/43.json"),
-            r#"{"pid":7,"sessionId":"stale"}"#,
-        )
-        .unwrap();
-        assert_eq!(
-            live_conversation_in(root.path(), 42).as_deref(),
-            Some("abc")
-        );
-        assert_eq!(live_conversation_in(root.path(), 43), None);
-        assert_eq!(live_conversation_in(root.path(), 44), None);
     }
 
     #[test]

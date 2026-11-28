@@ -1,6 +1,6 @@
 # Tool adapters
 
-Status: in progress, for v0.2 (before it merges). Steps 1–2 done.
+Status: in progress, for v0.2 (before it merges). Steps 1–3 done.
 
 ## Goal
 

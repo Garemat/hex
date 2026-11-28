@@ -2,24 +2,13 @@
 //! Claude replied. Claude draws full-screen, so its terminal has no useful
 //! scrollback; the transcript is where the conversation lives.
 
-use crate::{usage::parse_time_ms, vt};
+use super::usage::parse_time_ms;
+use crate::{
+    adapters::{Hit, Message, Speaker as Role},
+    vt,
+};
 use serde_json::Value;
 use std::path::Path;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Role {
-    You,
-    Agent,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Hit {
-    pub role: Role,
-    pub text: String,
-    /// Where the match starts in `text`, in characters.
-    pub at: u32,
-    pub time_ms: Option<u64>,
-}
 
 /// Messages in the transcript at `path` that contain `query`
 /// (case-insensitive), newest first, at most `limit`. `(you, agent)` picks
@@ -68,14 +57,6 @@ pub fn search(path: &Path, query: &str, limit: usize, (you, agent): (bool, bool)
         }
     }
     hits
-}
-
-/// A message from [`messages`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Message {
-    pub role: Role,
-    pub text: String,
-    pub time_ms: Option<u64>,
 }
 
 /// Every prompt and reply in the transcript at `path`, oldest first.
