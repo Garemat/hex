@@ -615,7 +615,8 @@ async fn claude_code_reads_sessions_through_mcp() {
 
     send(
         &mut w,
-        ClientMsg::ClaudeTest {
+        ClientMsg::AgentTest {
+            tool: Some("claude".into()),
             req: 2,
             model: "haiku".into(),
         },
@@ -624,7 +625,7 @@ async fn claude_code_reads_sessions_through_mcp() {
     let reply = timeout(Duration::from_secs(120), async {
         loop {
             match transport::decode(&r.next().await.unwrap().unwrap()).unwrap() {
-                DaemonMsg::ClaudeDone { req: 2, text, .. } => return Ok(text),
+                DaemonMsg::AgentDone { req: 2, text, .. } => return Ok(text),
                 DaemonMsg::Error {
                     req: Some(2),
                     message,
@@ -646,7 +647,8 @@ async fn claude_code_reads_sessions_through_mcp() {
 
     send(
         &mut w,
-        ClientMsg::ClaudeAsk {
+        ClientMsg::AgentAsk {
+            tool: Some("claude".into()),
             req: 3,
             model: "haiku".into(),
             system: "You answer questions about the user's terminal sessions in hex. Use the tools; sessions are named by 8-character ids.".into(),
@@ -658,7 +660,7 @@ async fn claude_code_reads_sessions_through_mcp() {
     timeout(Duration::from_secs(180), async {
         loop {
             match transport::decode(&r.next().await.unwrap().unwrap()).unwrap() {
-                DaemonMsg::ClaudeEvent { ask: 3, event } => {
+                DaemonMsg::AgentEvent { ask: 3, event } => {
                     let e: serde_json::Value = serde_json::from_str(&event).unwrap();
                     match e["kind"].as_str().unwrap() {
                         "tool" => tools += 1,
@@ -666,7 +668,7 @@ async fn claude_code_reads_sessions_through_mcp() {
                         _ => {}
                     }
                 }
-                DaemonMsg::ClaudeDone { req: 3, end, .. } => return assert_eq!(end, "done"),
+                DaemonMsg::AgentDone { req: 3, end, .. } => return assert_eq!(end, "done"),
                 DaemonMsg::Error {
                     req: Some(3),
                     message,
@@ -679,7 +681,7 @@ async fn claude_code_reads_sessions_through_mcp() {
     .unwrap();
     assert!(tools > 0, "it should have looked: {text}");
     assert!(text.contains(&id.to_string()[..8]), "{text}");
-    send(&mut w, ClientMsg::ClaudeStop).await;
+    send(&mut w, ClientMsg::AgentStop).await;
 }
 
 async fn tool_output(r: &mut transport::Reader, req: u64) -> (String, bool) {
@@ -1903,4 +1905,75 @@ async fn expect_forever<T>(
             return t;
         }
     }
+}
+
+/// hex's assistant on the real Codex: a question runs `codex exec` with
+/// hex's tools, and the next one resumes the same thread. Uses a little of
+/// your Codex plan:
+/// `cargo test -p hexd --test e2e live_codex_assistant -- --ignored --nocapture`
+#[tokio::test]
+#[ignore]
+async fn live_codex_assistant_answers_and_remembers() {
+    let d = start_with(tempfile::tempdir().unwrap(), true).await;
+    let (mut r, mut w) = transport::connect_to(&d.addr).await.unwrap();
+    let dir = d.dir.as_ref().unwrap().path().to_path_buf();
+    spawn(&mut r, &mut w, 1, "echo", &dir).await;
+    let mut ask = async |req: u64, text: &str| -> (String, Vec<String>) {
+        send(
+            &mut w,
+            ClientMsg::AgentAsk {
+                req,
+                tool: Some("codex".into()),
+                model: String::new(),
+                system: "You are hex's assistant. Use hex's tools to look at sessions. Be brief."
+                    .into(),
+                text: text.into(),
+            },
+        )
+        .await;
+        let mut said = String::new();
+        let mut tools = Vec::new();
+        timeout(
+            Duration::from_secs(240),
+            expect_forever(&mut r, |m| match m {
+                DaemonMsg::AgentEvent { ask, event } if ask == req => {
+                    let e: serde_json::Value = serde_json::from_str(&event).unwrap();
+                    match e["kind"].as_str() {
+                        Some("text") => said.push_str(e["text"].as_str().unwrap_or_default()),
+                        Some("tool") => {
+                            tools.push(e["summary"].as_str().unwrap_or_default().to_owned())
+                        }
+                        _ => {}
+                    }
+                    None
+                }
+                DaemonMsg::AgentDone { req: q, end, .. } if q == req => Some(end),
+                DaemonMsg::Error {
+                    req: Some(q),
+                    message,
+                } if q == req => panic!("{message}"),
+                _ => None,
+            }),
+        )
+        .await
+        .expect("no answer");
+        (said, tools)
+    };
+    let (said, tools) = ask(
+        2,
+        "How many sessions are open in hex? Check with list_sessions.",
+    )
+    .await;
+    eprintln!("1: {tools:?} {said}");
+    assert!(!tools.is_empty(), "it used hex's tools");
+    let (said, _) = ask(
+        3,
+        "What did I just ask you? Answer in a few words, without tools.",
+    )
+    .await;
+    eprintln!("2: {said}");
+    assert!(
+        said.to_lowercase().contains("session"),
+        "it remembered: {said}"
+    );
 }

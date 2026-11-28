@@ -197,38 +197,42 @@ impl DaemonClient {
         }
     }
 
-    /// Ask Claude Code (run by hexd) a question; progress arrives as
-    /// assistant events. Returns how the answer ended.
-    pub async fn claude_ask(
+    /// Ask the assistant on an agent tool (run by hexd; `tool` empty for
+    /// the default) a question; progress arrives as assistant events.
+    /// Returns how the answer ended.
+    pub async fn agent_ask(
         &self,
+        tool: String,
         model: String,
         system: String,
         text: String,
     ) -> Result<String, String> {
         match self
-            .request(Duration::from_secs(15 * 60), |req| ClientMsg::ClaudeAsk {
+            .request(Duration::from_secs(15 * 60), |req| ClientMsg::AgentAsk {
                 req,
+                tool: Some(tool).filter(|t| !t.is_empty()),
                 model,
                 system,
                 text,
             })
             .await?
         {
-            DaemonMsg::ClaudeDone { end, .. } => Ok(end),
+            DaemonMsg::AgentDone { end, .. } => Ok(end),
             other => Err(unexpected(&other)),
         }
     }
 
-    /// Send Claude Code one tiny prompt; returns its answer.
-    pub async fn claude_test(&self, model: String) -> Result<String, String> {
+    /// Send the tool one tiny prompt; returns its answer.
+    pub async fn agent_test(&self, tool: String, model: String) -> Result<String, String> {
         match self
-            .request(Duration::from_secs(120), |req| ClientMsg::ClaudeTest {
+            .request(Duration::from_secs(120), |req| ClientMsg::AgentTest {
                 req,
+                tool: Some(tool).filter(|t| !t.is_empty()),
                 model,
             })
             .await?
         {
-            DaemonMsg::ClaudeDone { text, .. } => Ok(text),
+            DaemonMsg::AgentDone { text, .. } => Ok(text),
             other => Err(unexpected(&other)),
         }
     }
@@ -396,7 +400,7 @@ impl DaemonClient {
     }
 
     pub fn claude_stop(&self) {
-        let _ = self.send(ClientMsg::ClaudeStop);
+        let _ = self.send(ClientMsg::AgentStop);
     }
 
     /// The sessions as last reported by hexd.
@@ -612,7 +616,7 @@ impl Shared {
                     let _ = channel.send(InvokeResponseBody::Raw(data));
                 }
             }
-            DaemonMsg::ClaudeEvent { event, .. } => {
+            DaemonMsg::AgentEvent { event, .. } => {
                 if let Ok(event) = serde_json::from_str::<serde_json::Value>(&event) {
                     let _ = app.emit(crate::assistant::EVENT, event);
                 }

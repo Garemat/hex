@@ -388,7 +388,7 @@ impl Teams {
         let agents = tool
             .agents()
             .ok_or_else(|| format!("{} can't run hex's teams", tool.name()))?;
-        let hexd = crate::claude_code::hexd_exe().map_err(|e| e.to_string())?;
+        let hexd = crate::adapters::hexd_exe().map_err(|e| e.to_string())?;
         agents
             .write_agents(ctx.folder, &self.members(Some(name), team))
             .map_err(|e| format!("couldn't write {}'s agent files: {e:#}", tool.name()))?;

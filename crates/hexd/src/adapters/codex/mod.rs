@@ -3,6 +3,7 @@
 //! trust in `~/.codex/config.toml`; and the model list Codex fetched for
 //! your account (`models_cache.json`).
 
+mod assistant;
 mod rollout;
 
 use super::{
@@ -59,6 +60,10 @@ impl Tool for Codex {
     }
 
     fn conversations(&self) -> Option<&dyn Conversations> {
+        Some(self)
+    }
+
+    fn assistant(&self) -> Option<&dyn super::Assistant> {
         Some(self)
     }
 

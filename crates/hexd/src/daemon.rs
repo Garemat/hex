@@ -1,5 +1,5 @@
 use crate::{
-    approvals, claude_code, docs, instructions, plans, repo,
+    approvals, docs, instructions, plans, repo,
     restore::{self, Saved},
     session::{self, Session, Start},
     spells::{Resume, Spells},
@@ -30,7 +30,8 @@ pub struct Daemon {
     /// Connected GUI windows (they show approval cards).
     windows: std::sync::atomic::AtomicUsize,
     /// The assistant's Claude Code conversation, if one is running.
-    claude: claude_code::ClaudeCode,
+    /// hex's assistant on an agent tool.
+    assistant: crate::assistant::Assistant,
     sessions: Mutex<HashMap<SessionId, Arc<Session>>>,
     workspace: workspace::Store,
     /// Live sessions on disk, for restore after a restart.
@@ -92,7 +93,7 @@ impl Daemon {
             spells,
             works: works::Works::load(),
             teams: parking_lot::RwLock::new(teams::Teams::load()),
-            claude: claude_code::ClaudeCode::new(socket_addr.clone()),
+            assistant: crate::assistant::Assistant::new(socket_addr.clone()),
             approvals: approvals::Approvals::default(),
             windows: Default::default(),
             socket_addr,
@@ -355,6 +356,35 @@ impl Daemon {
         spawn.model = spawn.model.take().or(launch.model);
         spawn.effort = spawn.effort.take().or(launch.effort);
         Ok(launch.args)
+    }
+
+    /// The tool hex's assistant runs on, and the program to run it with:
+    /// `id`, else the default tool, else the first installed one that can.
+    fn assistant_tool(
+        &self,
+        id: Option<&str>,
+    ) -> Result<(&'static dyn crate::adapters::Tool, String), String> {
+        let can = |t: &&'static dyn crate::adapters::Tool| t.assistant().is_some();
+        let picked = id
+            .filter(|i| !i.is_empty())
+            .map(str::to_owned)
+            .or_else(|| crate::approvals::setting_at(&["default_tool"]).filter(|t| !t.is_empty()));
+        let tool = match picked {
+            Some(id) => crate::adapters::get(&id)
+                .filter(can)
+                .ok_or_else(|| format!("hex's assistant can't run on {id}"))?,
+            None => crate::adapters::all()
+                .into_iter()
+                .filter(can)
+                .find(|t| self.spells.has_tool(t.id()))
+                .ok_or("No agent tool hex's assistant can run on is installed (Claude Code or Codex). Install one, or use an API provider in Settings.")?,
+        };
+        let cmd = self
+            .spells
+            .for_tool(tool.id())
+            .and_then(|s| s.def.cmd.clone())
+            .unwrap_or_else(|| tool.program().to_owned());
+        Ok((tool, cmd))
     }
 
     /// Start a session from a spell that isn't in spells.toml (a reviewer).
@@ -708,8 +738,9 @@ impl Daemon {
                     })
                 });
             }
-            ClientMsg::ClaudeAsk {
+            ClientMsg::AgentAsk {
                 req,
+                tool,
                 model,
                 system,
                 text,
@@ -717,13 +748,24 @@ impl Daemon {
                 let daemon = self.clone();
                 let tx = tx.clone();
                 tokio::spawn(async move {
-                    let sessions = || daemon.all_sessions().iter().map(|s| s.info()).collect();
-                    let answer = daemon
-                        .claude
-                        .ask(req, &model, &system, &text, sessions, &tx)
-                        .await;
+                    let answer = match daemon.assistant_tool(tool.as_deref()) {
+                        Ok((tool, cmd)) => {
+                            let sessions =
+                                || daemon.all_sessions().iter().map(|s| s.info()).collect();
+                            let q = crate::assistant::Question {
+                                ask: req,
+                                tool,
+                                cmd: &cmd,
+                                model: &model,
+                                system: &system,
+                                text: &text,
+                            };
+                            daemon.assistant.ask(q, sessions, &tx).await
+                        }
+                        Err(e) => Err(e),
+                    };
                     let _ = tx.send(match answer {
-                        Ok(end) => DaemonMsg::ClaudeDone {
+                        Ok(end) => DaemonMsg::AgentDone {
                             req,
                             end,
                             text: String::new(),
@@ -735,11 +777,18 @@ impl Daemon {
                     });
                 });
             }
-            ClientMsg::ClaudeTest { req, model } => {
+            ClientMsg::AgentTest { req, tool, model } => {
                 let tx = tx.clone();
+                let found = self.assistant_tool(tool.as_deref());
                 tokio::spawn(async move {
-                    let _ = tx.send(match claude_code::ClaudeCode::test(&model).await {
-                        Ok(text) => DaemonMsg::ClaudeDone {
+                    let answer = match found {
+                        Ok((tool, cmd)) => {
+                            crate::assistant::Assistant::test(tool, &cmd, &model).await
+                        }
+                        Err(e) => Err(e),
+                    };
+                    let _ = tx.send(match answer {
+                        Ok(text) => DaemonMsg::AgentDone {
                             req,
                             end: "done".into(),
                             text,
@@ -751,7 +800,7 @@ impl Daemon {
                     });
                 });
             }
-            ClientMsg::ClaudeStop => self.claude.stop(),
+            ClientMsg::AgentStop => self.assistant.stop(),
             ClientMsg::Approve {
                 id,
                 allow,

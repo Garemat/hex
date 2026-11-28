@@ -77,7 +77,7 @@ pub fn base_url(s: &AssistantSettings) -> String {
             }
         }
         Provider::Anthropic => url.into(),
-        Provider::ClaudeCode => String::new(),
+        Provider::Agent => String::new(),
     }
 }
 
@@ -89,7 +89,7 @@ impl Client {
         let provider = match settings.provider {
             Provider::Anthropic => Api::Anthropic,
             Provider::Openai => Api::Openai,
-            Provider::ClaudeCode => return Err("Claude Code runs through hexd, not an API.".into()),
+            Provider::Agent => return Err("An agent tool runs through hexd, not an API.".into()),
         };
         if provider == Api::Anthropic && key.is_none() {
             return Err("Add a Claude API key for the assistant in Settings.".into());

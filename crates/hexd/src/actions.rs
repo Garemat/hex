@@ -553,7 +553,7 @@ impl Daemon {
         started: serde_json::Value,
     ) -> Result<second::Outcome, String> {
         let start = crate::session::Start::new();
-        let hexd = crate::claude_code::hexd_exe().map_err(|e| e.to_string())?;
+        let hexd = crate::adapters::hexd_exe().map_err(|e| e.to_string())?;
         let ctx = second::Ctx {
             session: start.id,
             socket: &self.socket_addr,

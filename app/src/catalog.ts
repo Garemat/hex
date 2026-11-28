@@ -24,6 +24,8 @@ export interface ProviderInfo {
   installed: boolean;
   /** It can run hex's teams and checkers. */
   teams: boolean;
+  /** It can run hex's assistant. */
+  assistant: boolean;
 }
 
 let list: ProviderInfo[] = [];

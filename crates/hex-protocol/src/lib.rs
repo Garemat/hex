@@ -493,6 +493,9 @@ pub struct ProviderInfo {
     /// It can run hex's teams and checkers.
     #[serde(default)]
     pub teams: bool,
+    /// It can run hex's assistant (with the user's login).
+    #[serde(default)]
+    pub assistant: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -782,23 +785,28 @@ pub enum ClientMsg {
         name: String,
         def: Option<AgentDef>,
     },
-    /// Ask Claude Code, run headless by hexd with the user's own login, a
-    /// question in the assistant's conversation (started on first use).
-    /// Progress comes as `ClaudeEvent`s, then the reply `ClaudeDone`.
-    ClaudeAsk {
+    /// Ask hex's assistant, run on an agent tool with the user's own login
+    /// (`tool`: "claude", "codex"; the default tool when `None`), a
+    /// question in its conversation (started on first use). Progress comes
+    /// as `AgentEvent`s, then the reply `AgentDone`.
+    AgentAsk {
         req: u64,
+        #[serde(default)]
+        tool: Option<String>,
         model: String,
         system: String,
         text: String,
     },
-    /// Send Claude Code one tiny prompt in a separate process; replies
-    /// `ClaudeDone` carrying the answer.
-    ClaudeTest {
+    /// Send the tool one tiny prompt in a separate process; replies
+    /// `AgentDone` carrying the answer.
+    AgentTest {
         req: u64,
+        #[serde(default)]
+        tool: Option<String>,
         model: String,
     },
-    /// Stop Claude Code's answer, if any, and end its conversation.
-    ClaudeStop,
+    /// Stop the assistant's answer, if any, and end its conversation.
+    AgentStop,
     /// The instruction files (CLAUDE.md and friends) for an agent in `cwd`.
     GetInstructions {
         req: u64,
@@ -952,15 +960,15 @@ pub enum DaemonMsg {
     ShowSession {
         session: SessionId,
     },
-    /// Progress of the `ClaudeAsk` `ask`, as JSON the assistant panel
+    /// Progress of the `AgentAsk` `ask`, as JSON the assistant panel
     /// takes: `{"kind": "text" | "tool" | "tool_done", ...}`.
-    ClaudeEvent {
+    AgentEvent {
         ask: u64,
         event: String,
     },
-    /// The end of a `ClaudeAsk` (`end`: done, length, refused or steps) or
-    /// `ClaudeTest` (`text`: the answer).
-    ClaudeDone {
+    /// The end of an `AgentAsk` (`end`: done, length, refused or steps) or
+    /// `AgentTest` (`text`: the answer).
+    AgentDone {
         req: u64,
         end: String,
         text: String,
@@ -987,7 +995,7 @@ impl DaemonMsg {
             | DaemonMsg::SearchResults { req, .. }
             | DaemonMsg::SessionText { req, .. }
             | DaemonMsg::ToolOutput { req, .. }
-            | DaemonMsg::ClaudeDone { req, .. }
+            | DaemonMsg::AgentDone { req, .. }
             | DaemonMsg::Doc { req, .. }
             | DaemonMsg::Done { req, .. }
             | DaemonMsg::PlanRevisions { req, .. }

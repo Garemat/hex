@@ -7,7 +7,7 @@ mod actions;
 mod activity;
 mod adapters;
 mod approvals;
-mod claude_code;
+mod assistant;
 mod daemon;
 mod docs;
 mod hooks;

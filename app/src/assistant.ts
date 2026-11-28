@@ -7,6 +7,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { App } from "./app";
 import { setInlineApprovals } from "./approvals";
+import { provider } from "./catalog";
 import { config, updateSettings } from "./config";
 import { renderMarkdown } from "./markdown";
 import { openSettings } from "./settings";
@@ -158,7 +159,11 @@ function queueRender() {
 function modelLabel(): string {
   const a = config.settings.assistant;
   if (a.provider === "anthropic") return `${a.model} · Claude API`;
-  if (a.provider === "claude_code") return `${a.model} · Claude Code`;
+  if (a.provider === "agent") {
+    const id = a.tool || config.settings.default_tool;
+    const name = (id && provider(id)?.tool) || "your agent tool";
+    return a.model ? `${a.model} · ${name}` : name;
+  }
   const host = (() => {
     try {
       return new URL(a.base_url).host;

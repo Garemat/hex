@@ -1,6 +1,6 @@
 # Tool adapters
 
-Status: done for v0.2 (steps 1–5), plus Codex conversations (found from its rollouts, usage and reading, `codex resume <id>` on restore). Left: the assistant on any tool.
+Status: done for v0.2 (steps 1–5), plus Codex conversations (found from its rollouts, usage and reading, `codex resume <id>` on restore). And the assistant on any tool with an `Assistant` adapter (Claude Code: one stream-json process; Codex: `codex exec` per question, resuming its thread).
 
 ## Goal
 

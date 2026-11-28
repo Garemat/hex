@@ -3,6 +3,7 @@
 //! `~/.claude.json`, and hex's own model list (Claude Code has none to
 //! read; the aliases always mean the latest).
 
+mod assistant;
 mod transcript;
 mod usage;
 
@@ -77,6 +78,10 @@ impl Tool for Claude {
     }
 
     fn conversations(&self) -> Option<&dyn Conversations> {
+        Some(self)
+    }
+
+    fn assistant(&self) -> Option<&dyn super::Assistant> {
         Some(self)
     }
 

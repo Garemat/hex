@@ -166,6 +166,72 @@ pub(crate) fn parse_time_ms(s: &str) -> Option<u64> {
     u64::try_from(total * 1000 + ms).ok()
 }
 
+/// This hexd's binary, for `hexd mcp`. Once the file is replaced (a
+/// rebuild or an update), Linux reports the running one as
+/// "<path> (deleted)"; the new binary at the path speaks the same tools.
+pub fn hexd_exe() -> std::io::Result<std::path::PathBuf> {
+    let exe = std::env::current_exe()?;
+    Ok(
+        match exe.to_str().and_then(|s| s.strip_suffix(" (deleted)")) {
+            Some(path) => std::path::PathBuf::from(path),
+            None => exe,
+        },
+    )
+}
+
+/// hex's assistant on a tool, with the user's own login.
+pub struct Ask<'a> {
+    /// hexd, for `hexd mcp` (hex's tools).
+    pub hexd: &'a Path,
+    pub socket: &'a str,
+    /// Empty for the tool's default.
+    pub model: &'a str,
+    /// The assistant's instructions, in place of the tool's where it can.
+    pub system: &'a str,
+}
+
+/// What a line of the tool's output means for the assistant panel.
+#[derive(Debug, PartialEq)]
+pub enum Line {
+    /// An event for the panel: `{"kind": "text" | "tool" | "tool_done", …}`.
+    Event(serde_json::Value),
+    /// The tool's id for the conversation (to resume it next question).
+    Conversation(String),
+    /// The answer is over: `Ok(end)` or an error to show.
+    Result(Result<String, String>),
+    Nothing,
+}
+
+/// Running hex's assistant: no tools of the tool's own, only hex's (from
+/// `hexd mcp`), in a folder of hex's.
+pub trait Assistant: Sync {
+    /// One process holds the conversation, each question fed on stdin
+    /// (`true`), or each question runs a process that resumes it.
+    fn persistent(&self) -> bool;
+    /// The model it uses when none is picked (quick and cheap is enough
+    /// for answering about sessions); empty for the tool's own default.
+    fn default_model(&self) -> &'static str {
+        ""
+    }
+    /// Arguments for the process: a persistent one (`question` `None`), or
+    /// one question (last), resuming `conversation` if there is one.
+    fn ask_args(
+        &self,
+        ask: &Ask,
+        conversation: Option<&str>,
+        question: Option<&str>,
+    ) -> Vec<String>;
+    /// The stdin line carrying a question, for a persistent process.
+    fn question(&self, text: &str) -> String {
+        format!("{text}\n")
+    }
+    fn parse(&self, line: &str, sessions: &[hex_protocol::SessionInfo]) -> Vec<Line>;
+    /// A tiny prompt as a one-off run (the prompt goes last)...
+    fn test_args(&self, model: &str) -> Vec<String>;
+    /// ...and its answer, from stdout.
+    fn test_answer(&self, stdout: &str) -> Result<String, String>;
+}
+
 /// An agent's name in the files hex writes.
 pub fn agent_name(name: &str) -> String {
     format!("hex-{name}")
@@ -232,6 +298,9 @@ pub trait Tool: Send + Sync {
         None
     }
     fn conversations(&self) -> Option<&dyn Conversations> {
+        None
+    }
+    fn assistant(&self) -> Option<&dyn Assistant> {
         None
     }
 
@@ -372,6 +441,7 @@ pub fn providers(spells: &crate::spells::Spells) -> Vec<ProviderInfo> {
                 source: c.source,
                 installed: spells.has_tool(t.id()),
                 teams: t.agents().is_some(),
+                assistant: t.assistant().is_some(),
             }
         })
         .collect()

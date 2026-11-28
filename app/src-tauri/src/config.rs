@@ -620,11 +620,12 @@ pub enum Provider {
     /// Anything that speaks OpenAI's chat completions: OpenAI, or a local
     /// server such as Ollama, LM Studio, llama.cpp or vLLM.
     Openai,
-    /// Claude Code on this computer, run headless by hexd with the user's
-    /// own login (no API key; counts toward their plan).
+    /// An agent tool on this computer (Claude Code, Codex), run by hexd
+    /// with the user's own login (no API key; counts toward its plan).
+    /// `claude_code`, the old name, still reads.
     #[default]
-    #[serde(rename = "claude_code")]
-    ClaudeCode,
+    #[serde(alias = "claude_code")]
+    Agent,
 }
 
 /// The assistant's model. Its API key lives in the system keychain.
@@ -632,6 +633,9 @@ pub enum Provider {
 #[serde(default)]
 pub struct AssistantSettings {
     pub provider: Provider,
+    /// For `agent`: which tool ("claude", "codex"); empty for the default.
+    pub tool: String,
+    /// Empty, for `agent`: the tool's own pick for the assistant.
     pub model: String,
     /// The server; empty for the provider's own.
     pub base_url: String,
@@ -692,8 +696,9 @@ pub fn default_routes() -> Vec<Route> {
 impl Default for AssistantSettings {
     fn default() -> Self {
         Self {
-            provider: Provider::ClaudeCode,
-            model: "haiku".into(),
+            provider: Provider::Agent,
+            tool: String::new(),
+            model: String::new(),
             base_url: String::new(),
             acknowledged: false,
             confirm: "always".into(),
@@ -1028,6 +1033,15 @@ mod tests {
         // And it survives a save.
         let back: Settings = toml::from_str(&toml::to_string_pretty(&s).unwrap()).unwrap();
         assert_eq!(back, s);
+    }
+
+    #[test]
+    fn the_old_claude_code_provider_still_reads() {
+        let s: Settings =
+            toml::from_str("[assistant]\nprovider = \"claude_code\"\nmodel = \"haiku\"\n").unwrap();
+        assert_eq!(s.assistant.provider, Provider::Agent);
+        assert_eq!(s.assistant.tool, "");
+        assert_eq!(s.assistant.model, "haiku");
     }
 
     #[test]

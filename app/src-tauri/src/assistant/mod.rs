@@ -3,12 +3,10 @@
 //! reading them through hexd. Model calls run here in the app, so API keys
 //! never pass through hexd.
 //!
-//! The "Claude Code" provider runs headless Claude Code with the user's
-//! own login instead; hexd runs it and serves it the same tools over MCP.
-//!
-//! For now it only reads. Tools that act (start a session, type into one)
-//! are planned to go through the same loop with a confirmation step in the
-//! panel; see docs/ARCHITECTURE.md.
+//! The "agent" provider runs an agent tool (Claude Code, Codex) instead,
+//! with the user's own login: hexd runs it through the tool's adapter and
+//! serves it the same tools over MCP. Tools that act wait for the user's
+//! approval in the panel.
 
 mod llm;
 mod secret;
@@ -169,14 +167,19 @@ pub async fn assistant_ask(
         ask.local_time,
         tools::session_list(&sessions, now)
     );
-    if settings.provider == Provider::ClaudeCode {
+    if settings.provider == Provider::Agent {
         let _answering = assistant
             .chat
             .try_lock()
             .map_err(|_| "The assistant is still answering.".to_string())?;
         let text = format!("{context}\n\n{}", ask.text);
         return client
-            .claude_ask(settings.model.clone(), system_prompt(&settings), text)
+            .agent_ask(
+                settings.tool.clone(),
+                settings.model.clone(),
+                system_prompt(&settings),
+                text,
+            )
             .await;
     }
     let llm = llm::Client::new(&settings, key(&settings).await)?;
@@ -283,8 +286,10 @@ pub async fn assistant_test(
     client: State<'_, DaemonClient>,
     settings: AssistantSettings,
 ) -> Result<String, String> {
-    if settings.provider == Provider::ClaudeCode {
-        return client.claude_test(settings.model.clone()).await;
+    if settings.provider == Provider::Agent {
+        return client
+            .agent_test(settings.tool.clone(), settings.model.clone())
+            .await;
     }
     let llm = llm::Client::new(&settings, key(&settings).await)?;
     let mut text = String::new();

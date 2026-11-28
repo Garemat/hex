@@ -79,11 +79,14 @@ export interface SecondPass {
   mode: "review" | "independent";
 }
 
-/** Who answers the assistant: Claude Code with your login, the Claude API, or any OpenAI-compatible server. */
-export type Provider = "claude_code" | "anthropic" | "openai";
+/** Who answers the assistant: an agent tool with your login, the Claude API, or any OpenAI-compatible server. */
+export type Provider = "agent" | "anthropic" | "openai";
 
 export interface AssistantSettings {
   provider: Provider;
+  /** For "agent": the tool ("claude", "codex"); empty for the default tool. */
+  tool: string;
+  /** Empty, for "agent": the tool's own pick for the assistant. */
   model: string;
   /** The server; empty for the provider's own. */
   base_url: string;
@@ -136,7 +139,7 @@ export const DEFAULT_SETTINGS: Settings = {
   },
   links: { require_modifier: true },
   usage: { footer: "tokens", context_windows: {}, prices: {} },
-  assistant: { provider: "claude_code", model: "haiku", base_url: "", acknowledged: false, confirm: "always", work_folder: "", routes: DEFAULT_ROUTES },
+  assistant: { provider: "agent", tool: "", model: "", base_url: "", acknowledged: false, confirm: "always", work_folder: "", routes: DEFAULT_ROUTES },
   planning: { second_pass: { when: "ask", mode: "review" } },
   build: { verify: { when: "ask", fix: ["blocker", "suggestion"] } },
 };
