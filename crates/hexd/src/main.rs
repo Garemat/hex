@@ -5,6 +5,7 @@
 
 mod actions;
 mod activity;
+mod adapters;
 mod approvals;
 mod claude_code;
 mod daemon;
@@ -15,7 +16,7 @@ mod login_env;
 mod mcp;
 mod osc;
 mod plans;
-mod providers;
+
 mod repo;
 mod restore;
 mod second;
@@ -24,7 +25,7 @@ mod spells;
 mod teams;
 mod tools;
 mod transcript;
-mod trust;
+
 mod usage;
 mod vt;
 mod works;

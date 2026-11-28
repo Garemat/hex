@@ -37,9 +37,11 @@ pub enum Adapter {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Resume {
-    /// Claude Code: start with `--session-id <id>`, come back with
-    /// `--resume <id>`. The default for any `cmd` named `claude`.
-    Claude,
+    /// The tool's own conversations: its adapter picks the conversation up
+    /// front and resumes it (Claude Code: `--session-id`, `--resume`).
+    /// `"claude"`, the old name, still works.
+    #[serde(alias = "claude")]
+    Native,
     /// Run the spell again in the same folder. The default otherwise.
     Rerun,
     /// Don't bring it back.
@@ -65,7 +67,11 @@ pub struct SpellDef {
     #[serde(default)]
     pub env: BTreeMap<String, String>,
     pub description: Option<String>,
-    /// Defaults by `cmd`; see [`Adapter`].
+    /// The tool it runs, by adapter id (`claude`, `codex`), for a wrapper
+    /// whose program is named something else. Defaults by `cmd`.
+    #[serde(default)]
+    pub tool: Option<String>,
+    /// Defaults by its tool; see [`Adapter`].
     pub adapter: Option<Adapter>,
     /// `activity`: how long the program must be quiet before deciding it's
     /// done or waiting on you (default 2500).
@@ -153,28 +159,38 @@ impl Spell {
             .and_then(|s| s.to_str())
     }
 
-    fn runs_claude(&self) -> bool {
-        self.program() == Some("claude")
+    /// The tool it runs: `tool = "<id>"`, else by its program; a spell with
+    /// `resume = "claude"` (the old way to mark a Claude wrapper) is Claude.
+    pub fn tool(&self) -> Option<&'static dyn crate::adapters::Tool> {
+        if let Some(id) = &self.def.tool {
+            return crate::adapters::get(id);
+        }
+        self.program()
+            .and_then(crate::adapters::for_program)
+            .or_else(|| {
+                (self.def.cmd.is_some() && self.def.resume == Some(Resume::Native))
+                    .then(|| crate::adapters::get("claude"))
+                    .flatten()
+            })
     }
 
-    /// The spell's own `*_args`, else what its program is known to take.
+    /// Its tool's id ("claude", "codex").
+    pub fn tool_id(&self) -> Option<&'static str> {
+        self.tool().map(|t| t.id())
+    }
+
+    /// The spell's own `*_args`, else what its tool takes.
     fn option_template(&self, option: &str) -> Option<Vec<String>> {
-        let own = match option {
-            "model" => &self.def.model_args,
-            "effort" => &self.def.effort_args,
-            _ => &self.def.prompt_args,
+        use crate::adapters::Opt;
+        let (own, opt) = match option {
+            "model" => (&self.def.model_args, Opt::Model),
+            "effort" => (&self.def.effort_args, Opt::Effort),
+            _ => (&self.def.prompt_args, Opt::Prompt),
         };
         if let Some(args) = own {
             return Some(args.clone());
         }
-        let known: &[&str] = match (self.program(), option) {
-            (Some("claude"), "model") => &["--model", "{model}"],
-            (Some("claude"), "effort") => &["--effort", "{effort}"],
-            (Some("claude" | "codex"), "prompt") => &["{prompt}"],
-            (Some("codex"), "model") => &["-m", "{model}"],
-            (Some("codex"), "effort") => &["-c", "model_reasoning_effort=\"{effort}\""],
-            _ => return None,
-        };
+        let known = self.tool()?.option(opt)?;
         Some(known.iter().map(|s| (*s).to_owned()).collect())
     }
 
@@ -200,8 +216,7 @@ impl Spell {
     pub fn adapter(&self) -> Adapter {
         self.def.adapter.unwrap_or(match &self.def.cmd {
             None => Adapter::None,
-            Some(_) if self.runs_claude() => Adapter::ClaudeHooks,
-            Some(_) => Adapter::Activity,
+            Some(_) => self.tool().map_or(Adapter::Activity, |t| t.state()),
         })
     }
 
@@ -216,33 +231,33 @@ impl Spell {
     }
 
     pub fn resume(&self) -> Resume {
-        self.def.resume.unwrap_or(if self.runs_claude() {
-            Resume::Claude
-        } else {
-            Resume::Rerun
-        })
+        self.def
+            .resume
+            .unwrap_or_else(|| self.tool().map_or(Resume::Rerun, |t| t.resume()))
     }
 
     /// Extra arguments for `launch`, unless the spell's own args already pick
     /// a conversation.
     pub fn launch_args(&self, launch: Launch) -> Vec<String> {
-        if self.resume() != Resume::Claude {
+        if self.resume() != Resume::Native {
             return Vec::new();
         }
-        // Short flags only mean this when it's Claude itself (a wrapper or a
-        // shell may use `-c` for something else).
-        let picks = |a: &String| match a.as_str() {
-            "--session-id" | "--resume" | "--continue" => true,
-            "-r" | "-c" => self.runs_claude(),
-            _ => false,
+        let Some(tool) = self.tool() else {
+            return Vec::new();
         };
-        if self.def.args.iter().any(picks) {
-            return Vec::new();
-        }
-        match launch {
-            Launch::New { id } => vec!["--session-id".into(), id.into()],
-            Launch::Resume { id } => vec!["--resume".into(), id.into()],
-        }
+        // Short flags only pick a conversation when it's the tool itself (a
+        // wrapper or a shell may use `-c` for something else).
+        let own: Vec<String> = if self.program() == Some(tool.program()) {
+            self.def.args.clone()
+        } else {
+            self.def
+                .args
+                .iter()
+                .filter(|a| a.starts_with("--"))
+                .cloned()
+                .collect()
+        };
+        tool.conversation_args(launch, &own)
     }
 
     pub fn command(&self, launch: Launch, options: &Options) -> anyhow::Result<CommandBuilder> {
@@ -280,13 +295,20 @@ impl Spells {
         self.get(name).is_some_and(Spell::installed)
     }
 
+    /// Whether an installed spell runs tool `id`.
+    pub fn has_tool(&self, id: &str) -> bool {
+        self.0
+            .iter()
+            .any(|s| s.tool_id() == Some(id) && s.installed())
+    }
+
     pub fn infos(&self) -> Vec<SpellInfo> {
         self.0
             .iter()
             .map(|s| SpellInfo {
                 name: s.name.clone(),
                 description: s.def.description.clone(),
-                teams: crate::teams::supports(s.program()),
+                teams: crate::teams::supports(s.tool_id()),
                 installed: s.installed(),
             })
             .collect()
@@ -308,6 +330,7 @@ fn defaults() -> Vec<Spell> {
                 args: vec![],
                 env: BTreeMap::new(),
                 description: Some("Claude Code".into()),
+                tool: None,
                 adapter: None,
                 idle_after_ms: None,
                 attention: None,
@@ -324,6 +347,7 @@ fn defaults() -> Vec<Spell> {
                 args: vec![],
                 env: BTreeMap::new(),
                 description: Some("Your default shell".into()),
+                tool: None,
                 adapter: None,
                 idle_after_ms: None,
                 attention: None,
@@ -340,6 +364,7 @@ fn defaults() -> Vec<Spell> {
                 args: vec![],
                 env: BTreeMap::new(),
                 description: Some("Codex CLI".into()),
+                tool: None,
                 adapter: None,
                 idle_after_ms: None,
                 attention: None,
@@ -483,6 +508,40 @@ mod tests {
     }
 
     #[test]
+    fn wrappers_name_their_tool_and_missing_tools_are_not_offered() {
+        let file: SpellsFile = toml::from_str(
+            r#"
+            [spells.claude]
+            cmd = "hex-test-no-such-claude"
+            [spells.codex]
+            cmd = "hex-test-no-such-codex"
+            [spells.my-codex]
+            cmd = "/bin/sh"
+            tool = "codex"
+            "#,
+        )
+        .unwrap();
+        let spells = merge(defaults(), file);
+        let wrapped = spells.get("my-codex").unwrap();
+        assert_eq!(wrapped.tool_id(), Some("codex"));
+        assert_eq!(
+            wrapped.option_args(&Options {
+                model: Some("m".into()),
+                ..Options::default()
+            }),
+            Ok(vec!["-m".into(), "m".into()])
+        );
+        // Nothing installed but the wrapper: Claude isn't offered, Codex is
+        // (through the wrapper), and plain shells still work.
+        assert!(!spells.has_tool("claude"));
+        assert!(spells.has_tool("codex"));
+        let providers = crate::adapters::providers(&spells);
+        let installed = |id: &str| providers.iter().find(|p| p.id == id).unwrap().installed;
+        assert!(!installed("claude") && installed("codex"));
+        assert!(spells.get("shell").unwrap().installed());
+    }
+
+    #[test]
     fn claude_spells_pick_their_conversation() {
         let file: SpellsFile = toml::from_str(
             r#"
@@ -510,5 +569,6 @@ mod tests {
         assert!(args("pinned", new).is_empty());
         assert!(args("shell", new).is_empty());
         assert_eq!(spells.get("shell").unwrap().resume(), Resume::Rerun);
+        assert_eq!(spells.get("wrapped").unwrap().tool_id(), Some("claude"));
     }
 }

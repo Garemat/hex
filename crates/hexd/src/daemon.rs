@@ -125,7 +125,7 @@ impl Daemon {
             let resume = match spell.resume() {
                 Resume::None => continue,
                 Resume::Rerun => None,
-                Resume::Claude => restore::claude_conversation(s),
+                Resume::Native => restore::claude_conversation(s),
             };
             let mut req = SpawnRequest {
                 spell: s.spell.clone(),
@@ -286,7 +286,7 @@ impl Daemon {
                     let claude = daemon
                         .spells
                         .get(&s.info().spell)
-                        .is_some_and(|spell| spell.resume() == Resume::Claude);
+                        .is_some_and(|spell| spell.resume() == Resume::Native);
                     if claude && s.refresh_usage() {
                         daemon.publish(DaemonMsg::SessionUpdated { session: s.info() });
                     }
@@ -327,7 +327,7 @@ impl Daemon {
         let Some(team) = spawn.team.clone() else {
             return Ok(Vec::new());
         };
-        let program = self.spells.get(&spawn.spell).and_then(|s| s.program());
+        let program = self.spells.get(&spawn.spell).and_then(|s| s.tool_id());
         let folder = spawn
             .cwd
             .clone()
@@ -554,7 +554,7 @@ impl Daemon {
             }),
             ClientMsg::ListProviders { req } => reply(DaemonMsg::Providers {
                 req,
-                providers: crate::providers::list(&self.spells),
+                providers: crate::adapters::providers(&self.spells),
             }),
             ClientMsg::ListAgents { req } => reply(DaemonMsg::Agents {
                 req,

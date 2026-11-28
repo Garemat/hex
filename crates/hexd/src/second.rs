@@ -209,7 +209,7 @@ pub fn reviewer(
 ) -> Option<Reviewer> {
     let mut spell = spells.get(&policy.runner)?.clone();
     let toml_str = |s: &str| toml::Value::String(s.to_owned()).to_string();
-    let program = spell.program().map(str::to_owned);
+    let program = spell.tool_id().map(str::to_owned);
     let extra = match program.as_deref() {
         Some("codex") => vec![
             "-s".to_owned(),

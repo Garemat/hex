@@ -1,6 +1,6 @@
 # Tool adapters
 
-Status: plan, for v0.2 (before it merges).
+Status: in progress, for v0.2 (before it merges). Step 1 done.
 
 ## Goal
 
@@ -184,6 +184,13 @@ explicit tool ids for wrappers; hexd publishing tool identity and
 capabilities so the GUI stops guessing from spell names; `AGENTS.md` as
 the shared convention, read natively where possible; plain PTY sessions,
 spell overrides and commit-sized steps.
+
+Instructions passed to Claude at launch, three rules (agreed after the
+review): it's **labelled** ("Project instructions from AGENTS.md in
+<repo>") so the model knows where it came from; it's only passed for
+folders the tool **trusts** (an untrusted clone's AGENTS.md would
+otherwise land at system level); and it's **skipped** when a `CLAUDE.md`
+already imports `@AGENTS.md`.
 
 The merge, simplified: **Move into AGENTS.md** opens the editor on
 `AGENTS.md` with the `CLAUDE.md` text appended under a heading, for you

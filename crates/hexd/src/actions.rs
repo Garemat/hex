@@ -104,7 +104,7 @@ struct Cast {
 impl Daemon {
     /// The second pass on a plan made by a session of `spell`.
     fn second_policy(&self, spell: &str) -> second::Policy {
-        let program = self.spells.get(spell).and_then(|s| s.program());
+        let program = self.spells.get(spell).and_then(|s| s.tool_id());
         second::Policy::load(&self.teams.read(), &self.spells, program)
     }
 
@@ -444,7 +444,7 @@ impl Daemon {
                 let (n, plan) = Self::plan_for_build(&folder, revision)?;
                 let spell = text("spell").unwrap_or("claude").to_owned();
                 let team = text("team").map(str::to_owned).or_else(|| {
-                    let program = self.spells.get(&spell).and_then(|s| s.program());
+                    let program = self.spells.get(&spell).and_then(|s| s.tool_id());
                     crate::teams::supports(program).then(|| "build".to_owned())
                 });
                 let title_line = plan
@@ -532,7 +532,7 @@ impl Daemon {
         let Some(r) = second::reviewer(&self.spells, policy, prompt, description, &ctx) else {
             return second::run(&self.spells, policy, folder, prompt).await;
         };
-        if let Err(e) = crate::trust::grant(r.spell.program(), folder) {
+        if let Err(e) = crate::adapters::trust(r.spell.tool_id(), folder) {
             tracing::warn!(
                 "couldn't trust {} for the reviewer: {e:#}",
                 folder.display()
@@ -693,7 +693,7 @@ impl Daemon {
         let verify =
             policy.missing.is_none() && verify.unwrap_or(policy.when == second::When::Always);
         let team = team.or_else(|| {
-            let program = self.spells.get(&spell).and_then(|s| s.program());
+            let program = self.spells.get(&spell).and_then(|s| s.tool_id());
             crate::teams::supports(program).then(|| "build".to_owned())
         });
         let builder = self.spawn_session(SpawnRequest {
@@ -754,7 +754,7 @@ impl Daemon {
 
     /// The verifier for a build by a session of `spell`.
     fn verify_policy(&self, spell: &str) -> second::Policy {
-        let program = self.spells.get(spell).and_then(|s| s.program());
+        let program = self.spells.get(spell).and_then(|s| s.tool_id());
         second::Policy::for_agent(
             &self.teams.read(),
             &self.spells,
@@ -1011,7 +1011,7 @@ impl Daemon {
         spell.option_args(&options)?;
         let team = text("team").map(str::to_owned);
         if let Some(name) = &team {
-            if !crate::teams::supports(spell.program()) {
+            if !crate::teams::supports(spell.tool_id()) {
                 return Err(format!(
                     "the {spell_name} spell can't run teams; use claude or codex"
                 ));
@@ -1079,7 +1079,7 @@ impl Daemon {
         details.push((
             "Folder".into(),
             if cast.create {
-                let trusted = match spell.and_then(|s| s.program()) {
+                let trusted = match spell.and_then(|s| s.tool_id()) {
                     Some("claude") => "; trusted for Claude Code",
                     Some("codex") => "; trusted for Codex",
                     _ => "",
@@ -1098,7 +1098,7 @@ impl Daemon {
                 ),
             ));
         }
-        let program = spell.and_then(|s| s.program()).unwrap_or_default();
+        let program = spell.and_then(|s| s.tool_id()).unwrap_or_default();
         let teams = self.teams.read();
         let team = cast.team.as_deref().and_then(|t| Some((t, teams.get(t)?)));
         if let Some((name, def)) = team {
@@ -1142,14 +1142,14 @@ impl Daemon {
         let program = self
             .spells
             .get(&spell)
-            .and_then(|s| s.program())
+            .and_then(|s| s.tool_id())
             .map(str::to_owned);
         let cwd = tokio::task::spawn_blocking(move || -> anyhow::Result<PathBuf> {
             if create {
                 std::fs::create_dir_all(&folder)?;
                 repo::init(&folder)?;
                 // hex made it and it's empty: spare the "trust this folder?" prompt.
-                if let Err(e) = crate::trust::grant(program.as_deref(), &folder) {
+                if let Err(e) = crate::adapters::trust(program.as_deref(), &folder) {
                     tracing::warn!("couldn't mark {} as trusted: {e:#}", folder.display());
                 }
             }
