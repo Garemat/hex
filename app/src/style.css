@@ -785,3 +785,6 @@ fieldset .appr-choice { margin-top: 8px; }
 .agent-acts { display: flex; justify-content: flex-end; gap: 8px; padding-top: 6px; }
 .inline-check { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
 .work-verify { font-size: 12px; color: var(--muted); }
+.model-pick { display: inline-flex; min-width: 0; }
+.model-select { max-width: 260px; }
+.agent-models-note { padding-block: 2px; }

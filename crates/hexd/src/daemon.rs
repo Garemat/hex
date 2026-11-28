@@ -552,6 +552,10 @@ impl Daemon {
                 spells: self.spells.infos(),
                 teams: self.teams.read().infos(),
             }),
+            ClientMsg::ListProviders { req } => reply(DaemonMsg::Providers {
+                req,
+                providers: crate::providers::list(),
+            }),
             ClientMsg::ListAgents { req } => reply(DaemonMsg::Agents {
                 req,
                 agents: self.teams.read().agent_infos(),

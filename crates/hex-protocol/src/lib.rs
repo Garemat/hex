@@ -452,6 +452,32 @@ pub struct AgentDef {
     pub teams: Vec<String>,
 }
 
+/// A provider of models: an agent tool and the company behind it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderInfo {
+    /// The tool's program, as agents key their models (`claude`, `codex`).
+    pub id: String,
+    /// "Anthropic", "OpenAI".
+    pub name: String,
+    /// "Claude Code", "Codex".
+    pub tool: String,
+    pub models: Vec<ModelInfo>,
+    /// Effort levels the tool takes.
+    pub efforts: Vec<String>,
+    /// Where the list came from.
+    pub source: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelInfo {
+    /// What the tool is told (`opus`, `gpt-6.2-sol`).
+    pub id: String,
+    pub name: String,
+    pub description: Option<String>,
+    /// Effort levels it takes, when it says.
+    pub efforts: Vec<String>,
+}
+
 /// An agent as Settings shows it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentInfo {
@@ -714,6 +740,10 @@ pub enum ClientMsg {
         #[serde(default)]
         reason: Option<String>,
     },
+    /// The model providers and their models (answered with `Providers`).
+    ListProviders {
+        req: u64,
+    },
     /// The agents, built-in and the user's (answered with `Agents`).
     ListAgents {
         req: u64,
@@ -786,6 +816,10 @@ pub enum DaemonMsg {
     Agents {
         req: u64,
         agents: Vec<AgentInfo>,
+    },
+    Providers {
+        req: u64,
+        providers: Vec<ProviderInfo>,
     },
     Spawned {
         req: u64,
@@ -925,6 +959,7 @@ impl DaemonMsg {
             | DaemonMsg::Done { req, .. }
             | DaemonMsg::PlanRevisions { req, .. }
             | DaemonMsg::Agents { req, .. }
+            | DaemonMsg::Providers { req, .. }
             | DaemonMsg::Created { req, .. }
             | DaemonMsg::WorktreeReady { req, .. } => Some(*req),
             DaemonMsg::Error { req, .. } => *req,

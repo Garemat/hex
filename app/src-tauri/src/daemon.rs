@@ -267,6 +267,19 @@ impl DaemonClient {
         }
     }
 
+    /// Model providers and their models.
+    pub async fn providers(&self) -> Result<Vec<hex_protocol::ProviderInfo>, String> {
+        match self
+            .request(Duration::from_secs(10), |req| ClientMsg::ListProviders {
+                req,
+            })
+            .await?
+        {
+            DaemonMsg::Providers { providers, .. } => Ok(providers),
+            other => Err(unexpected(&other)),
+        }
+    }
+
     /// The agents, built-in and the user's.
     pub async fn agents(&self) -> Result<Vec<hex_protocol::AgentInfo>, String> {
         match self

@@ -179,6 +179,14 @@ async fn plan_revisions(
     client.plan_revisions(folder).await
 }
 
+/// Model providers and their models, for the dropdowns.
+#[tauri::command]
+async fn list_providers(
+    client: State<'_, DaemonClient>,
+) -> CmdResult<Vec<hex_protocol::ProviderInfo>> {
+    client.providers().await
+}
+
 /// hex's agents, for Settings.
 #[tauri::command]
 async fn list_agents(client: State<'_, DaemonClient>) -> CmdResult<Vec<hex_protocol::AgentInfo>> {
@@ -308,6 +316,7 @@ fn main() {
             send_text,
             plan_revisions,
             list_agents,
+            list_providers,
             save_agent,
             read_plan,
             build_from_plan,

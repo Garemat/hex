@@ -4,6 +4,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { type AgentDef, type AgentInfo, agents as agentList, loadAgents, onAgents, saveAgent } from "./agents";
 import { type AssistantSettings, config, DEFAULT_ROUTES, type Route, type GestureId, isLinux, isMac, type Nav, onConfigChange, type Provider, updateSettings } from "./config";
+import { allEfforts, loadProviders, modelSelect, onProviders, provider as providerOf, providerLabel, providers } from "./catalog";
 import { ACTIONS, type Action, comboOf, conflicts, defaults, pretty } from "./keys";
 import { h, tilde, toast } from "./ui";
 
@@ -16,6 +17,7 @@ let rerender: (() => void) | null = null;
 
 onConfigChange(() => rerender?.());
 onAgents(() => rerender?.());
+onProviders(() => rerender?.());
 
 function save(change: Parameters<typeof updateSettings>[0]) {
   updateSettings(change).catch((e) => toast(`Couldn't save settings: ${e}`));
@@ -27,6 +29,7 @@ function open(path: string | null | undefined) {
 
 export function openSettings(start?: Section) {
   if (start) section = start;
+  void loadProviders(true);
   if (dialog?.open) {
     rerender?.();
     return;
@@ -327,7 +330,13 @@ function routing(): HTMLElement {
       h("td", {}, field(r.when, "Kind of work", "e.g. Fixing a failing test", (v) => setRoutes((list) => (list[i].when = v)))),
       h("td", {}, field(r.spell, "Agent", "claude", (v) => setRoutes((list) => (list[i].spell = v)), "routeSpells")),
       h("td", {}, field(r.team, "Team", "none", (v) => setRoutes((list) => (list[i].team = v)), "routeTeams")),
-      h("td", {}, field(r.model, "Model", "default", (v) => setRoutes((list) => (list[i].model = v)))),
+      h(
+        "td",
+        {},
+        providerOf(r.spell)
+          ? modelSelect(r.spell, r.model, "Model", (v) => setRoutes((list) => (list[i].model = v)), { defaultLabel: r.team ? "The team's" : "Default" })
+          : field(r.model, "Model", "default", (v) => setRoutes((list) => (list[i].model = v))),
+      ),
       h("td.acts", {}, remove),
     );
   });
@@ -339,7 +348,7 @@ function routing(): HTMLElement {
     "fieldset",
     {},
     h("legend", {}, "Routing"),
-    h("div.preview", {}, "When you ask the assistant to start work, it uses the first rule that fits and shows which one on the approval card. A team picks its own models (set in teams.toml); leave the model empty for it."),
+    h("div.preview", {}, "When you ask the assistant to start work, it uses the first rule that fits and shows which one on the approval card. A team picks its own models (its agents, under Agents); leave the model on “The team’s” for it."),
     h("datalist", { id: "routeSpells" }, ...["claude", "codex", "shell"].map((v) => h("option", { value: v }))),
     h("datalist", { id: "routeTeams" }, ...["plan", "build"].map((v) => h("option", { value: v }))),
     h(
@@ -469,7 +478,19 @@ function assistant(): HTMLElement[] {
       h("legend", {}, "Assistant"),
       h("div.preview", {}, "Click the hex logo (or press Ctrl+Shift+A) to ask about your sessions. The assistant reads their terminals and Claude conversations and sends what it reads to this model."),
       row("Provider", PROVIDER_NOTE[a.provider], provider),
-      row("Model", a.provider === "openai" ? "The model name as your server knows it" : "Haiku is quick and cheap, and enough for most questions", model, models),
+      row(
+        "Model",
+        a.provider === "openai" ? "The model name as your server knows it" : "Haiku is quick and cheap, and enough for most questions",
+        ...(a.provider === "openai"
+          ? [model, models]
+          : [
+              modelSelect("claude", a.model, "Model", (v) => set((x) => (x.model = v || DEFAULT_MODEL[a.provider])), {
+                defaultLabel: `Default (${DEFAULT_MODEL[a.provider]})`,
+                // The API takes model ids; Claude Code takes the aliases too.
+                only: a.provider === "anthropic" ? (m) => m.id.startsWith("claude-") : undefined,
+              }),
+            ]),
+      ),
       ...(a.provider === "openai" ? [row("Server", "Leave empty for OpenAI. Ollama: http://host:11434/v1", server)] : []),
       ...(a.provider === "claude_code" ? [] : [h("div.setrow", {}, h("span", {}, h("span", {}, "API key"), keyState), h("span.setctl", {}, key, saveKey, removeKey))]),
       h("div.setrow", {}, h("span", {}, h("span", {}, "Check the connection"), h("span.sub.block", {}, "Sends one tiny request.")), h("span.setctl", {}, test)),
@@ -558,7 +579,7 @@ function agentsSection(): HTMLElement[] {
       "fieldset",
       {},
       h("legend", {}, "Agents"),
-      h("div.preview", {}, "The agents hex runs: team leads, the agents they hand work to, and the ones hex runs itself. Set each one's model per tool (empty uses the tool's default) and its instructions. Saved to agents.toml; built-ins can be reset."),
+      h("div.preview", {}, "The agents hex runs: team leads, the agents they hand work to, and the ones hex runs itself. Pick each one's provider and model (Codex's list is its own; Claude Code's is hex's, where the aliases always mean the latest), effort and instructions. Saved to agents.toml; built-ins can be reset."),
       list,
       addForm ?? h("div.setrow", {}, h("span"), h("span.setctl", {}, add)),
     ),
@@ -568,8 +589,8 @@ function agentsSection(): HTMLElement[] {
 function summary(d: AgentDef): string {
   const models = Object.entries(d.models ?? {})
     .filter(([, m]) => m.trim())
-    .map(([cli, m]) => `${cli === "claude" ? "Claude" : "Codex"}: ${m}`);
-  const on = d.runs_on ? (d.runs_on === "other" ? "other provider" : d.runs_on === "claude" ? "Claude Code" : "Codex") : null;
+    .map(([cli, m]) => `${providerOf(cli)?.tool ?? cli}: ${m}`);
+  const on = d.runs_on ? (d.runs_on === "other" ? "other provider" : (providerOf(d.runs_on)?.tool ?? d.runs_on)) : null;
   return [on, ...models, d.effort].filter(Boolean).join(" · ") || "tool defaults";
 }
 
@@ -603,34 +624,43 @@ function agentEditor(a: AgentInfo): HTMLElement {
   };
   const row = (label: string, sub: string, ...controls: (HTMLElement | string)[]) =>
     h("label.setrow", {}, h("span", {}, h("span", {}, label), sub ? h("span.sub.block", {}, sub) : ""), h("span.setctl", {}, ...controls));
-  const model = (cli: string, placeholder: string) =>
-    field(def.models?.[cli] ?? "", `Model for ${cli}`, placeholder, (v) => {
-      def.models = { ...def.models };
-      if (v) def.models[cli] = v;
-      else delete def.models[cli];
-    });
-  const effort = select((def.effort ?? "") as string, [["", "Default"], ["low", "Low"], ["medium", "Medium"], ["high", "High"]], "Effort", (v) => {
+  const setModel = (cli: string, v: string) => {
+    def.models = { ...def.models };
+    if (v) def.models[cli] = v;
+    else delete def.models[cli];
+    void put();
+  };
+  const modelRow = (cli: string, label: string, sub: string) =>
+    h("div.setrow", {}, h("span", {}, h("span", {}, label), sub ? h("span.sub.block", {}, sub) : ""), h("span.setctl", {}, modelSelect(cli, def.models?.[cli] ?? "", `${a.name}'s model on ${label}`, (v) => setModel(cli, v))));
+  const effort = select((def.effort ?? "") as string, [["", "Default"], ...allEfforts().map((e) => [e, e[0].toUpperCase() + e.slice(1)] as [string, string])], "Effort", (v) => {
     def.effort = v || null;
     void put();
   });
-  const rows: HTMLElement[] = [
-    row("Description", "What it's for; a team's lead reads this to decide when to hand it work", field(def.description, "Description", "", (v) => (def.description = v))),
-    row("Claude Code model", "e.g. opus, sonnet, haiku", model("claude", "Claude Code's default")),
-    row("Codex model", "e.g. gpt-5.5", model("codex", "Codex's default")),
-    row("Effort", "", effort),
-  ];
+  const rows: HTMLElement[] = [row("Description", "What it's for; a team's lead reads this to decide when to hand it work", field(def.description, "Description", "", (v) => (def.description = v)))];
   if (def.runs_on) {
+    // hex runs it itself: pick the provider, then its model.
     rows.push(
       row(
-        "Runs on",
-        "The other provider from the session whose work it checks, or always one tool",
-        select(def.runs_on, [["other", "The other provider"], ["claude", "Claude Code"], ["codex", "Codex"]], "Runs on", (v) => {
+        "Provider",
+        "Another provider than the work's catches what one model misses",
+        select(def.runs_on, [["other", "The other provider from the work's"], ...providers().map((p) => [p.id, providerLabel(p)] as [string, string])], "Provider", (v) => {
           def.runs_on = v;
           void put();
         }),
       ),
     );
+    if (def.runs_on === "other") {
+      for (const p of providers()) rows.push(modelRow(p.id, providerLabel(p), `When the work is on the other provider`));
+    } else if (providerOf(def.runs_on)) {
+      rows.push(modelRow(def.runs_on, "Model", ""));
+    }
   } else {
+    // A team's agent runs inside the team's tool: a model for each.
+    rows.push(h("div.setrow.agent-models-note", {}, h("span.sub", {}, "It runs inside whichever tool leads the team, so it has a model for each provider.")));
+    for (const p of providers()) rows.push(modelRow(p.id, providerLabel(p), ""));
+  }
+  rows.push(row("Effort", "", effort));
+  if (!def.runs_on) {
     rows.push(
       row(
         "Tools",

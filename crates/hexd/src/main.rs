@@ -15,6 +15,7 @@ mod login_env;
 mod mcp;
 mod osc;
 mod plans;
+mod providers;
 mod repo;
 mod restore;
 mod second;
