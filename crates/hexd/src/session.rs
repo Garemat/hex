@@ -467,22 +467,36 @@ impl Session {
     /// Follow its conversation and read new usage from its transcript
     /// (blocking file IO), where its tool keeps one. Returns whether the
     /// session changed.
-    pub fn refresh_usage(&self) -> bool {
+    /// `taken`: conversations other sessions are on.
+    pub fn refresh_usage(&self, taken: &[String]) -> bool {
         let Some(conversations) = self.conversations() else {
             return false;
         };
-        let (cwd, known) = {
+        let (cwd, known, since) = {
             let info = self.info.lock();
             if matches!(info.state, AgentState::Exited { .. }) {
                 return false;
             }
-            (info.cwd.clone(), info.agent_session_id.clone())
+            (
+                info.cwd.clone(),
+                info.agent_session_id.clone(),
+                info.created_ms,
+            )
         };
         let Some(cwd) = cwd else { return false };
-        let Some(conversation) = self.pid.and_then(|pid| conversations.live(pid)).or(known) else {
+        let Some(conversation) = self
+            .pid
+            .and_then(|pid| conversations.live(pid))
+            .or_else(|| known.clone())
+            .or_else(|| conversations.discover(&cwd, since, taken))
+        else {
             return false;
         };
-        let Some(path) = conversations.transcript(&cwd, &conversation) else {
+        // The same conversation: its transcript hasn't moved.
+        let cached = (known.as_deref() == Some(&conversation))
+            .then(|| self.transcript.lock().clone())
+            .flatten();
+        let Some(path) = cached.or_else(|| conversations.transcript(&cwd, &conversation)) else {
             return false;
         };
         let (usage, name, summary) = {

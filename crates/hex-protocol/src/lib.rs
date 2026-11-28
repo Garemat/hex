@@ -198,6 +198,9 @@ pub struct Usage {
     pub last_request_ms: u64,
     /// ...and how long its prompt cache lives (5 minutes or an hour).
     pub cache_ttl_ms: u64,
+    /// The model's context window, when the tool records it (Codex).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<u64>,
 }
 
 /// Where a session sits in git. Worktrees of one repo share `root`, so the

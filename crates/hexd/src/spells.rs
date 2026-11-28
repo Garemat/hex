@@ -265,8 +265,15 @@ impl Spell {
         let mut cmd = match &self.def.cmd {
             Some(program) => {
                 let mut cmd = CommandBuilder::new(program);
+                let pick = self.launch_args(launch);
+                let first = self.tool().is_some_and(|t| t.conversation_args_first());
+                if first {
+                    cmd.args(&pick);
+                }
                 cmd.args(&self.def.args);
-                cmd.args(self.launch_args(launch));
+                if !first {
+                    cmd.args(&pick);
+                }
                 cmd.args(&options.extra);
                 cmd.args(extra);
                 cmd
@@ -391,7 +398,7 @@ fn defaults() -> Vec<Spell> {
                 adapter: None,
                 idle_after_ms: None,
                 attention: None,
-                resume: Some(Resume::None),
+                resume: None,
                 model_args: None,
                 effort_args: None,
                 prompt_args: None,
@@ -515,12 +522,24 @@ mod tests {
                 "Plan it"
             ]
         );
+        // Codex picks its own ids: nothing to pick up front; resume is a
+        // subcommand, first.
         assert_eq!(
-            argv("codex", Launch::Resume { id: "u2" }, &Options::default()),
-            ["codex"]
+            argv("codex", Launch::Resume { id: "u2" }, &full),
+            [
+                "codex",
+                "resume",
+                "u2",
+                "--extra",
+                "-m",
+                "opus",
+                "-c",
+                "model_reasoning_effort=\"high\"",
+                "Plan it"
+            ]
         );
         assert_eq!(spells.get("codex").unwrap().adapter(), Adapter::Activity);
-        assert_eq!(spells.get("codex").unwrap().resume(), Resume::None);
+        assert_eq!(spells.get("codex").unwrap().resume(), Resume::Native);
         assert!(
             spells
                 .get("shell")

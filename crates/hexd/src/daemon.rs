@@ -281,8 +281,8 @@ impl Daemon {
         }
     }
 
-    /// Every couple of seconds, read new usage from Claude sessions'
-    /// transcripts and publish what changed.
+    /// Every couple of seconds, follow sessions' conversations (where their
+    /// tool keeps them), read new usage, and publish what changed.
     async fn track_usage(self: Arc<Self>) {
         loop {
             tokio::time::sleep(Duration::from_secs(2)).await;
@@ -290,8 +290,14 @@ impl Daemon {
             let _ = tokio::task::spawn_blocking(move || {
                 let sessions: Vec<Arc<Session>> =
                     daemon.sessions.lock().values().cloned().collect();
+                // Conversations sessions are on, so a tool that picks its
+                // own ids isn't matched to another session's.
+                let taken: Vec<String> = sessions
+                    .iter()
+                    .filter_map(|s| s.info().agent_session_id)
+                    .collect();
                 for s in sessions {
-                    if s.refresh_usage() {
+                    if s.refresh_usage(&taken) {
                         daemon.publish(DaemonMsg::SessionUpdated { session: s.info() });
                     }
                 }

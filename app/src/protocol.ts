@@ -60,6 +60,8 @@ export interface Usage {
   by_model?: ModelUsage[];
   last_request_ms: number;
   cache_ttl_ms: number;
+  /** The model's context window, when the tool records it (Codex). */
+  context_window?: number | null;
 }
 
 export interface ProjectInfo {

@@ -1,10 +1,15 @@
-//! Codex: followed by the activity heuristic, re-run on restore (its
-//! conversation ids are its own; see docs/ADAPTERS.md), trust in
-//! `~/.codex/config.toml`, and the model list Codex fetched for your
-//! account (`models_cache.json`).
+//! Codex: followed by the activity heuristic; its conversations found in
+//! its rollouts and resumed with `codex resume <id>` (see `rollout.rs`);
+//! trust in `~/.codex/config.toml`; and the model list Codex fetched for
+//! your account (`models_cache.json`).
 
-use super::{Agents, Catalog, Headless, Mcp, Opt, Role, Tool, agent_name, tokens};
-use crate::spells::Resume;
+mod rollout;
+
+use super::{
+    Agents, Catalog, Conversations, Headless, Hit, Mcp, Message, Opt, Role, Tool, Tracker,
+    agent_name, tokens,
+};
+use crate::spells::{Launch, Resume};
 use crate::teams::{AgentDef, Teams};
 use hex_protocol::ModelInfo;
 use serde_json::Value;
@@ -35,7 +40,26 @@ impl Tool for Codex {
     }
 
     fn resume(&self) -> Resume {
-        Resume::None
+        Resume::Native
+    }
+
+    /// Codex picks its ids, so a new session gets nothing; resuming is
+    /// the `resume` subcommand.
+    fn conversation_args(&self, launch: Launch, own: &[String]) -> Vec<String> {
+        match launch {
+            Launch::Resume { id } if !own.iter().any(|a| a == "resume" || a == "fork") => {
+                vec!["resume".into(), id.into()]
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    fn conversation_args_first(&self) -> bool {
+        true
+    }
+
+    fn conversations(&self) -> Option<&dyn Conversations> {
+        Some(self)
     }
 
     fn reads_agents_md(&self) -> bool {
@@ -297,6 +321,32 @@ fn write_agents(agents: &[(&str, &AgentDef)], folder: &Path) -> anyhow::Result<(
     }
     crate::repo::exclude(folder, ".codex/agents/hex-*.toml")?;
     Ok(())
+}
+
+impl Conversations for Codex {
+    fn live(&self, _pid: u32) -> Option<String> {
+        None
+    }
+
+    fn discover(&self, cwd: &Path, since_ms: u64, taken: &[String]) -> Option<String> {
+        rollout::discover_in(&rollout::sessions_dir()?, cwd, since_ms, taken)
+    }
+
+    fn transcript(&self, _cwd: &Path, id: &str) -> Option<PathBuf> {
+        rollout::find_in(&rollout::sessions_dir()?, id)
+    }
+
+    fn tracker(&self) -> Box<dyn Tracker> {
+        Box::new(rollout::Tracker::default())
+    }
+
+    fn messages(&self, path: &Path) -> Vec<Message> {
+        rollout::messages(path)
+    }
+
+    fn search(&self, path: &Path, query: &str, limit: usize, who: (bool, bool)) -> Vec<Hit> {
+        rollout::search(path, query, limit, who)
+    }
 }
 
 #[cfg(test)]

@@ -9,6 +9,7 @@
 //!
 //! The file only grows, so we read it incrementally from where we stopped.
 
+use crate::adapters::parse_time_ms;
 use hex_protocol::{ModelUsage, Usage};
 use serde_json::Value;
 use std::{
@@ -224,29 +225,6 @@ impl Tracker {
         }
         Some(u)
     }
-}
-
-/// `2026-11-27T10:53:31.117Z` → Unix ms. Only UTC (`Z`), which is what
-/// Claude Code writes.
-pub fn parse_time_ms(s: &str) -> Option<u64> {
-    let s = s.strip_suffix('Z')?;
-    let (date, time) = s.split_once('T')?;
-    let mut d = date.splitn(3, '-').map(|p| p.parse::<i64>().ok());
-    let (y, m, day) = (d.next()??, d.next()??, d.next()??);
-    let (hms, frac) = time.split_once('.').unwrap_or((time, "0"));
-    let mut t = hms.splitn(3, ':').map(|p| p.parse::<i64>().ok());
-    let (hh, mm, ss) = (t.next()??, t.next()??, t.next()??);
-    let ms: i64 = format!("{frac:0<3}")[..3].parse().ok()?;
-    // Days from 1970-01-01 (Howard Hinnant's days_from_civil).
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let mp = (m + 9) % 12;
-    let doy = (153 * mp + 2) / 5 + day - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = era * 146_097 + doe - 719_468;
-    let total = ((days * 24 + hh) * 60 + mm) * 60 + ss;
-    u64::try_from(total * 1000 + ms).ok()
 }
 
 #[cfg(test)]

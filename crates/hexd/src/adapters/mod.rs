@@ -101,6 +101,12 @@ pub trait Conversations: Sync {
     /// The conversation a running process is on now (it can change, e.g.
     /// after `/clear`).
     fn live(&self, pid: u32) -> Option<String>;
+    /// For a tool that picks its own conversation ids (and doesn't tie
+    /// them to its process): the conversation a session started in `cwd`
+    /// at `since_ms` is on, not one of `taken` (other sessions').
+    fn discover(&self, _cwd: &Path, _since_ms: u64, _taken: &[String]) -> Option<String> {
+        None
+    }
     /// The transcript of conversation `id`, run in `cwd`.
     fn transcript(&self, cwd: &Path, id: &str) -> Option<std::path::PathBuf>;
     /// A reader that follows a transcript as it grows.
@@ -135,6 +141,29 @@ pub fn resumable(
         .transcript(cwd, &id)
         .is_some_and(|p| p.is_file())
         .then_some(id)
+}
+
+/// `2026-11-27T10:53:31.117Z` → Unix ms. Only UTC (`Z`), which is what
+/// Claude Code and Codex write.
+pub(crate) fn parse_time_ms(s: &str) -> Option<u64> {
+    let s = s.strip_suffix('Z')?;
+    let (date, time) = s.split_once('T')?;
+    let mut d = date.splitn(3, '-').map(|p| p.parse::<i64>().ok());
+    let (y, m, day) = (d.next()??, d.next()??, d.next()??);
+    let (hms, frac) = time.split_once('.').unwrap_or((time, "0"));
+    let mut t = hms.splitn(3, ':').map(|p| p.parse::<i64>().ok());
+    let (hh, mm, ss) = (t.next()??, t.next()??, t.next()??);
+    let ms: i64 = format!("{frac:0<3}")[..3].parse().ok()?;
+    // Days from 1970-01-01 (Howard Hinnant's days_from_civil).
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (m + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    let total = ((days * 24 + hh) * 60 + mm) * 60 + ss;
+    u64::try_from(total * 1000 + ms).ok()
 }
 
 /// An agent's name in the files hex writes.
@@ -184,6 +213,11 @@ pub trait Tool: Send + Sync {
     /// `Resume::Native`), unless `own` (the spell's arguments) already do.
     fn conversation_args(&self, _launch: Launch, _own: &[String]) -> Vec<String> {
         Vec::new()
+    }
+    /// Those arguments are a subcommand, so they go first (`codex resume
+    /// <id>`), before the spell's own.
+    fn conversation_args_first(&self) -> bool {
+        false
     }
     /// Record `folder` (canonical) as trusted, so the tool doesn't ask.
     /// Returns whether it did.

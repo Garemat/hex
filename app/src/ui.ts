@@ -140,7 +140,9 @@ export function cacheOf(s: SessionInfo, now = Date.now()): Cache | null {
   const u = s.usage;
   const from = u && u.last_request_ms > 0 ? u.last_request_ms : s.last_activity_ms;
   const ttl = u && u.last_request_ms > 0 ? u.cache_ttl_ms : CACHE_TTL_MS;
-  if (from === null) return null;
+  // A tool that doesn't say how long its cache lives (Codex): no timer
+  // rather than a made-up one.
+  if (from === null || ttl <= 0) return null;
   const left = from + ttl - now;
   const frac = Math.max(0, Math.min(1, left / ttl));
   let text = "cold";
@@ -168,7 +170,7 @@ export function modelChip(s: SessionInfo): HTMLElement | null {
 export function contextChip(s: SessionInfo): HTMLElement | null {
   if (!s.usage || s.state.kind === "exited") return null;
   const used = s.usage.context_tokens;
-  const window = contextWindow(s.usage.model);
+  const window = s.usage.context_window ?? contextWindow(s.usage.model);
   const frac = Math.min(1, used / window);
   const pct = Math.round(frac * 100);
   const fill = h("span.fill");

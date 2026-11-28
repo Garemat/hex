@@ -1814,3 +1814,93 @@ async fn team_call_waiting(
         .unwrap_or_default()
         .to_owned()
 }
+
+/// The real Codex in a session: hex finds the conversation Codex picked
+/// (from its rollouts), follows its usage, and can read what was said, so
+/// it can resume it after a restart. Uses a little of your Codex plan:
+/// `cargo test -p hexd --test e2e live_codex_conversation -- --ignored --nocapture`
+#[tokio::test]
+#[ignore]
+async fn live_codex_conversation_is_found_and_read() {
+    let d = start_with(tempfile::tempdir().unwrap(), true).await;
+    let (mut r, mut w) = transport::connect_to(&d.addr).await.unwrap();
+    let folder = dirs::data_dir().unwrap().join("hex/live-check");
+    std::fs::create_dir_all(&folder).unwrap();
+    send(
+        &mut w,
+        ClientMsg::Spawn {
+            req: 1,
+            spawn: SpawnRequest {
+                spell: "codex".into(),
+                cwd: Some(folder.clone()),
+                cols: 100,
+                rows: 30,
+                prompt: Some("Reply with just the word pineapple".into()),
+                ..SpawnRequest::default()
+            },
+        },
+    )
+    .await;
+    let id = expect(&mut r, |m| match m {
+        DaemonMsg::Spawned { req: 1, session } => Some(session.id),
+        DaemonMsg::Error { message, .. } => panic!("{message}"),
+        _ => None,
+    })
+    .await;
+    // Found, with usage once Codex has answered.
+    let info = timeout(
+        Duration::from_secs(120),
+        expect_forever(&mut r, |m| match m {
+            DaemonMsg::SessionUpdated { session }
+                if session.id == id
+                    && session.agent_session_id.is_some()
+                    && session.usage.as_ref().is_some_and(|u| u.output_tokens > 0) =>
+            {
+                Some(session)
+            }
+            _ => None,
+        }),
+    )
+    .await
+    .expect("hex didn't find the Codex conversation");
+    let conversation = info.agent_session_id.clone().unwrap();
+    let usage = info.usage.clone().unwrap();
+    eprintln!("conversation {conversation}, usage {usage:?}");
+    assert!(usage.context_window.is_some() && usage.model.is_some());
+    // What was said, through the same tool the assistant uses.
+    send(
+        &mut w,
+        ClientMsg::ReadSession {
+            req: 2,
+            session: id,
+            what: hex_protocol::ReadWhat::Conversation,
+            limit: 10,
+            skip: 0,
+        },
+    )
+    .await;
+    let text = expect(&mut r, |m| match m {
+        DaemonMsg::SessionText {
+            req: 2, entries, ..
+        } => Some(entries),
+        DaemonMsg::Error { message, .. } => panic!("{message}"),
+        _ => None,
+    })
+    .await;
+    let said: Vec<&str> = text.iter().map(|e| e.text.as_str()).collect();
+    eprintln!("{said:?}");
+    assert!(said.iter().any(|t| t.contains("pineapple")), "{said:?}");
+}
+
+/// [`expect`] without its own time limit (the caller sets one).
+async fn expect_forever<T>(
+    r: &mut transport::Reader,
+    mut pred: impl FnMut(DaemonMsg) -> Option<T>,
+) -> T {
+    loop {
+        let frame = r.next().await.expect("daemon closed").unwrap();
+        if let Some(t) = pred(transport::decode(&frame).unwrap()) {
+            return t;
+        }
+    }
+}

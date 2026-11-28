@@ -1,6 +1,6 @@
 # Tool adapters
 
-Status: done for v0.2 (steps 1–5). Left for later: the assistant's Claude Code provider on any tool's headless mode; Codex resume.
+Status: done for v0.2 (steps 1–5), plus Codex conversations (found from its rollouts, usage and reading, `codex resume <id>` on restore). Left: the assistant on any tool.
 
 ## Goal
 

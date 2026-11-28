@@ -2,9 +2,8 @@
 //! Claude replied. Claude draws full-screen, so its terminal has no useful
 //! scrollback; the transcript is where the conversation lives.
 
-use super::usage::parse_time_ms;
 use crate::{
-    adapters::{Hit, Message, Speaker as Role},
+    adapters::{Hit, Message, Speaker as Role, parse_time_ms},
     vt,
 };
 use serde_json::Value;
