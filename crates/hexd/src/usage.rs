@@ -49,6 +49,9 @@ pub struct Tracker {
     requests: HashMap<String, Request>,
     /// Cache lifetime of the last request that said (reads don't).
     ttl_ms: u64,
+    /// The conversation's name from `/rename`, and Claude's own title.
+    pub name: Option<String>,
+    pub summary: Option<String>,
 }
 
 impl Tracker {
@@ -91,7 +94,29 @@ impl Tracker {
             // Most lines aren't API responses; skip them before parsing.
             if line.windows(7).any(|w| w == b"\"usage\"") {
                 self.line(line);
+            } else if line.windows(7).any(|w| w == b"-title\"") {
+                self.title(line);
             }
+        }
+    }
+
+    /// `{"type":"custom-title","customTitle":…}` (`/rename`) or
+    /// `{"type":"ai-title","aiTitle":…}`; the latest of each wins.
+    fn title(&mut self, line: &[u8]) {
+        let Ok(v) = serde_json::from_slice::<Value>(line) else {
+            return;
+        };
+        let text = |key: &str| {
+            v[key]
+                .as_str()
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .map(str::to_owned)
+        };
+        match v["type"].as_str() {
+            Some("custom-title") => self.name = text("customTitle"),
+            Some("ai-title") => self.summary = text("aiTitle").or(self.summary.take()),
+            _ => {}
         }
     }
 
@@ -228,6 +253,16 @@ pub fn parse_time_ms(s: &str) -> Option<u64> {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn titles_from_rename_and_claude() {
+        let mut t = Tracker::default();
+        t.feed(b"{\"type\":\"ai-title\",\"aiTitle\":\"Word count CLI\"}\n");
+        assert_eq!(t.summary.as_deref(), Some("Word count CLI"));
+        assert_eq!(t.name, None);
+        t.feed(b"{\"type\":\"custom-title\",\"customTitle\":\"wc build\"}\n");
+        assert_eq!(t.name.as_deref(), Some("wc build"));
+    }
 
     #[test]
     fn parses_claude_timestamps() {

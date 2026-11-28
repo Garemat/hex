@@ -176,6 +176,8 @@ body.resizing-y, body.resizing-y * { cursor: row-resize !important; user-select:
 .row.focused { background: var(--select); box-shadow: inset 2px 0 0 var(--accent); }
 .row.drag-source, .pane-head.drag-source { opacity: .4; }
 .row .branch { font: 500 12px var(--mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* A session named by you or its agent: the name, then (faint) the branch. */
+.row .branch .place { margin-left: 6px; color: var(--faint); font-weight: 400; font-size: 11px; }
 .row .state { display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--muted); white-space: nowrap; overflow: hidden; }
 .row .state .label { overflow: hidden; text-overflow: ellipsis; }
 .row.st-attention .state { color: var(--attention); }
@@ -664,7 +666,6 @@ dialog.consent p.consent-note { font-size: 12px; color: var(--faint); }
 .appr-details dt { color: var(--faint); }
 .appr-details dd {
   margin: 0; font: 11.5px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere;
-  max-height: 160px; overflow-y: auto;
 }
 .appr-acts { display: flex; justify-content: flex-end; gap: 8px; }
 .appr-reason { align-items: center; }
@@ -732,6 +733,15 @@ fieldset .appr-choice { margin-top: 8px; }
 /* ---------- work panes ---------- */
 .work-pane .pane-body { position: relative; flex: 1; min-height: 0; }
 .work-head { gap: 10px; }
+/* A narrow work header gives way in this order: the plan's title shortens,
+   then the stepper goes, the model, the Verify label, the context size.
+   What stays longest: the project name and close, the stage, then the
+   Review / Plan / Planner switcher. */
+.work-head > .work-stage, .work-head > .work-faces, .work-head > .work-verify { flex: none; }
+@container pane-head (max-width: 1000px) { .work-steps { display: none; } }
+@container pane-head (max-width: 860px) { .work-head .model { display: none; } }
+@container pane-head (max-width: 760px) { .work-verify .label { display: none; } }
+@container pane-head (max-width: 680px) { .work-head .ctx { display: none; } }
 .work-steps { display: flex; gap: 6px; list-style: none; margin: 0; padding: 0; font-size: 12px; color: var(--faint); white-space: nowrap; }
 .work-steps li { display: inline-flex; align-items: center; gap: 6px; }
 .work-steps li.done { color: var(--muted); }

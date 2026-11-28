@@ -29,6 +29,10 @@ export interface SessionInfo {
   repo?: RepoInfo | null;
   /** Token use from the agent's transcript (Claude Code only). */
   usage?: Usage | null;
+  /** The name the user gave the conversation (/rename). */
+  name?: string | null;
+  /** The agent's own title for the conversation. */
+  summary?: string | null;
   /** The piece of work it belongs to, and its role there. */
   work?: WorkTag | null;
 }

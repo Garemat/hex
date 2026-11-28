@@ -361,6 +361,8 @@ mod tests {
                 branch: Some(branch.into()),
             }),
             usage: None,
+            name: None,
+            summary: None,
             work: None,
         }
     }

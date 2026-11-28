@@ -107,8 +107,24 @@ export function tilde(path: string | null | undefined): string {
 export const basename = (path: string | null | undefined) => (path ?? "").replace(/\/+$/, "").split(/[/\\]/).pop() ?? "";
 
 /** What to call a session in one line: its branch, else its folder, else its title. */
-export function sessionLabel(s: SessionInfo): string {
+/** Branches that say nothing about the work on them. */
+const GENERIC_BRANCH = /^(main|master|trunk|develop|dev)$/;
+
+/** Where a session is: its branch (or folder). */
+export function sessionPlace(s: SessionInfo): string {
   return s.repo?.branch ?? (s.repo ? "detached" : basename(s.cwd) || s.title);
+}
+
+/**
+ * What to call a session: the name you gave it (/rename), else a feature
+ * branch's name, else, on main and the like, the agent's own title for the
+ * conversation, else the branch.
+ */
+export function sessionLabel(s: SessionInfo): string {
+  const place = sessionPlace(s);
+  if (s.name) return s.name;
+  if (s.summary && (!s.repo?.branch || GENERIC_BRANCH.test(place))) return s.summary;
+  return place;
 }
 export const projectName = (s: SessionInfo) => s.repo?.name ?? "No repo";
 

@@ -91,6 +91,13 @@ pub struct SessionInfo {
     /// Token use, read from the agent's transcript (Claude Code only).
     #[serde(default)]
     pub usage: Option<Usage>,
+    /// What the user named the conversation (Claude Code's `/rename`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// The agent's own short title for the conversation (Claude Code's
+    /// summary), for sessions on a branch that says little ("main").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
     /// The piece of work it's part of, and its role there.
     #[serde(default)]
     pub work: Option<WorkTag>,
@@ -955,6 +962,8 @@ mod tests {
                 cache_ttl_ms: 3_600_000,
                 ..Usage::default()
             }),
+            name: Some("Release prep".into()),
+            summary: None,
             work: Some(WorkTag {
                 id: "w1".into(),
                 role: "planner".into(),

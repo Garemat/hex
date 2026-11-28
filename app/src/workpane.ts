@@ -119,7 +119,7 @@ export function buildWorkPane(app: App, node: PaneNode, w: WorkInfo, focused: bo
     box.checked = verifyChoice.get(w.id) ?? false;
     box.addEventListener("change", () => verifyChoice.set(w.id, box.checked));
     const lead = planner?.spell === "codex" ? "codex" : "claude";
-    switcher.push(h("label.inline-check.work-verify", { title: "When the builder finishes, the verifier checks the build against the plan" }, box, `Verify on ${runsAs("verifier", lead)}`));
+    switcher.push(h("label.inline-check.work-verify", { title: "When the builder finishes, the verifier checks the build against the plan" }, box, h("span.label", {}, `Verify on ${runsAs("verifier", lead)}`)));
   }
   const head = h(
     "header.pane-head.work-head",

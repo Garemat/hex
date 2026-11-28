@@ -126,6 +126,8 @@ impl Session {
             created_ms: now,
             repo,
             usage: None,
+            name: None,
+            summary: None,
             work: None,
         };
 
@@ -433,13 +435,21 @@ impl Session {
         let Some(path) = restore::transcript_path(&cwd, &conversation) else {
             return false;
         };
-        let usage = self.usage.lock().poll(&path);
+        let (usage, name, summary) = {
+            let mut tracker = self.usage.lock();
+            let usage = tracker.poll(&path);
+            (usage, tracker.name.clone(), tracker.summary.clone())
+        };
         *self.transcript.lock() = Some(path);
         let mut info = self.info.lock();
-        let changed =
-            info.agent_session_id.as_deref() != Some(&conversation) || info.usage != usage;
+        let changed = info.agent_session_id.as_deref() != Some(&conversation)
+            || info.usage != usage
+            || info.name != name
+            || info.summary != summary;
         info.agent_session_id = Some(conversation);
         info.usage = usage;
+        info.name = name;
+        info.summary = summary;
         changed
     }
 

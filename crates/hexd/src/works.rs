@@ -201,6 +201,8 @@ mod tests {
             created_ms: 0,
             repo: None,
             usage: None,
+            name: None,
+            summary: None,
             work: None,
         }
     }
