@@ -26,6 +26,24 @@ cmd = "/bin/sh"
 args = ["-c", "for i in 1 2 3 4 5 6 7 8 9 10; do echo thinking $i; sleep 0.1; done; printf 'Apply these changes? (y/n) '; exec cat"]
 idle_after_ms = 400
 
+# A quiet Claude Code stand-in that goes idle (for handovers).
+[spells.idleclaude]
+cmd = "/bin/sh"
+args = ["-c", "echo ready; exec cat"]
+tool = "claude"
+adapter = "activity"
+idle_after_ms = 300
+resume = "none"
+
+# A Claude Code stand-in that stops at its session limit.
+[spells.limitclaude]
+cmd = "/bin/sh"
+args = ["-c", "echo working; sleep 0.3; printf '  You\\047ve hit your session limit \\302\\267 resets 3:45pm\\n> '; exec cat"]
+tool = "claude"
+adapter = "activity"
+idle_after_ms = 300
+resume = "none"
+
 # Stands in for Claude Code: shows the conversation args hexd passes.
 [spells.argv]
 cmd = "/bin/sh"
@@ -1277,6 +1295,148 @@ async fn second_opinion_reviews_the_plan_once_per_revision() {
     .await;
     assert!(refused.contains("doesn't report"), "{refused}");
     let _ = mcp.kill().await;
+}
+
+/// Handing a session over: the new one starts on the other tool with a
+/// brief, in the same folder, and the old one ends.
+#[tokio::test]
+async fn a_session_is_handed_to_another_tool() {
+    let d = start().await;
+    let root = d.dir.as_ref().unwrap().path().to_path_buf();
+    let (mut r, mut w) = transport::connect_to(&d.addr).await.unwrap();
+    let folder = root.join("work");
+    std::fs::create_dir_all(&folder).unwrap();
+    let old = spawn(&mut r, &mut w, 1, "idleclaude", &folder).await;
+    expect(&mut r, |m| match m {
+        DaemonMsg::SessionUpdated { session }
+            if session.id == old && session.state == AgentState::Idle =>
+        {
+            Some(())
+        }
+        _ => None,
+    })
+    .await;
+    send(
+        &mut w,
+        ClientMsg::Handover {
+            req: 2,
+            session: old,
+            tool: None,
+        },
+    )
+    .await;
+    let mut removed = false;
+    let new = expect(&mut r, |m| match m {
+        DaemonMsg::SessionRemoved { session } if session == old => {
+            removed = true;
+            None
+        }
+        DaemonMsg::Spawned { req: 2, session } => Some(session),
+        DaemonMsg::Error { message, .. } => panic!("{message}"),
+        _ => None,
+    })
+    .await;
+    // The removal is broadcast; the reply comes straight back: either first.
+    if !removed {
+        expect(&mut r, |m| match m {
+            DaemonMsg::SessionRemoved { session } if session == old => Some(()),
+            _ => None,
+        })
+        .await;
+    }
+    assert_eq!(new.spell, "codex");
+    assert_eq!(
+        dunce::canonicalize(new.cwd.as_ref().unwrap()).unwrap(),
+        dunce::canonicalize(&folder).unwrap()
+    );
+    // Codex got the brief as its prompt.
+    let calls = root.join("bin/codex-calls");
+    for _ in 0..50 {
+        if calls.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let args = std::fs::read_to_string(&calls).unwrap();
+    assert!(
+        args.contains("You're taking over from a Claude Code session in this folder, which the user moved to you."),
+        "{args}"
+    );
+    // Only the new one is left.
+    send(&mut w, ClientMsg::ListSessions).await;
+    let list = expect(&mut r, |m| match m {
+        DaemonMsg::Sessions { sessions } => Some(sessions),
+        _ => None,
+    })
+    .await;
+    assert!(list.iter().all(|s| s.id != old));
+    assert!(list.iter().any(|s| s.id == new.id));
+}
+
+/// A session that stops at a plan limit gets a card: hand over or wait.
+/// Handing over moves it to the other tool.
+#[tokio::test]
+async fn a_limit_stop_offers_a_handover() {
+    let d = start().await;
+    let root = d.dir.as_ref().unwrap().path().to_path_buf();
+    let (mut r, mut w) = transport::connect_to(&d.addr).await.unwrap();
+    send(
+        &mut w,
+        ClientMsg::Hello {
+            client: "hex-gui".into(),
+            version: hex_protocol::PROTOCOL_VERSION,
+        },
+    )
+    .await;
+    let folder = root.join("work");
+    std::fs::create_dir_all(&folder).unwrap();
+    let old = spawn(&mut r, &mut w, 1, "limitclaude", &folder).await;
+    let mut stopped = None;
+    let card = expect(&mut r, |m| match m {
+        DaemonMsg::SessionUpdated { session } if session.id == old && session.limit.is_some() => {
+            stopped = session.limit;
+            None
+        }
+        DaemonMsg::ApprovalRequest { approval } => Some(approval),
+        _ => None,
+    })
+    .await;
+    assert!(
+        card.title
+            .starts_with("Claude Code stopped at its 5h plan limit"),
+        "{card:?}"
+    );
+    let labels = card.labels.clone().unwrap();
+    assert_eq!(labels.allow, "Hand over to Codex");
+    assert_eq!(labels.reject, "Wait");
+    if let Some(stop) = stopped {
+        assert!(stop.message.contains("session limit"));
+        assert!(stop.resets_ms.is_some());
+    }
+    send(
+        &mut w,
+        ClientMsg::Approve {
+            id: card.id,
+            allow: true,
+            choices: Default::default(),
+            reason: None,
+        },
+    )
+    .await;
+    let mut removed = false;
+    let mut moved = None;
+    expect(&mut r, |m| {
+        match m {
+            DaemonMsg::SessionRemoved { session } if session == old => removed = true,
+            DaemonMsg::SessionUpdated { session } if session.spell == "codex" => {
+                moved = Some(session.id)
+            }
+            DaemonMsg::Error { message, .. } => panic!("{message}"),
+            _ => {}
+        }
+        (removed && moved.is_some()).then_some(())
+    })
+    .await;
 }
 
 /// New work with no spell named starts on the first tool in `[routing]

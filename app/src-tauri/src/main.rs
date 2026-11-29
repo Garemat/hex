@@ -234,6 +234,17 @@ async fn build_work(
     client.build_work(work, verify, spell).await
 }
 
+/// Hand a session's work to another tool (the next with room when `tool`
+/// is absent).
+#[tauri::command]
+async fn handover(
+    client: State<'_, DaemonClient>,
+    session: SessionId,
+    tool: Option<String>,
+) -> CmdResult<SessionInfo> {
+    client.handover(session, tool).await
+}
+
 /// Where new work would start, by the routing order and plan limits.
 #[tauri::command]
 async fn route(
@@ -341,6 +352,7 @@ fn main() {
             list_providers,
             refresh_limits,
             route,
+            handover,
             save_agent,
             read_plan,
             build_from_plan,

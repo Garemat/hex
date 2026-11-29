@@ -315,6 +315,10 @@ impl Session {
     }
 
     /// Tag the session with its piece of work and role, and announce it.
+    pub fn tool(&self) -> Option<&'static dyn crate::adapters::Tool> {
+        self.tool
+    }
+
     pub fn tool_id(&self) -> Option<&'static str> {
         self.tool.map(|t| t.id())
     }

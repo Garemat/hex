@@ -32,6 +32,7 @@ import { openSearch } from "./search";
 import { openSettings } from "./settings";
 import { renderUsageFoot } from "./usagefoot";
 import { renderLimitsFoot, setLimits } from "./limitsfoot";
+import { noteResets } from "./handover";
 import { cacheOf, fmtDuration, h, hexmark, sessionLabel, setHome, stateText, toast, updateCache } from "./ui";
 
 /** Identifies this window's workspace writes so it can ignore their echo. */
@@ -89,6 +90,7 @@ function renderAll(slide = 0) {
 /** Keep elapsed times and cache timers moving without re-rendering. */
 function tick() {
   const now = Date.now();
+  noteResets(sessions.values(), now);
   for (const el of document.querySelectorAll<HTMLElement>("[data-since]")) {
     const s = sessions.get(el.dataset.since!);
     if (s) el.textContent = stateText(s, now);

@@ -179,6 +179,21 @@ week = 90
 "5h" = 97
 ```
 
+### Handing a session to another tool
+
+When a session stops at a plan limit, hex offers to hand it over or wait:
+waiting is suggested when the limit resets within half an hour (Claude
+Code continues by itself at the reset; Codex doesn't, so hex tells you
+when it can carry on). It also offers it at the end of a turn once the
+tool is past its switch point. Or pick **Continue on …** from a session's
+menu at any time.
+
+Handing over starts the other tool in the same folder, slot and piece of
+work, with a brief hex writes from files, at no token cost: what you asked
+(in your words), its last reply, the plan, what's changed in git, and
+where the full conversation is. The old session ends. If the new one won't
+start, the old one is resumed.
+
 ### Optional: Claude Code hooks
 
 Hooks add a few things OSC 7501 doesn't carry, like Claude's own session id

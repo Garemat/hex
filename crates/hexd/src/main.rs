@@ -10,6 +10,7 @@ mod approvals;
 mod assistant;
 mod daemon;
 mod docs;
+mod handover;
 mod hooks;
 mod instructions;
 mod limits;

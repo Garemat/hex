@@ -683,6 +683,16 @@ pub struct Approval {
     /// Options the user can tick on the card; answered with the approval.
     #[serde(default)]
     pub choices: Vec<Choice>,
+    /// The buttons' words, for a card that's a choice rather than a
+    /// permission ("Hand over to Codex" / "Wait"). Its no needs no reason.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub labels: Option<CardLabels>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CardLabels {
+    pub allow: String,
+    pub reject: String,
 }
 
 /// A yes/no option on an approval card ("Second opinion from Codex").
@@ -851,6 +861,14 @@ pub enum ClientMsg {
         /// Build with this spell instead of the planner's (plan limits).
         #[serde(default)]
         spell: Option<String>,
+    },
+    /// Hand a session's work to another tool (`tool`, or the next with
+    /// room): answered with `Spawned` (the new session) or an error.
+    Handover {
+        req: u64,
+        session: SessionId,
+        #[serde(default)]
+        tool: Option<String>,
     },
     /// Which tool new work would start on, by the routing order and plan
     /// limits (answered with `Routed`). `from`: the tool it would use

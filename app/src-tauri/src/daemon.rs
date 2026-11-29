@@ -271,6 +271,25 @@ impl DaemonClient {
         }
     }
 
+    /// Hand a session's work to another tool; returns the new session.
+    pub async fn handover(
+        &self,
+        session: SessionId,
+        tool: Option<String>,
+    ) -> Result<SessionInfo, String> {
+        match self
+            .request(Duration::from_secs(60), |req| ClientMsg::Handover {
+                req,
+                session,
+                tool,
+            })
+            .await?
+        {
+            DaemonMsg::Spawned { session, .. } => Ok(session),
+            other => Err(unexpected(&other)),
+        }
+    }
+
     /// Where new work would start (see `ClientMsg::Route`).
     pub async fn route(
         &self,

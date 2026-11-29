@@ -161,11 +161,15 @@ impl Screen {
 }
 
 impl Screen {
-    /// The bottom `n` rows of the screen (not scrollback) as logical lines,
-    /// trailing blanks dropped.
+    /// The last `n` rows with text on the screen (not scrollback), ending at
+    /// the lowest one that isn't blank, as logical lines.
     pub fn bottom(&self, n: usize) -> Vec<String> {
-        let rows = self.term.grid().screen_lines() as i32;
+        let screen = self.term.grid().screen_lines() as i32;
         let oldest = -(self.term.grid().history_size() as i32);
+        let rows = (0..screen)
+            .rev()
+            .find(|&l| !self.row(l).text.trim().is_empty())
+            .map_or(0, |l| l + 1);
         let mut top = (rows - n as i32).max(0);
         // Start at the beginning of a line that wraps into the first row.
         while top > oldest && self.row(top - 1).wrapped {
@@ -527,8 +531,11 @@ mod tests {
             4,
             "old 1\r\nold 2\r\nold 3\r\nYou've hit your limit\r\n> \r\n",
         );
-        assert_eq!(s.bottom(3), ["You've hit your limit", ">"]);
-        assert_eq!(s.bottom(2), [">"]);
+        assert_eq!(s.bottom(2), ["You've hit your limit", ">"]);
+        assert_eq!(s.bottom(1), [">"]);
+        // Text at the top of an empty screen still counts.
+        let top = screen(20, 10, "You've hit it\r\n> ");
+        assert_eq!(top.bottom(3), ["You've hit it", ">"]);
     }
 
     #[test]

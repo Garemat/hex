@@ -5,6 +5,7 @@ import type { App } from "./app";
 import { activeTab, paneShowing, tabShowing } from "./layout";
 import type { SessionInfo, WorkInfo } from "./protocol";
 import { planPath, reviewPath, verifyPath } from "./workpane";
+import { handoverItems } from "./handover";
 import { basename, cacheRing, fmtDuration, h, hexmark, limitTitle, openMenu, sessionLabel, sessionPlace, stateKey, stateText, tilde, worst } from "./ui";
 
 const COLLAPSED_KEY = "hex.collapsedGroups";
@@ -152,6 +153,7 @@ function row(app: App, s: SessionInfo) {
     e.preventDefault();
     openMenu({ x: e.clientX, y: e.clientY }, [
       { label: "Show", run: () => app.show(s.id) },
+      ...handoverItems(app, s),
       s.state.kind === "exited"
         ? { label: "Remove session", run: () => app.kill(s.id), danger: true }
         : { label: "Kill session", run: () => app.kill(s.id), danger: true },

@@ -6,6 +6,7 @@ import { buildDocPane } from "./docpane";
 import { buildWorkPane } from "./workpane";
 import { activeTab, resizeAt, sizesOf } from "./layout";
 import type { Layout, PaneNode, SessionInfo, SplitNode } from "./protocol";
+import { handoverItems } from "./handover";
 import { cacheRing, contextChip, h, limitTitle, modelChip, hexmark, openMenu, projectName, sessionLabel, stateKey, stateText } from "./ui";
 
 export function renderGrid(stage: HTMLElement, app: App, slide = 0) {
@@ -117,6 +118,7 @@ export function paneHeader(app: App, node: PaneNode, s: SessionInfo): HTMLElemen
     e.preventDefault();
     openMenu({ x: e.clientX, y: e.clientY }, [
       { label: "Close pane", run: () => app.closePane(node.id) },
+      ...handoverItems(app, s),
       s.state.kind === "exited"
         ? { label: "Remove session", run: () => app.kill(s.id), danger: true }
         : { label: "Kill session", run: () => app.kill(s.id), danger: true },

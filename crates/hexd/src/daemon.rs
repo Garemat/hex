@@ -32,8 +32,12 @@ pub struct Daemon {
     /// The assistant's Claude Code conversation, if one is running.
     /// hex's assistant on an agent tool.
     assistant: crate::assistant::Assistant,
-    sessions: Mutex<HashMap<SessionId, Arc<Session>>>,
-    workspace: workspace::Store,
+    pub(crate) sessions: Mutex<HashMap<SessionId, Arc<Session>>>,
+    pub(crate) workspace: workspace::Store,
+    /// Folders a handover is under way in (one at a time each).
+    pub(crate) handing_over: Mutex<std::collections::HashSet<std::path::PathBuf>>,
+    /// Handovers already offered: (session, which stop or episode).
+    pub(crate) offered: Mutex<std::collections::HashSet<(SessionId, String)>>,
     /// Live sessions on disk, for restore after a restart.
     manifest: restore::Manifest,
     /// Session lifecycle events, fanned out to every client.
@@ -107,6 +111,8 @@ impl Daemon {
             socket_addr,
             sessions: Mutex::default(),
             workspace: workspace::Store::load(),
+            handing_over: Mutex::default(),
+            offered: Mutex::default(),
             manifest,
             events,
             limits: Default::default(),
@@ -189,7 +195,7 @@ impl Daemon {
         }
     }
 
-    fn save_manifest(&self) {
+    pub(crate) fn save_manifest(&self) {
         let now = session::now_ms();
         let mut live: Vec<(SessionInfo, (u16, u16), crate::spells::Options)> = self
             .sessions
@@ -310,12 +316,21 @@ impl Daemon {
                     .iter()
                     .filter_map(|s| s.info().agent_session_id)
                     .collect();
+                let now = session::now_ms();
                 for s in sessions {
                     let usage = s.refresh_usage(&taken);
                     let limit = s.check_limit(&daemon.limits);
                     if limit {
                         // Read the tool's limits soon: it has just run out.
                         daemon.read_limits.notify_one();
+                    }
+                    // Stopped at a limit, or a turn just ended near one:
+                    // offer a handover (once each).
+                    let info = s.info();
+                    let turn_just_ended = info.state == hex_protocol::AgentState::Idle
+                        && now.saturating_sub(info.state_since_ms) < 120_000;
+                    if (info.limit.is_some() || turn_just_ended) && !s.is_exited() {
+                        daemon.offer_handover(s.clone());
                     }
                     if usage || limit {
                         daemon.publish(DaemonMsg::SessionUpdated { session: s.info() });
@@ -530,7 +545,19 @@ impl Daemon {
     }
 
     /// Start a session and announce it.
-    pub(crate) fn spawn_session(&self, mut spawn: SpawnRequest) -> Result<SessionInfo, String> {
+    pub(crate) fn spawn_session(&self, spawn: SpawnRequest) -> Result<SessionInfo, String> {
+        self.spawn_as(spawn, Start::new(), true)
+    }
+
+    /// Start a session as `start` (a new id, or one coming back). A plan
+    /// team starts a piece of work only when `new_work` (a handover keeps
+    /// the one it's in).
+    pub(crate) fn spawn_as(
+        &self,
+        mut spawn: SpawnRequest,
+        start: Start,
+        new_work: bool,
+    ) -> Result<SessionInfo, String> {
         // No spell named (a layout pane, a routing rule): the default tool.
         if spawn.spell.trim().is_empty() {
             spawn.spell = self.default_spell_name(spawn.team.is_some())?;
@@ -539,8 +566,7 @@ impl Daemon {
             .spells
             .get(&spawn.spell)
             .ok_or_else(|| format!("unknown spell '{}'", spawn.spell))?;
-        let start = Start::new();
-        let plan_team = spawn.team.as_deref() == Some("plan");
+        let plan_team = new_work && spawn.team.as_deref() == Some("plan");
         let mut extra = self.team_args(&mut spawn, start.id)?;
         crate::adapters::pass_instructions(spell.tool(), spawn.cwd.as_deref(), &mut extra);
         let session = Session::spawn(
@@ -944,6 +970,22 @@ impl Daemon {
             ClientMsg::ListWorks => reply(DaemonMsg::Works {
                 works: self.works.all(),
             }),
+            ClientMsg::Handover { req, session, tool } => {
+                let daemon = self.clone();
+                let tx = tx.clone();
+                tokio::spawn(async move {
+                    let done = daemon
+                        .hand_over(session, tool.as_deref(), crate::handover::Why::Asked)
+                        .await;
+                    let _ = tx.send(match done {
+                        Ok(session) => DaemonMsg::Spawned { req, session },
+                        Err(message) => DaemonMsg::Error {
+                            req: Some(req),
+                            message,
+                        },
+                    });
+                });
+            }
             ClientMsg::Route { req, teams, from } => reply(DaemonMsg::Routed {
                 req,
                 route: self.route_info(teams, from.as_deref()),

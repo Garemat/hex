@@ -45,9 +45,14 @@ export function showApproval(a: Approval) {
       toast(`Couldn't answer: ${e}`);
     });
   };
-  const allow = h("button.btn.primary", { type: "button" }, "Allow");
-  const reject = h("button.btn", { type: "button" }, "Reject");
+  const allow = h("button.btn.primary", { type: "button" }, a.labels?.allow ?? "Allow");
+  const reject = h("button.btn", { type: "button" }, a.labels?.reject ?? "Reject");
   allow.addEventListener("click", () => answer(true));
+  // A choice of hex's own ("Wait"): no reason to give.
+  if (a.labels) reject.addEventListener("click", (e) => {
+    e.stopImmediatePropagation();
+    answer(false);
+  });
   const acts = h("div.appr-acts", {}, reject, allow);
   // Rejecting asks why (optional), so the model can adjust rather than stop.
   const why = h("input.appr-why", { type: "text", placeholder: "Why? (optional; the model sees this)", "aria-label": "Why you're rejecting it" }) as HTMLInputElement;

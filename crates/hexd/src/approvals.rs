@@ -73,6 +73,30 @@ impl Approvals {
             .map(|_| ())
     }
 
+    /// A card that's a choice of hex's own (its buttons say what each
+    /// does); `Ok` for the first.
+    pub async fn ask_labeled(
+        &self,
+        events: &broadcast::Sender<DaemonMsg>,
+        caller: &str,
+        title: String,
+        details: Vec<(String, String)>,
+        labels: hex_protocol::CardLabels,
+        gone: watch::Receiver<bool>,
+    ) -> Result<(), String> {
+        self.card(
+            events,
+            caller,
+            title,
+            details,
+            Vec::new(),
+            Some(labels),
+            gone,
+        )
+        .await
+        .map(|_| ())
+    }
+
     /// [`ask`](Self::ask) with options to tick; returns how they were
     /// answered (a choice left out keeps its starting value).
     pub async fn ask_with(
@@ -82,6 +106,21 @@ impl Approvals {
         title: String,
         details: Vec<(String, String)>,
         choices: Vec<Choice>,
+        gone: watch::Receiver<bool>,
+    ) -> Result<BTreeMap<String, bool>, String> {
+        self.card(events, caller, title, details, choices, None, gone)
+            .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn card(
+        &self,
+        events: &broadcast::Sender<DaemonMsg>,
+        caller: &str,
+        title: String,
+        details: Vec<(String, String)>,
+        choices: Vec<Choice>,
+        labels: Option<hex_protocol::CardLabels>,
         mut gone: watch::Receiver<bool>,
     ) -> Result<BTreeMap<String, bool>, String> {
         let defaults: BTreeMap<String, bool> =
@@ -98,6 +137,7 @@ impl Approvals {
             details,
             expires_ms: crate::session::now_ms() + LAPSE.as_millis() as u64,
             choices,
+            labels,
         };
         let (reply, answer) = oneshot::channel();
         self.pending.lock().insert(id, (approval.clone(), reply));

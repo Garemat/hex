@@ -305,6 +305,8 @@ export interface Approval {
   expires_ms: number;
   /** Options to tick, answered with the approval. */
   choices?: { key: string; label: string; on: boolean }[];
+  /** The buttons' words, for a card that's a choice rather than a permission. */
+  labels?: { allow: string; reject: string } | null;
 }
 
 export const DAEMON_EVENT = "hex://daemon";

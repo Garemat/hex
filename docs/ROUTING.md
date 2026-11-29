@@ -1,7 +1,8 @@
 # Routing by plan limits
 
-Status: steps 1 (readings fixed), 2 (limit stops on screen) and 3
-(routing new work, `routing.rs`) done 2026-11-29; handover (4, 5) is plan, revised after a Codex second opinion and a
+Status: all five steps built 2026-11-29 (readings, limit stops on
+screen, routing new work in `routing.rs`, handover in `handover.rs`, and
+the offers); untested against a real limit stop. Below is the plan, revised after a Codex second opinion and a
 scan of existing tools. Built on the plan limits hexd already reads
 (`limits.rs`, `adapters::Limits`).
 
@@ -221,6 +222,38 @@ authority of instructions. hex builds it from files, at no token cost:
 No diff in the brief: the new agent is in the same worktree and runs
 `git diff` itself, the way `handoff` does. The outgoing agent writes
 nothing.
+
+Built (steps 4 and 5), `handover.rs`:
+
+- `Daemon::hand_over(session, to, why)`: refuses mid-turn and checkers;
+  one per folder; target is `to` or the order's next tool with room
+  (never the same one). The brief (first prompt) comes from files: the
+  first and latest three user messages word for word, the last reply,
+  plan and stage for a piece of work (finish_build / save_plan),
+  `git status --short`, the transcript's path. Then: the work's planner or
+  builder is re-pointed to the new id and the old session's tag cleared
+  (so its exit doesn't move the work on), the old process is killed and
+  waited for (this also ends Claude's own wait), the new one starts in
+  the same folder with the same team (`spawn_as`, no new work for a plan
+  team), panes showing the old session show the new one, and the old
+  session is removed. If the new one won't start, the old one is resumed
+  on its conversation and the work put back.
+- Offers (`offer_handover`, every 2s from the usage loop): a session
+  stopped at a limit (not a model-family one), or idle within 2 minutes
+  of a turn ending on a tool past its switch point, gets one card per
+  stop or episode, with "Hand over to Codex" / "Wait" (or "Not now")
+  buttons (`Approval.labels`), withdrawn once the session moves on.
+  "Wait" is suggested when the window resets within 30 minutes. With
+  fallback `auto` it hands over unless waiting is better; `never` offers
+  nothing. Only when the target has room.
+- App: "Continue on …" in session menus (sidebar, pane header); a toast
+  when a tool that doesn't wait by itself (Codex) has passed its reset.
+- `Screen::bottom` looks at the rows ending at the last one with text,
+  so a stop on a mostly empty screen is still seen.
+
+Not done: grouped cards for several sessions, moving checkers,
+projection by burn rate, and checking the stop wordings against a real
+stop.
 
 ## Out of the first version
 
