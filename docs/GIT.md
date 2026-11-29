@@ -387,3 +387,36 @@ The second opinion (Codex) and the research scan changed the plan.
   each use is approved for the exact operation and target.
 - **Smaller first version.** CI suggestions, caching and a general
   provider layer wait.
+
+## After the code review (Codex, 2026-11-29)
+
+These were fixed:
+
+- **Publishing pushes exactly the commit it checked.** Push after commit
+  still sends a newer commit that arrived while it waited for another
+  push.
+- **Publishing refuses tracked changes that aren't committed.** The
+  checks run in the checkout, so they must see what's published.
+- **A push always asks the remote.** It no longer trusts a tracking ref
+  that may be stale.
+- **Unstaged edits are kept as exact copies**, not as a patch. hex puts
+  a copy back only if nothing else wrote the file while the checks ran;
+  otherwise it says where the copy is.
+- **Checks keep the hook's index.** That's `GIT_INDEX_FILE`, made
+  absolute, so a partial commit's checks see what's being committed.
+- **Pre-push input is read as bytes.** Branches pushed that aren't
+  checked out (`git push --all`) are skipped, and the hook says so.
+- **Publish needs the workflow on**, even when you start it from the
+  work pane.
+- **Admin profiles are never used for publishing.**
+- **Fork PRs are ignored** when looking for a branch's PR on GitHub.
+- **Verify state:**
+  - `finish_build` claims the verify before it waits on anything.
+  - A verify that didn't finish can be retried.
+  - A build that needed verifying and wasn't verified isn't published
+    automatically.
+- **A publish still running when hexd stopped** shows as failed, so it
+  can be retried.
+- **Azure's 4000-character cut** keeps hex's block whole.
+- **Profiles restore the repo's own values exactly**, including empty
+  values and an existing GCM binding.

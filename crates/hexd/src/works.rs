@@ -30,11 +30,21 @@ pub fn role_of(work: &WorkInfo, session: SessionId) -> Option<&'static str> {
 impl Works {
     pub fn load() -> Self {
         let path = crate::workspace::state_dir().map(|d| d.join("works.json"));
-        let list = path
+        let mut list: Vec<WorkInfo> = path
             .as_ref()
             .and_then(|p| std::fs::read(p).ok())
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
+        // A publish that was running when hexd stopped didn't finish.
+        for w in &mut list {
+            if let Some(p) = w.publish.as_mut()
+                && p.state == "publishing"
+            {
+                p.state = "failed".into();
+                p.stage = Some("prepare".into());
+                p.message = Some("hex stopped while publishing this; try again".into());
+            }
+        }
         Self {
             path,
             list: Mutex::new(list),

@@ -206,7 +206,8 @@ impl Daemon {
     /// Publish `work` now if its repo has hex's git workflow on; whether it
     /// started.
     pub(crate) fn auto_publish(self: &Arc<Self>, work: &WorkInfo) -> bool {
-        if !setup::enabled(&work.folder) {
+        // Verification was asked for and didn't pass: the user decides.
+        if !setup::enabled(&work.folder) || (work.verify && !work.verified) {
             return false;
         }
         let daemon = self.clone();
@@ -230,6 +231,9 @@ impl Daemon {
         let work = self.works.get(id).ok_or("there's no such piece of work")?;
         if work.stage != Stage::Done {
             return Err("it isn't built yet".into());
+        }
+        if !setup::enabled(&work.folder) {
+            return Err("hex's git workflow is off for this repo; turn it on first (right-click the project in the sidebar)".into());
         }
         let mut began = false;
         self.update_work(id, None, |w| {
@@ -285,7 +289,13 @@ impl Daemon {
         let result =
             tokio::task::spawn_blocking(move || hex_git::publish::publish(&req, &Settings::load()))
                 .await
-                .map_err(|e| e.to_string())?;
+                .unwrap_or_else(|e| {
+                    Err(hex_git::publish::Failure {
+                        stage: hex_git::publish::Stage::Prepare,
+                        message: format!("publishing stopped unexpectedly: {e}"),
+                        pushed: None,
+                    })
+                });
         let builder = work.builder;
         match result {
             Ok(p) => {

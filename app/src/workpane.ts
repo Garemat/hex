@@ -19,6 +19,7 @@ import { buildDocPane } from "./docpane";
 import type { PaneNode, RouteInfo, SessionInfo, Stage, WorkInfo } from "./protocol";
 import { provider as providerOf } from "./catalog";
 import { cacheRing, contextChip, h, hexmark, modelChip, stateKey, stateText, toast } from "./ui";
+import { gitOn } from "./gitflow";
 
 type Face = "review" | "plan" | "planner";
 /** At "ready", which face each work shows (the review comes first). */
@@ -197,7 +198,8 @@ export function buildWorkPane(app: App, node: PaneNode, w: WorkInfo, focused: bo
       switcher.push(h("span.chip.st-attention", { title: r.note }, "Near its limit"));
     }
   }
-  if (w.stage === "done") switcher.push(...publishControls(w));
+  // Publishing is for repos with hex's git workflow on.
+  if (w.stage === "done" && (w.publish || gitOn(w.repo?.root ?? w.folder))) switcher.push(...publishControls(w));
   const head = h(
     "header.pane-head.work-head",
     { title: w.folder },

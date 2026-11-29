@@ -34,6 +34,13 @@ export function refreshGitStatus(root?: string) {
   for (const r of root ? [root] : [...status.keys()]) load(r);
 }
 
+/** Whether the workflow is on for `root` (false until known). */
+export function gitOn(root: string): boolean {
+  if (!root) return false;
+  load(root);
+  return status.get(root)?.on ?? false;
+}
+
 /** The badge for a project heading, or nothing while it's off. */
 export function gitBadge(root: string): HTMLElement | null {
   if (!root) return null;

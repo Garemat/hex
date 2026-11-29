@@ -1020,12 +1020,33 @@ impl Daemon {
         else {
             return Ok("Noted.".into());
         };
-        if work.stage != Stage::Building {
+        // A verify that didn't finish (built, not verified) can be retried.
+        let unverified = |w: &hex_protocol::WorkInfo| {
+            w.stage == Stage::Done && w.verify && !w.verified && w.verifier.is_none()
+        };
+        if work.stage != Stage::Building && !unverified(&work) {
             return Ok("Noted.".into());
         }
         let info = self.session(&from).map(|s| s.info());
         let spell = info.as_ref().map(|i| i.spell.clone()).unwrap_or_default();
         let policy = self.verify_policy(&spell);
+        // One verify round per build (the fixes for its findings aren't
+        // re-checked: the push checks still run on what's published).
+        let verify = work.verify && !work.verified && policy.missing.is_none();
+        if verify {
+            // Claim it before anything waits, so a second call doesn't
+            // start another verifier.
+            let mut claimed = false;
+            self.update_work(&work.id, None, |w| {
+                if w.stage == Stage::Building || unverified(w) {
+                    w.stage = Stage::Verifying;
+                    claimed = true;
+                }
+            });
+            if !claimed {
+                return Ok("hex is already verifying this build; wait for what it sends.".into());
+            }
+        }
         // What gets verified and published: the commit it finished at.
         let folder = work.folder.clone();
         let commit = tokio::task::spawn_blocking(move || hex_git::git::Git::at(&folder).head())
@@ -1033,9 +1054,7 @@ impl Daemon {
             .ok()
             .flatten();
         let pr_text = pr.unwrap_or_else(|| format!("## Summary\n\n{}", summary.trim()));
-        // One verify round per build (the fixes for its findings aren't
-        // re-checked: the push checks still run on what's published).
-        if !work.verify || work.verified || policy.missing.is_some() {
+        if !verify {
             let Some(work) = self.update_work(
                 &work.id,
                 Some((
@@ -1056,10 +1075,7 @@ impl Daemon {
                 false => "Thanks; hex has marked this work as built.".into(),
             });
         }
-        // Verifying now, before the verifier starts, so a second call
-        // doesn't start another.
         self.update_work(&work.id, None, |w| {
-            w.stage = Stage::Verifying;
             w.built_commit = commit.clone();
             w.pr_text = Some(pr_text.clone());
         });

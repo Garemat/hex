@@ -11,10 +11,7 @@ use crate::{
     settings::{Settings, glob},
 };
 use regex::Regex;
-use std::{
-    io::BufRead,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 
 /// The hex session a command ran in (set in every session hex starts).
 pub const ENV_SESSION: &str = "HEX_SESSION_ID";
@@ -126,7 +123,7 @@ fn pre_commit(ctx: &Ctx) -> i32 {
         }
     };
     let report = checks::run(&jobs, &ctx.root, Phase::Commit);
-    let restored = aside.restore(&ctx.git);
+    let restored = aside.restore(&ctx.git, &ctx.root);
     let text = report.render();
     if !text.is_empty() {
         if report.ok() {
@@ -268,7 +265,7 @@ fn post_commit(ctx: &Ctx) -> i32 {
     let Some(commit) = ctx.git.head() else {
         return 0;
     };
-    match push::push(&ctx.git, &branch, &commit, &[]) {
+    match push::push(&ctx.git, &branch, &commit, true, &[]) {
         Ok(Pushed::Done { branch, .. }) => {
             println!("hex: pushed {branch}");
         }
@@ -313,7 +310,10 @@ fn pre_push(ctx: &Ctx, remote: &str) -> i32 {
     let stdin = std::io::stdin();
     let mut files: Vec<PathBuf> = Vec::new();
     let mut skipped = Vec::new();
-    for line in stdin.lock().lines().map_while(Result::ok) {
+    // Bytes, not UTF-8 lines: an odd ref name mustn't end the loop early.
+    let mut raw = Vec::new();
+    let _ = std::io::Read::read_to_end(&mut stdin.lock(), &mut raw);
+    for line in String::from_utf8_lossy(&raw).lines() {
         let parts: Vec<&str> = line.split_whitespace().collect();
         let [local_ref, local, _remote_ref, remote_sha] = parts[..] else {
             continue;

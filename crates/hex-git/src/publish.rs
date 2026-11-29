@@ -195,6 +195,21 @@ pub fn publish(req: &Request, settings: &Settings) -> Result<Published, Failure>
             ),
         ));
     }
+    // Checks run in the checkout, so it must be what's committed.
+    if let Some(changed) = git
+        .ok(&["status", "--porcelain", "--untracked-files=no"])
+        .filter(|s| !s.trim().is_empty())
+    {
+        let n = changed.lines().count();
+        return Err(fail(
+            Stage::Prepare,
+            format!(
+                "{n} file{} changed but not committed; commit or discard {} first, so the checks see what's published",
+                if n == 1 { " is" } else { "s are" },
+                if n == 1 { "it" } else { "them" }
+            ),
+        ));
+    }
     let remote = git
         .push_remote(&branch)
         .ok_or_else(|| fail(Stage::Prepare, "this repo has no remote to publish to"))?;
@@ -238,7 +253,14 @@ pub fn publish(req: &Request, settings: &Settings) -> Result<Published, Failure>
     }
 
     // Push it (our pre-push step knows it's been checked).
-    let pushed = match push::push(git, &branch, &commit, &[(ENV_CHECKED, commit.as_str())]) {
+    // Exactly the commit that was checked.
+    let pushed = match push::push(
+        git,
+        &branch,
+        &commit,
+        false,
+        &[(ENV_CHECKED, commit.as_str())],
+    ) {
         Ok(Pushed::Done { commit, .. }) => commit,
         Ok(Pushed::Skipped(why)) => return Err(fail(Stage::Push, why)),
         Err(e) => return Err(fail(Stage::Push, e)),
@@ -276,10 +298,12 @@ pub fn publish(req: &Request, settings: &Settings) -> Result<Published, Failure>
 
     // The profile's CLI login.
     let applied = git.local("hex.profile");
+    // Never an admin profile: those are for actions the user approves.
     let profile = applied
         .as_deref()
         .and_then(|p| settings.profiles.get(p))
-        .or_else(|| profile::matched(settings, git).map(|(_, p)| p));
+        .or_else(|| profile::matched(settings, git).map(|(_, p)| p))
+        .filter(|p| !p.admin);
     let provider = scm::provider(host.kind, profile::cli_env(profile));
 
     let existing = provider.find(&host, &branch, &base).map_err(&pr_fail)?;

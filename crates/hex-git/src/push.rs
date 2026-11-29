@@ -59,37 +59,40 @@ fn explain(stderr: &str) -> String {
     first_line(stderr).to_owned()
 }
 
-/// Push `branch`'s `commit` (or a newer commit on the branch, if one
-/// arrived while waiting) to its remote. `env` goes to git (e.g.
-/// [`ENV_CHECKED`]).
-pub fn push(git: &Git, branch: &str, commit: &str, env: &[(&str, &str)]) -> Result<Pushed, String> {
+/// Push `branch`'s `commit` to its remote. After a commit, `newest`
+/// pushes a newer commit on the branch instead, if one arrived while
+/// waiting for another push; publishing pushes exactly what it checked.
+/// `env` goes to git (e.g. [`ENV_CHECKED`]).
+pub fn push(
+    git: &Git,
+    branch: &str,
+    commit: &str,
+    newest: bool,
+    env: &[(&str, &str)],
+) -> Result<Pushed, String> {
     let Some(remote) = git.push_remote(branch) else {
         return Ok(Pushed::Skipped("no remote".into()));
     };
+    // One push per remote branch at a time; without a lock (an odd
+    // filesystem) pushes still work, just unserialised.
     let lock = lock_path(git, &remote, branch).and_then(|p| File::create(p).ok());
     if let Some(f) = &lock {
         let _ = f.lock();
     }
-    // Waiting may have let a newer commit land on the branch: push that.
-    let tip = git
-        .ok(&[
+    let tip = if newest {
+        git.ok(&[
             "rev-parse",
             "--verify",
             "--quiet",
             &format!("refs/heads/{branch}"),
         ])
         .filter(|t| t != commit && git.is_ancestor(commit, t))
-        .unwrap_or_else(|| commit.to_owned());
-    // Already there (someone else pushed it while we waited).
-    let tracking = format!("refs/remotes/{remote}/{branch}");
-    if let Some(remote_tip) = git.ok(&["rev-parse", "--verify", "--quiet", &tracking])
-        && (remote_tip == tip || git.is_ancestor(&tip, &remote_tip))
-    {
-        return Ok(Pushed::Done {
-            branch: branch.to_owned(),
-            commit: tip,
-        });
-    }
+        .unwrap_or_else(|| commit.to_owned())
+    } else {
+        commit.to_owned()
+    };
+    // Always ask the remote: a tracking ref can be stale. A push of what's
+    // already there costs one round trip.
     let refspec = format!("{tip}:refs/heads/{branch}");
     let mut cmd = git.cmd(&["push", "--quiet", "--porcelain", &remote, &refspec]);
     for (k, v) in env {
@@ -155,7 +158,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let git = test_repo(dir.path());
         assert_eq!(
-            push(&git, "feat/x", "abc", &[]).unwrap(),
+            push(&git, "feat/x", "abc", true, &[]).unwrap(),
             Pushed::Skipped("no remote".into())
         );
         git.run(&["remote", "add", "origin", &remote.path().to_string_lossy()])
@@ -163,7 +166,7 @@ mod tests {
         let first = commit(dir.path(), "a");
         let second = commit(dir.path(), "b");
         // Pushing the older commit sends the branch's newer tip.
-        let done = push(&git, "feat/x", &first, &[]).unwrap();
+        let done = push(&git, "feat/x", &first, true, &[]).unwrap();
         assert_eq!(
             done,
             Pushed::Done {
@@ -181,7 +184,7 @@ mod tests {
         // A rewritten branch isn't forced.
         git.run(&["reset", "--quiet", "--hard", &first]).unwrap();
         let other = commit(dir.path(), "c");
-        let err = push(&git, "feat/x", &other, &[]).unwrap_err();
+        let err = push(&git, "feat/x", &other, false, &[]).unwrap_err();
         assert!(err.contains("force-with-lease"), "{err}");
     }
 }

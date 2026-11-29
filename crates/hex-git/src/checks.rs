@@ -528,9 +528,20 @@ fn run_job(j: &Job, phase: Phase) -> Result<(), String> {
         .env("NO_COLOR", "1")
         .env("CLICOLOR", "0")
         .env("TERM", "dumb");
-    // A check runs in its own checkout, not the hook's index.
+    // A check finds its repo from its folder (git's own GIT_DIR is relative
+    // to the hook's). The index stays the hook's, so a partial commit's
+    // checks see what's being committed; made absolute for other folders.
+    let index = std::env::var_os("GIT_INDEX_FILE").map(PathBuf::from);
     for var in crate::git::LOCAL_ENV {
         cmd.env_remove(var);
+    }
+    if let Some(index) = index {
+        let abs = if index.is_absolute() {
+            index
+        } else {
+            std::env::current_dir().unwrap_or_default().join(index)
+        };
+        cmd.env("GIT_INDEX_FILE", abs);
     }
     let mut child = cmd.spawn().map_err(|e| format!("couldn't start: {e}"))?;
     let mut out = child.stdout.take();
@@ -638,13 +649,14 @@ pub fn changed_files(git: &Git, base: Option<&str>, commit: &str) -> Vec<PathBuf
 }
 
 /// While checks run on a commit's staged content, changes that aren't
-/// staged (to staged files) are set aside in a patch and put back after,
-/// the way pre-commit does it. The patch stays in hex's logs folder if it
-/// can't be put back, so nothing is lost.
+/// staged (to staged files) are set aside and put back after. hex keeps
+/// an exact copy of each such file (not a patch), and puts it back only if
+/// nothing else changed the file while the checks ran; otherwise the copy
+/// stays in hex's logs folder and the hook says where.
 pub struct Aside {
-    patch: Option<PathBuf>,
-    root: PathBuf,
-    files: Vec<String>,
+    /// (file in the repo, its copy, the staged blob it was reset to).
+    kept: Vec<(String, PathBuf, String)>,
+    dir: Option<PathBuf>,
 }
 
 impl Aside {
@@ -662,53 +674,65 @@ impl Aside {
             .iter()
             .map(|f| f.to_string_lossy().into_owned())
             .filter(|f| unstaged.contains(f))
+            // A file deleted but not staged as deleted is left as it is.
+            .filter(|f| root.join(f).is_file())
             .collect();
-        let none = Self {
-            patch: None,
-            root: root.to_path_buf(),
-            files: vec![],
-        };
         if files.is_empty() {
-            return Ok(none);
+            return Ok(Self {
+                kept: vec![],
+                dir: None,
+            });
         }
-        let mut args = vec!["diff", "--binary", "--no-color", "--no-ext-diff", "--"];
-        args.extend(files.iter().map(String::as_str));
-        let out = git.output(&args).map_err(|e| e.to_string())?;
-        if !out.status.success() || out.stdout.is_empty() {
-            return Ok(none);
+        let dir = log_path(root, "unstaged").ok_or("no folder to keep unstaged changes in")?;
+        let mut kept = Vec::new();
+        for f in &files {
+            let blob = git
+                .ok(&["rev-parse", &format!(":{f}")])
+                .ok_or_else(|| format!("couldn't read the staged {f}"))?;
+            let copy = dir.join(f);
+            if let Some(parent) = copy.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            std::fs::copy(root.join(f), &copy)
+                .map_err(|e| format!("couldn't keep a copy of {f}: {e}"))?;
+            kept.push((f.clone(), copy, blob));
         }
-        let path =
-            log_path(root, "unstaged.patch").ok_or("no folder to keep unstaged changes in")?;
-        std::fs::write(&path, &out.stdout)
-            .map_err(|e| format!("couldn't save unstaged changes: {e}"))?;
         let mut args = vec!["restore", "--worktree", "--"];
         args.extend(files.iter().map(String::as_str));
         git.run(&args).map_err(|e| e.to_string())?;
         Ok(Self {
-            patch: Some(path),
-            root: root.to_path_buf(),
-            files,
+            kept,
+            dir: Some(dir),
         })
     }
 
+    /// Where the copies are kept, if any were needed.
+    pub fn kept_in(&self) -> Option<&Path> {
+        self.dir.as_deref()
+    }
+
     /// Put the unstaged changes back.
-    pub fn restore(self, git: &Git) -> Result<(), String> {
-        let Some(patch) = &self.patch else {
+    pub fn restore(self, git: &Git, root: &Path) -> Result<(), String> {
+        let Some(dir) = &self.dir else {
             return Ok(());
         };
-        let p = patch.to_string_lossy().into_owned();
-        let out = git
-            .output(&["apply", "--whitespace=nowarn", &p])
-            .map_err(|e| e.to_string())?;
-        if out.status.success() {
-            let _ = std::fs::remove_file(patch);
+        let mut left = Vec::new();
+        for (f, copy, blob) in &self.kept {
+            // Still what the checks were given? Then nothing else wrote it.
+            let now = git.ok(&["hash-object", "--", f]);
+            if now.as_deref() == Some(blob.as_str()) && std::fs::copy(copy, root.join(f)).is_ok() {
+                continue;
+            }
+            left.push(f.clone());
+        }
+        if left.is_empty() {
+            let _ = std::fs::remove_dir_all(dir);
             Ok(())
         } else {
-            let _ = &self.root;
             Err(format!(
-                "couldn't put your unstaged changes to {} back; they're saved in {}",
-                self.files.join(", "),
-                tilde(patch)
+                "{} changed while the checks ran, so your unstaged edits weren't put back; copies are in {}",
+                left.join(", "),
+                tilde(dir)
             ))
         }
     }
@@ -812,11 +836,53 @@ mod tests {
         }];
         let report = run(&jobs, root, Phase::Commit);
         assert!(report.ok(), "{}", report.render());
-        aside.restore(&git).unwrap();
+        aside.restore(&git, root).unwrap();
         assert_eq!(
             std::fs::read_to_string(root.join("a.txt")).unwrap(),
             "one\nunstaged\n"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_edit_made_while_checks_run_is_never_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let git = test_repo(root);
+        std::fs::write(root.join("a.txt"), "one\n").unwrap();
+        git.run(&["add", "a.txt"]).unwrap();
+        std::fs::write(root.join("a.txt"), "one\nmine\n").unwrap();
+        let aside = Aside::take(&git, root, &staged_files(&git)).unwrap();
+        let kept_in = aside.kept_in().unwrap().to_path_buf();
+        // Something writes the file while the checks run.
+        std::fs::write(root.join("a.txt"), "theirs\n").unwrap();
+        let err = aside.restore(&git, root).unwrap_err();
+        assert!(err.contains("a.txt changed while the checks ran"), "{err}");
+        assert_eq!(
+            std::fs::read_to_string(root.join("a.txt")).unwrap(),
+            "theirs\n"
+        );
+        // And the unstaged edit is still kept.
+        let kept = walk(&kept_in);
+        assert!(
+            kept.iter()
+                .any(|p| std::fs::read_to_string(p).ok().as_deref() == Some("one\nmine\n")),
+            "{kept:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    fn walk(dir: &Path) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                out.extend(walk(&p));
+            } else {
+                out.push(p);
+            }
+        }
+        out
     }
 
     // The checks are `sh` commands.

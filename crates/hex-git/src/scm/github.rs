@@ -50,18 +50,28 @@ impl Provider for GitHub {
                 s("--state"),
                 s("open"),
                 s("--json"),
-                s("number,url,body"),
+                s("number,url,body,headRepositoryOwner,isCrossRepository"),
                 s("--limit"),
-                s("1"),
+                s("20"),
             ],
             None,
         )?;
         let list: Value = serde_json::from_str(&out).map_err(|e| format!("gh: odd answer: {e}"))?;
-        Ok(list.as_array().and_then(|a| a.first()).map(|p| Pr {
-            number: p["number"].as_u64().unwrap_or(0),
-            url: p["url"].as_str().unwrap_or_default().to_owned(),
-            body: p["body"].as_str().unwrap_or_default().to_owned(),
-        }))
+        // `--head` matches the branch name in forks too: only this repo's.
+        let ours = |p: &&Value| {
+            p["isCrossRepository"].as_bool() != Some(true)
+                && p["headRepositoryOwner"]["login"]
+                    .as_str()
+                    .is_none_or(|o| o.eq_ignore_ascii_case(&r.owner))
+        };
+        Ok(list
+            .as_array()
+            .and_then(|a| a.iter().find(ours))
+            .map(|p| Pr {
+                number: p["number"].as_u64().unwrap_or(0),
+                url: p["url"].as_str().unwrap_or_default().to_owned(),
+                body: p["body"].as_str().unwrap_or_default().to_owned(),
+            }))
     }
 
     fn create(&self, r: &Remote, pr: &Open) -> Result<Pr, String> {

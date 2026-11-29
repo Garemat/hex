@@ -127,6 +127,15 @@ impl Git {
         self.ok(&["config", "--local", "--get", key])
     }
 
+    /// The repo's own value, empty included.
+    pub fn local_raw(&self, key: &str) -> Option<String> {
+        let out = self.output(&["config", "--local", "--get", key]).ok()?;
+        out.status.success().then(|| {
+            let v = String::from_utf8_lossy(&out.stdout).into_owned();
+            v.strip_suffix('\n').map(str::to_owned).unwrap_or(v)
+        })
+    }
+
     pub fn local_all(&self, key: &str) -> Vec<String> {
         self.ok(&["config", "--local", "--get-all", key])
             .map(|s| s.lines().map(str::to_owned).collect())

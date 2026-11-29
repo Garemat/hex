@@ -61,13 +61,27 @@ fn refname(branch: &str) -> String {
 /// The description cut to Azure's limit, keeping hex's block (at the end)
 /// whole where it can.
 pub fn fit(body: &str) -> String {
-    if body.chars().count() <= MAX_DESCRIPTION {
+    let len = |t: &str| t.chars().count();
+    if len(body) <= MAX_DESCRIPTION {
         return body.to_owned();
     }
-    let note = "\n\n_(cut to fit Azure DevOps' 4000-character limit)_";
-    let keep = MAX_DESCRIPTION - note.chars().count();
-    let cut: String = body.chars().take(keep).collect();
-    format!("{cut}{note}")
+    let note = "\n\n_(cut to fit Azure DevOps' 4000-character limit)_\n\n";
+    let take = |t: &str, n: usize| t.chars().take(n).collect::<String>();
+    // Cut the text before hex's block, so the block (and its end marker)
+    // stays whole and later updates find it.
+    if let (Some(a), Some(b)) = (body.find(crate::body::START), body.find(crate::body::END))
+        && b > a
+    {
+        let block = &body[a..b + crate::body::END.len()];
+        let after = &body[b + crate::body::END.len()..];
+        let room = MAX_DESCRIPTION.saturating_sub(len(block) + len(after) + len(note));
+        if room > 0 {
+            return format!("{}{note}{block}{after}", take(&body[..a], room).trim_end());
+        }
+        return take(block, MAX_DESCRIPTION);
+    }
+    let note = note.trim_end();
+    format!("{}{note}", take(body, MAX_DESCRIPTION - len(note)))
 }
 
 /// `az` joins each value given to `--description` with a line break, so
@@ -196,6 +210,20 @@ mod tests {
         assert_eq!(args, vec!["--description", "## Summary", " ", "Done."]);
         let long = "x".repeat(5000);
         assert_eq!(fit(&long).chars().count(), MAX_DESCRIPTION);
+        // hex's block survives the cut whole.
+        let body = format!(
+            "{}\n\n{}\nfacts\n{}\n",
+            "y".repeat(5000),
+            crate::body::START,
+            crate::body::END
+        );
+        let cut = fit(&body);
+        assert!(cut.chars().count() <= MAX_DESCRIPTION);
+        assert!(cut.contains(&format!(
+            "{}\nfacts\n{}",
+            crate::body::START,
+            crate::body::END
+        )));
     }
 
     #[test]

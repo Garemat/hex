@@ -105,9 +105,7 @@ pub fn apply(git: &Git, settings: &Settings, name: &str, profile: &Profile) -> A
     clear(git);
     let set = |key: &str, value: &str| {
         // Keep what the repo had, to put back when the profile goes.
-        if let Some(old) = git.local(key) {
-            let _ = git.add_local("hex.was", &format!("{key}\t{old}"));
-        }
+        keep(git, key);
         if git.set_local(key, value).is_ok() {
             let _ = git.add_local("hex.wrote", key);
         }
@@ -137,6 +135,8 @@ pub fn apply(git: &Git, settings: &Settings, name: &str, profile: &Profile) -> A
             set("credential.https://dev.azure.com.useHttpPath", "true");
         }
         for org in orgs {
+            // A binding the repo already had comes back with `clear`.
+            keep(git, &format!("credential.azrepos:org/{org}.username"));
             let ok = std::process::Command::new(GCM)
                 .args(["azure-repos", "bind", "--local", &org, user])
                 .current_dir(git.dir())
@@ -161,17 +161,29 @@ pub fn apply(git: &Git, settings: &Settings, name: &str, profile: &Profile) -> A
 }
 
 /// Take out what hex wrote for a profile.
+/// Note `key`'s value before hex changes it (JSON, so empty and
+/// multi-line values survive), once.
+fn keep(git: &Git, key: &str) {
+    let Some(old) = git.local_raw(key) else {
+        return;
+    };
+    let prefix = format!("{key}\t");
+    if git
+        .local_all("hex.was")
+        .iter()
+        .any(|w| w.starts_with(&prefix))
+    {
+        return;
+    }
+    let value = serde_json::to_string(&old).unwrap_or_default();
+    let _ = git.add_local("hex.was", &format!("{prefix}{value}"));
+}
+
 pub fn clear(git: &Git) {
     for key in git.local_all("hex.wrote") {
         git.unset_local(&key);
     }
     git.unset_local("hex.wrote");
-    for was in git.local_all("hex.was") {
-        if let Some((key, value)) = was.split_once('\t') {
-            let _ = git.set_local(key, value);
-        }
-    }
-    git.unset_local("hex.was");
     for org in git.local_all("hex.bound") {
         let _ = std::process::Command::new(GCM)
             .args(["azure-repos", "unbind", "--local", &org])
@@ -180,6 +192,14 @@ pub fn clear(git: &Git) {
             .output();
     }
     git.unset_local("hex.bound");
+    // What the repo had before, bindings included.
+    for was in git.local_all("hex.was") {
+        if let Some((key, value)) = was.split_once('\t') {
+            let value = serde_json::from_str::<String>(value).unwrap_or_else(|_| value.to_owned());
+            let _ = git.set_local(key, &value);
+        }
+    }
+    git.unset_local("hex.was");
     git.unset_local("hex.profile");
 }
 
@@ -303,6 +323,20 @@ mod tests {
         assert_eq!(git.local("hex.profile").unwrap(), "other");
         clear(&git);
         assert!(git.local("hex.profile").is_none());
+        // An empty value the repo set itself comes back too.
+        git.set_local("user.signingkey", "").unwrap();
+        apply(
+            &git,
+            &s,
+            "work",
+            &Profile {
+                signing_key: Some("/k".into()),
+                ..s.profiles["work"].clone()
+            },
+        );
+        assert_eq!(git.local("user.signingkey").unwrap(), "/k");
+        clear(&git);
+        assert_eq!(git.local_raw("user.signingkey").as_deref(), Some(""));
         // The repo's own values come back.
         assert_eq!(git.local("user.email").unwrap(), "test@example.com");
         assert_eq!(git.local("user.name").unwrap(), "Test");
