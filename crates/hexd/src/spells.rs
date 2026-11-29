@@ -549,6 +549,8 @@ mod tests {
         );
     }
 
+    // The wrapper is `/bin/sh`, which Windows has no copy of.
+    #[cfg(unix)]
     #[test]
     fn wrappers_name_their_tool_and_missing_tools_are_not_offered() {
         let file: SpellsFile = toml::from_str(
