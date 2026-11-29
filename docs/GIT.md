@@ -1,241 +1,343 @@
 # Git workflow in hex
 
-hex runs the git workflow itself, so it works the same whichever tool
-(Claude Code, Codex, a person) makes the commit: hooks, local checks,
-pushing, opening a PR, and the account each repo uses.
+hex runs the git workflow itself, the same whichever tool (Claude Code,
+Codex, a person) does the git work:
 
-Rule for everything here: **quiet on success, loud on failure.** A step
-that passes prints one line (`hex: pushed feat/x`, `hex: 3 checks
-passed`) or nothing. A step that fails prints the first lines that matter
-and the path to the full log, then fails the hook with a non-zero exit.
-An agent reading the output then knows what happened and doesn't repeat
-or second-guess it.
+- the accounts a repo uses;
+- pushing and opening a PR;
+- hooks;
+- local checks.
 
-## 1. Hooks: one dispatcher, and repo hooks still run
+**Quiet on success, loud on failure.** A step that passes prints one
+line (`hex: pushed feat/x`, `hex: 3 checks passed`) or nothing. A
+failing step prints, for each failed check, its name, the first lines
+that matter and the path to its log. A failing hook then exits non-zero.
+An agent reading the output knows what happened and doesn't repeat or
+second-guess it.
 
-- hex sets the global `core.hooksPath` to `~/.local/share/hex/hooks`
-  (this replaces the hooks in `~/.git-templates`). Each file there is
-  a short script that runs `hex-hook <name> "$@"`.
-- `hex-hook` works without hexd running, since commits made outside hex
-  still need the hooks. It reads hex's settings straight from the files.
-- For every hook, the dispatcher first runs the **repo's own hook**, then
-  hex's steps. The repo's hook is one of:
-  - `.git/hooks/<name>`, which is what git would have run. Worktrees use
-    the common git dir.
-  - the hooks dir the repo set itself. A repo-local `core.hooksPath`
-    wins over the global one (husky sets `.husky`, for example), so when
-    hex opens a project with one, it records it as `hex.repoHooks` and
-    points the local setting at hex. If something like `npm install`
-    resets it later, hex notices the next time it opens the project and
-    takes it back.
-  - frameworks that install into `.git/hooks` (pre-commit, lefthook) are
-    covered by the first case.
-- If the repo's hook fails, the git action fails, as it would have
-  without hex. hex never skips a repo hook.
+**The gate is publication, not the commit.** Agents get round commit
+hooks (`--no-verify`, `-c core.hooksPath=`, `HUSKY=0`), and some git
+paths never run them (rebase, cherry-pick, fast-forward). So commit
+hooks are there to help the agent: they catch problems early and
+cheaply. What hex guarantees is that hex itself pushes for a PR and opens
+the PR, and runs the push checks against the exact commit it publishes,
+before publishing it.
 
-hex's steps:
+Changes after the second opinion (Codex) and the research scan are
+noted at the end.
 
-| Hook | Step | Default |
-|---|---|---|
-| `pre-commit` | Refuse commits on protected branches (`main`, `master`, set per project) | on |
-| `pre-commit` | Fast checks (below) | on |
-| `commit-msg` | Conventional-commit subject, ≤ 72 chars | on |
-| `prepare-commit-msg` | Add `Co-Authored-By:` for the agent in this session | on |
-| `post-commit` | Push the branch. Report if the commit skipped the checks | on |
-| `pre-push` | Slower checks (below) | on |
+## 1. Accounts
 
-- The co-author line comes from `HEX_COAUTHOR`, which hex sets when it
-  starts a session (for example, `Claude Opus 5.5 <noreply@anthropic.com>`,
-  or Codex's equivalent). A commit made in a plain shell has no session,
-  so it gets no line. If the line is already in the message, hex leaves
-  it alone.
-- The push in `post-commit` skips protected branches and rebases in
-  progress. If it fails it says so (`hex: push failed: …`), but the
-  commit stands. On success it prints `hex: pushed <branch>`.
-- Every run is recorded in the ledger. hexd shows failures on the
-  session's pane, so a failure doesn't only sit in an agent's
-  scrollback.
-
-## 2. Local checks
-
-Two sources:
-
-- **Built-in rules by file type**, which only run when the tool is
-  installed and only for the files the commit or push touches:
-
-  | Files | pre-commit | pre-push |
-  |---|---|---|
-  | `*.tf`, `*.tfvars` | `terraform fmt -check` | `terraform validate`, `tflint` |
-  | `*.rs` | `cargo fmt --check` | `cargo clippy -- -D warnings` |
-  | `*.ts`, `*.js` | `prettier --check` (if the repo has a config) | `eslint`, `tsc --noEmit` |
-  | `*.py` | `ruff format --check` | `ruff check` |
-  | `*.sh` | | `shellcheck` |
-  | `*.yml`, `*.yaml` | | `yamllint` (if the repo has a config) |
-  | Azure Pipelines or GitHub Actions files | | parse check |
-
-  Each rule can be turned off, or changed, per project.
-- **Project checks** written in settings (`[[git.checks]]` with `name`,
-  `run`, `when = "commit" | "push"`, an optional `files` glob, and an
-  optional `dir`). hex can suggest them from the CI file
-  (`azure-pipelines.yml`, `.github/workflows/*.yml`) by finding steps it
-  recognises: terraform, lint, fmt, test commands. You confirm them once.
-  hex doesn't re-read the pipeline on every run, since templates,
-  matrices and `${{ }}` / `$(var)` expressions don't run locally.
-
-How checks run:
-
-- **Against what's being committed.** pre-commit checks the staged
-  snapshot, exported to a temporary tree, not the working tree. pre-push
-  checks the pushed commit.
-- **Cached by tree hash.** A tree that already passed isn't checked
-  again (for example, after an amend with no file changes, or a push
-  right after a commit).
-- **Time-boxed.** pre-commit aims for under 10s. Anything slow belongs in
-  pre-push.
-- **Never interactive.** Checks run with stdin closed.
-- **Output.** On success: `hex: 4 checks passed`. On failure: each
-  failed check's name, its first ~20 lines of output (ANSI stripped),
-  and `full log: ~/.local/share/hex/logs/<repo>/<hash>.log`.
-- **`--no-verify`.** pre-commit writes a marker for the tree it passed.
-  `post-commit` reports `hex: this commit skipped the checks
-  (--no-verify)` when the marker for the new commit's tree is missing,
-  and the ledger records it.
-
-## 3. Accounts
-
-Two accounts on the same host (a standard and an admin login on
-`dev.azure.com`, say) is the case to get right. Rewriting the remote
-URLs is flaky, so hex doesn't touch remotes.
-
-A **profile** says, for one account:
+The case to get right: two accounts on one host, a standard and an
+admin login on `dev.azure.com`. hex never rewrites remotes.
 
 ```toml
 [git.profiles.work]
 name = "…"
 email = "…"
-signing_key = "~/.ssh/work_signing.pub"   # optional
-ssh_key = "~/.ssh/id_work"                 # optional, for SSH remotes
-https_user = "me@company.com"              # the login git asks the credential helper for
-az_config = "~/.azure-work"                # AZURE_CONFIG_DIR for `az`
-gh_config = "~/.config/gh-work"            # GH_CONFIG_DIR for `gh`
+signing = "ssh"                            # sets gpg.format; signing itself stays on
+signing_key = "~/.ssh/work_signing.pub"
+ssh_key = "~/.ssh/id_work"                 # SSH remotes only
+azure_user = "me@company.com"              # Git Credential Manager account, bound per repo
+az_config = "~/.config/hex/az/work"        # AZURE_CONFIG_DIR for `az`
+gh_config = "~/.config/hex/gh/work"        # GH_CONFIG_DIR for `gh`
 
 [git.profiles.work-admin]
-https_user = "admin-me@company.com"
-az_config = "~/.azure-work-admin"
-admin = true                               # used only when you ask, per action
+azure_user = "admin-me@company.com"
+az_config = "~/.config/hex/az/work-admin"
+admin = true
 
 [[git.match]]
-folder = "~/work/**"                       # or remote = "dev.azure.com/company/**"
+remote = "dev.azure.com/company/**"        # or folder = "~/work/**"
 profile = "work"
 ```
 
-- **How it's applied.** When hex opens a project, it writes the matched
-  profile into the repo's local config:
-  - `user.name` and `user.email`;
-  - `user.signingkey`;
-  - `credential.<host>.username` and `credential.<host>.useHttpPath`,
-    so the credential helper (Git Credential Manager, for Azure DevOps)
-    picks that account for this repo and no other;
-  - `core.sshCommand` with `-i <ssh_key> -o IdentitiesOnly=yes`.
+- **When.** hex applies a profile when you turn hex's git workflow on
+  for a repo (see section 2). It writes to the repo's local config,
+  which linked worktrees share. Every git command in the repo then uses
+  it, inside or outside hex:
+  - `user.name`, `user.email`, `gpg.format` and `user.signingkey`;
+  - `core.sshCommand` with `-i <ssh_key> -o IdentitiesOnly=yes`;
+  - for Azure DevOps over HTTPS, `credential.useHttpPath=true` and
+    `git credential-manager azure-repos bind --local <org> <azure_user>`.
 
-  Repo-local config is used by every git command run in the repo,
-  inside or outside hex, by agents and hooks. Worktrees share it.
-- **CLIs.** hex sets `AZURE_CONFIG_DIR` and `GH_CONFIG_DIR` when it
-  starts a session there, and when it runs `az` or `gh` itself, so each
-  account keeps its own CLI login. hex never reads a token. You log in
-  once per profile, in a hex terminal (`az login`, `gh auth login`).
-- **Admin.** An admin profile is never matched to a folder. hex uses it
-  only for actions you allow it for (merge, approve, change policies),
-  and asks every time.
-- **Checks.** The project panel shows which profile a repo uses. hex
-  warns when the repo's resolved `user.email` or credential username
-  doesn't match the profile, for example when something else changed
-  the repo config.
+  `bind` is Git Credential Manager's own way to choose an account per
+  repo. GCM keeps one credential per `dev.azure.com/<org>`, so
+  `useHttpPath` on its own can't tell two accounts in one org apart.
+  `user.email` has no effect on which account it picks.
+
+  hex records what it wrote (`hex.profile` and the keys). Switching
+  profiles removes the old profile's values before writing the new ones.
+- **CLIs.** hex runs `az` and `gh` itself, with the profile's
+  `AZURE_CONFIG_DIR` / `GH_CONFIG_DIR` on that command only. It clears
+  inherited `GH_TOKEN`, `GH_ENTERPRISE_TOKEN` and `AZURE_DEVOPS_EXT_PAT`
+  so the profile's login is the one used. It never uses `gh auth
+  switch`, since that changes global state and races. hex never reads a
+  token. You log in once per profile from a hex terminal that hex opens
+  with that profile's config dir set.
+- **Admin.**
+  - An admin profile is never matched to a repo, and its config dirs
+    never go into an agent's or a hook's environment.
+  - hexd uses it only for actions you allowed it for (merge, approve,
+    policies).
+  - Each use goes through an approval card naming the operation and
+    the target, whatever `confirm` is set to. hex checks the target
+    again just before it runs the action.
+- **Checks.** The project panel shows the profile. hex warns when the
+  resolved `user.email`, the GCM binding (`azure-repos list`) or the CLI
+  account (`gh api user`, `az account show`) doesn't match the profile.
+  The CLI check runs once per profile per day, and again after a
+  failure.
+
+## 2. Hooks, from git config
+
+Git 2.54 added hooks set in config. Git 2.56 is installed, and testing
+it in a scratch repo showed:
+
+- a config hook runs alongside the repo's `.git/hooks` script;
+- it also runs alongside a husky-style local `core.hooksPath`;
+- `--no-verify` skips all of them.
+
+So hex doesn't take over `core.hooksPath`. It doesn't copy or rename
+the repo's hooks either, and pre-commit and lefthook still install
+normally.
+
+- **Turned on per repo.** On the project panel, "Use hex's git
+  workflow" writes hex's hooks into that repo's local config:
+
+  ```ini
+  [hook "hex-commit"]
+      event = pre-commit
+      command = hex-hook pre-commit
+  ```
+
+  It does the same for `commit-msg`, `prepare-commit-msg`, `post-commit`
+  and `pre-push`. Repos you don't turn on are untouched. A global
+  default can come later.
+- **Your old template hooks.** The `pre-commit` and `post-commit` from
+  `~/.git-templates` were copied into each repo at `git init` or clone.
+  When it turns a repo on, hex recognises its own earlier
+  copies by their contents, moves them to `.git/hooks/*.hex-old`, and
+  says so. Otherwise the push would run twice. hex also offers to
+  empty `~/.git-templates/hooks`.
+- **`hex-hook`** runs without hexd, since commits are also made outside
+  hex. It reads hex's settings files directly.
+  - It keeps git's environment when it queries the same repo, so
+    `GIT_INDEX_FILE` and the like still point at the right index.
+  - It clears `git rev-parse --local-env-vars` before running git in
+    any other checkout.
+  - It records each run in `~/.local/share/hex/git-events.jsonl`. hexd
+    reads that file, shows failures on the session's pane, and adds them
+    to the work's ledger.
+
+Steps:
+
+| Hook | Step |
+|---|---|
+| `pre-commit` | Refuse protected branches (`main`, `master`, set per repo). Run the commit checks (section 3) |
+| `commit-msg` | Conventional-commit subject, at most 72 characters |
+| `prepare-commit-msg` | Add `Co-Authored-By:` from `HEX_COAUTHOR`, unless the line is already there |
+| `post-commit` | Push (rules below) |
+| `pre-push` | Push checks for each pushed ref (section 3) |
+
+- **Co-author line.** hex sets `HEX_COAUTHOR` in a session's terminal
+  environment, so every git command that session runs has it. hex adds
+  the line only to commits made from a session. It's a record of which
+  agent made the commit, not a claim of identity.
+  `prepare-commit-msg` still runs with `--no-verify`, so the line is
+  added either way. Claude Code may add its own line (its
+  `attribution.commit` setting); hex leaves a matching line alone.
+- **Push after commit** (on by default, per repo):
+  - skips protected branches, a detached HEAD, and a rebase, merge,
+    cherry-pick or bisect in progress;
+  - pushes the commit it was called for, not whatever the branch points
+    to by then;
+  - takes a lock per remote and branch, across processes, so two
+    worktrees of one repo pushing the same branch go one at a time;
+  - if a newer commit arrives while one is waiting, pushes once for the
+    newest commit;
+  - never forces;
+  - on success prints `hex: pushed <branch>`;
+  - on failure prints `hex: push failed: <one line>`, and the commit
+    still stands.
+
+## 3. Checks
+
+Two sources, both run only on the files a commit or push touches:
+
+- **Built-in rules by file type**, each run only when the tool is
+  installed, from the nearest folder with the tool's project file.
+  Any rule can be turned off or changed per repo.
+
+  | Files | Commit | Push |
+  |---|---|---|
+  | `*.tf`, `*.tfvars` (folder with `.tf` files) | `terraform fmt -check` | `terraform validate` (if `.terraform/` exists), `tflint` |
+  | `*.rs` (`Cargo.toml`) | `cargo fmt --check` | `cargo clippy -- -D warnings` |
+  | `*.ts`, `*.js` (`package.json`) | `prettier --check` (if configured) | `eslint`, `tsc --noEmit` (if configured) |
+  | `*.py` | `ruff format --check` | `ruff check` |
+  | `*.sh` | | `shellcheck` |
+  | `*.yml`, `*.yaml` | | `yamllint` (if configured) |
+
+- **Repo checks** in settings: `[[git.checks]]` with `name`, `run`,
+  `when = "commit" | "push"`, `files` (glob) and `dir`.
+
+How they run:
+
+- **Commit checks look at what's staged.** If you've staged only part
+  of a file, hex keeps your unstaged changes aside and puts them back
+  afterwards. It uses hk's approach and copes with intent-to-add files.
+  Checks never stage files; any fixing is left to the agent.
+- **Push checks** look at each pushed commit. A deleted branch is
+  skipped, and the `<local> <sha> <remote> <sha>` lines from git give
+  the range.
+- **Time and input.** Checks run with stdin closed and an editor that
+  does nothing. Commit checks aim for under 10 seconds in total, and
+  anything slow belongs in push.
+- **Output.** On success, one line. On failure, each failed check's name
+  and first ~20 lines (ANSI and anything token-like removed), and a log
+  path that is unique for each run.
+- **Checks run repo code.** Clippy runs `build.rs`, eslint loads plugins,
+  and repo checks are commands from the repo. They run only in repos you
+  turned hex on for, which is that trust decision. Copying the staged
+  files to another folder doesn't isolate them.
+
+**Later:** suggesting repo checks from `azure-pipelines.yml` and
+`.github/workflows/*.yml`, by pulling out `script:`, `bash:` and `run:`
+steps. Runner.Server already expands Azure templates locally, and its
+template and `extends` handling is worth borrowing over writing our own.
+Also later: caching passes, keyed by check, phase, config and toolchain
+as well as the tree.
 
 ## 4. Pull requests (GitHub, Azure DevOps)
 
-Each provider is an adapter over its CLI, so hexd holds no
-credentials:
+hexd runs each provider's CLI, so it never holds a credential. Every
+argument is passed explicitly; nothing is left to the CLI to guess.
 
-| | GitHub | Azure DevOps |
+| | GitHub (`gh`) | Azure DevOps (`az`, with the `azure-devops` extension) |
 |---|---|---|
-| CLI | `gh` | `az` with the `azure-devops` extension |
-| Found from | `github.com` remotes, or set per host | `dev.azure.com/…` and `*.visualstudio.com` remotes, or set per host |
-| Open | `gh pr create --draft` | `az repos pr create --draft` |
-| Find for branch | `gh pr view <branch>` | `az repos pr list --source-branch` |
-| Update | `gh pr edit` | `az repos pr update` |
-| Repo template | `.github/pull_request_template.md` (and `docs/`, root) | `.azuredevops/pull_request_template.md` (and `.vsts/`, `docs/`, root, and `…/branches/<target>.md`) |
+| Found from | `github.com` remotes, or set per host | `dev.azure.com/<org>/<project>/_git/<repo>` and `<org>.visualstudio.com` remotes |
+| Find | `gh pr list --repo R --head B --base T --state open --json …` | `az repos pr list --org --project --repository --source-branch --target-branch --status active` |
+| Open | `gh pr create --repo R --head B --base T --draft --title … --body-file …` | `az repos pr create --org --project --repository --source-branch --target-branch --draft true --title … --description … --work-items …` |
+| Update | `gh pr edit N --body-file …` | `az repos pr update --id N --description …` |
+| Template | `.github/pull_request_template.md`, `docs/`, root | `.azuredevops/`, `.vsts/`, `docs/`, root; `…/pull_request_template/branches/<target>.md` wins |
 
-More providers (GitLab via `glab`, Gitea and Forgejo via `tea`,
-Bitbucket) implement the same trait later.
+Neither CLI fills in a template, so hex reads it from the target
+branch. More providers (GitLab, Gitea and Forgejo, Bitbucket) get
+added the same way when they're needed. There's no general provider
+layer until there's a third.
 
-**What's fixed and what the agent writes.** hex fills in the facts
-itself:
+**What's fixed and what the agent writes.** hex fills in:
 
-- title, from the branch's commits (a single commit's subject, or the
-  plan's title);
-- source and target branch;
-- the commits;
-- the diffstat;
-- the plan's revision;
-- the verify and review results;
-- linked work items, from the plan, the branch name or the commits
-  (`AB#123`).
+- title;
+- branches;
+- commits;
+- diffstat;
+- plan revision;
+- verify result;
+- work items (`AB#123` from the plan, the branch or the commits).
 
-The agent writes only the template's prose sections (summary, testing,
-risks), and returns them as fields through the `finish_build` tool,
-which already takes a summary. The agent already has the context, so
-this costs no extra session. hex puts the fields into the repo's
-template, or into hex's default template when the repo has none. A
-section the agent left empty stays as the template wrote it.
+The agent writes only the template's prose (summary, testing, risks).
+The prose comes from fields on `finish_build`, which already takes a
+summary, so it needs no extra session. The template's headings are the
+slots. A section the agent leaves empty keeps the template's text.
 
-**When.** Automatic, at the end of the work flow:
+hex's part of the body sits between `<!-- hex -->` and `<!-- /hex -->`.
+An update rewrites only that part, so anything you added to the PR
+stays.
 
-`plan → (plan review) → build → verify → (fixes → verify) → push + PR`
+**Publishing.**
 
-- A PR opens as a draft when the work reaches Done and every verify
-  finding is closed. If one already exists for the branch, hex updates
-  it instead of opening another, so a later round of fixes updates the
-  same PR.
-- **Without a plan.** Ask in any session ("open a PR"). The agent calls
-  an `open_pr` tool with the same prose fields, and hex does the rest.
-- Pushing and opening a PR are things you asked for, so they don't need
-  their own approval card. Merging, approving, and anything as an admin
-  profile do.
-- Output to the agent is one line: `hex: opened draft PR #123 <url>`
-  or `hex: updated PR #123`.
+1. Pin the work's worktree, commit and plan revision.
+2. Run the push checks on that commit.
+3. Push it, with the branch lock.
+4. Find the open PR for this source and target. Open one if there
+   isn't one. If opening fails because one now exists, find it again.
+5. Record the result on the work.
+
+A step that fails can be retried, and the work shows where it stopped
+("pushed, PR not opened: …"). The agent sees one line: `hex: opened
+draft PR #123 <url>` or `hex: updated PR #123`.
+
+**When.** At the end of the work flow:
+
+```
+plan → (plan review) → build → verify → (fixes → verify) → publish
+```
+
+- A work is published once it's built and verified clean at the
+  commit hex pinned. That depends on fixes to verify's state, which
+  come first:
+  - a verifier that errors doesn't count as verified;
+  - findings mean verify runs again after the fix;
+  - a `finish_build` call during a verify doesn't start a second one;
+  - a new commit after verify means verify runs again.
+- **Without a plan.** Ask in any session ("open a PR"). The session
+  calls `open_pr` with the prose fields. hex resolves the repo,
+  branches and profile itself, from the session's folder, and never from
+  what the agent wrote.
+- Pushing and opening a draft are what you asked for, so they get no
+  card. Merging, approving, and anything as an admin profile always get
+  one.
 
 ## 5. Workflow text
 
-The conventions agents should follow (commit format, branch names,
-"don't push yourself, the hook does it") are written once in hex
-settings. hex adds them to every agent it starts, so CLAUDE.md and
-AGENTS.md don't need to repeat them. The defaults say what hex already
-does for the agent ("hex pushes after each commit; you'll see `hex:
-pushed …`"), which stops agents pushing again or worrying about
-nothing being staged.
+The conventions agents follow (commit format, branch names, "hex pushes
+after each commit, you'll see `hex: pushed …`, don't push yourself") are
+written once in settings. hex adds them to every agent it starts,
+instead of repeating them in each CLAUDE.md and AGENTS.md. The text says
+what hex already does for the agent, so agents don't push again or
+worry about nothing being staged.
 
 ## Build order
 
-1. `hex-hook` dispatcher. It runs the repo's hooks, then hex's
-   protected-branch, commit-msg, co-author and push steps. hex takes
-   over `core.hooksPath`, with the ledger and the pane notice.
-2. Checks: built-in rules, project checks, the staged snapshot, the
-   cache, the output format, `--no-verify` detection, and suggestions
-   from the CI file.
-3. Profiles: matching, repo-local config, CLI config dirs, the mismatch
-   warning, and the profile shown in the project panel.
-4. SCM adapters for GitHub and Azure DevOps: find, open and update, and
-   templates.
-5. Wire it into the work flow: PR at Done, `open_pr`, the fields on
-   `finish_build`, and the workflow text.
+1. **Profiles and publishing.**
+   - Profiles, matching, the local config, the GCM binding, the CLI
+     config dirs and the mismatch warnings.
+   - Fixes to verify's state.
+   - Publishing: pin, push, find or open the PR, retry. GitHub and Azure
+     DevOps, with templates and hex's part of the body.
+   - `open_pr` and the prose fields on `finish_build`.
+2. **Hooks.** Config hooks, turned on per repo; moving the old template
+   hooks aside; `hex-hook` with protected branches, commit-msg,
+   co-author and push after commit; the events file, pane notices and
+   ledger.
+3. **Checks.** Built-in rules and repo checks, handling of partly staged
+   files, the output format, and push checks inside publishing.
+4. **Workflow text.**
+5. **Later.** Suggesting checks from CI files, caching, and more
+   providers.
 
 ## To verify
 
-- How Git Credential Manager handles two Azure DevOps accounts with
-  `credential.<host>.username` and `useHttpPath`, and whether the org
-  needs to be in the URL path.
-- Whether `az repos pr create --draft` and `--work-items` behave on your
-  org, and whether `az` needs `az devops configure --defaults` per repo
-  or reads the org from the remote (`--detect`).
-- Whether husky re-sets the local `core.hooksPath` on `npm install`.
+- Both of your Azure DevOps accounts on the same org, with `bind
+  --local` and the credential store you have installed.
+- `az repos pr create --draft true --work-items` on your org, and
+  whether `--description` with a multi-line value keeps its line breaks.
+  If it doesn't, hex sets the description with a REST call through `az
+  devops invoke`.
+- Whether Claude Code's attribution setting and hex's co-author line
+  need any more de-duplication.
+
+## What changed after review
+
+The second opinion (Codex) and the research scan changed the plan.
+
+- **Hooks come from git config, turned on per repo.** The first draft
+  took over the global `core.hooksPath`. That would have changed every
+  repo on the machine, been ignored where a repo sets its own path,
+  stopped pre-commit and lefthook installing, and pushed twice next to
+  the old template hooks.
+- **Accounts use GCM's `azure-repos bind --local`.** The first draft
+  set a credential username, but GCM keeps one credential per org, so
+  that can't tell two accounts in one org apart.
+- **Publication is the gate.** Agents can skip commit hooks, and a
+  marker for the tree can't prove the checks ran. So the push checks run
+  on the commit hex publishes.
+- **Verify's state is fixed before PRs depend on it.** The work being
+  Done didn't mean it had verified clean.
+- **Finding or opening a PR uses explicit arguments**, and hex's part of
+  the body is marked so your edits survive.
+- **Admin credentials stay out of agents' and hooks' environments**, and
+  each use is approved for the exact operation and target.
+- **Smaller first version.** CI suggestions, caching and a general
+  provider layer wait.
