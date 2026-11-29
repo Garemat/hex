@@ -37,6 +37,19 @@ impl Store {
         self.limits.lock().values().cloned().collect()
     }
 
+    pub fn get(&self, tool: &str) -> Option<PlanLimits> {
+        self.limits.lock().get(tool).cloned()
+    }
+
+    /// Make a tool's reading `by` ms older (tests).
+    #[cfg(test)]
+    pub fn age(&self, tool: &str, by: u64) {
+        if let Some(l) = self.limits.lock().get_mut(tool) {
+            l.read_ms = l.read_ms.saturating_sub(by);
+            l.checked_ms = l.checked_ms.saturating_sub(by);
+        }
+    }
+
     pub fn checked_ms(&self, tool: &str) -> Option<u64> {
         self.limits.lock().get(tool).map(|l| l.checked_ms)
     }

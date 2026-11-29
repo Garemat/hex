@@ -259,6 +259,18 @@ export type DaemonEvent =
   | { type: "connected" }
   | { type: "disconnected" };
 
+/** Where new work would start, and why (hexd's router). */
+export interface RouteInfo {
+  tool: string | null;
+  spell: string | null;
+  /** The tool it would have used. */
+  preferred: string | null;
+  /** Why it moved, or a warning when it couldn't. */
+  note: string | null;
+  /** Routing is "ask": offer the switch rather than make it. */
+  ask: boolean;
+}
+
 /** How much of a plan's limits a tool's account has used, as the tool reports it. */
 export interface PlanLimits {
   tool: string;

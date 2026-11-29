@@ -662,6 +662,19 @@ dialog.consent p.consent-note { font-size: 12px; color: var(--faint); }
 }
 .settext:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .setctl { display: flex; gap: 6px; align-items: center; min-width: 0; }
+.tool-order { list-style: none; margin: 4px 0 8px; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.tool-order-row {
+  display: grid; grid-template-columns: 2ch minmax(0, 1fr) auto auto; gap: 10px; align-items: center;
+  padding: 4px 8px; border: 1px solid var(--line); border-radius: 6px;
+}
+.tool-order-row .n { color: var(--faint); font: 500 11px var(--mono); }
+.tool-order-row .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tool-order-row .lims { color: var(--muted); font: 400 11px var(--mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.setnum {
+  width: 7ch; padding: 4px 6px; border: 1px solid var(--line); border-radius: 5px;
+  background: var(--term); color: var(--fg); font: 12px var(--mono);
+}
+.setnum:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .setctl .btn { white-space: nowrap; }
 
 /* ---------- approval cards ---------- */

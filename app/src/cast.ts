@@ -8,7 +8,7 @@ import type { App } from "./app";
 import { config } from "./config";
 import { findPane } from "./layout";
 import { CONVENTION, branchProblem, worktreePath } from "./branches";
-import type { ProjectInfo, RepoDetails, SessionInfo } from "./protocol";
+import type { ProjectInfo, RepoDetails, RouteInfo, SessionInfo } from "./protocol";
 import { basename, h, tilde } from "./ui";
 
 const RECENT_KEY = "hex.recentFolders";
@@ -61,6 +61,10 @@ export function openCast(app: App, onCast: (s: SessionInfo) => void) {
       app.spells.find((s) => s.installed !== false && !!s.tool)?.name ??
       app.spells.find((s) => s.installed !== false)?.name ??
       "",
+    /** The user picked the spell (so the router's pick doesn't replace it). */
+    picked: false,
+    /** Why the router picked another tool than the first in the order. */
+    routeNote: "",
     team: "",
     /** For a team: a second opinion on its plan (null: ask when it's ready). */
     second: null as boolean | null,
@@ -76,6 +80,7 @@ export function openCast(app: App, onCast: (s: SessionInfo) => void) {
   const modes = h("div.modes", { role: "radiogroup", "aria-label": "Branch" });
   const detail = h("div.detail");
   const spells = h("div.spells", { role: "radiogroup", "aria-label": "Spell" });
+  const routeNote = h("div.preview.route-note", { hidden: true });
   const teams = h("div.spells", { role: "radiogroup", "aria-label": "Team" });
   const secondBox = h("input", { type: "checkbox", id: "castSecond" }) as HTMLInputElement;
   const secondRow = h("label.appr-choice", {}, secondBox, h("span", {}, ""));
@@ -96,6 +101,17 @@ export function openCast(app: App, onCast: (s: SessionInfo) => void) {
       state.loadingProjects = false;
       render();
     });
+
+  // Start on the tool the router picks (the order, skipping one near its
+  // plan limit), unless the user has picked already.
+  invoke<RouteInfo>("route", { teams: false, from: null })
+    .then((r) => {
+      if (state.picked || !r.spell || !app.spells.some((s) => s.name === r.spell && s.installed !== false)) return;
+      state.spell = r.spell;
+      state.routeNote = r.note ?? "";
+      render();
+    })
+    .catch(() => {});
 
   /** The user chose "No worktree" themselves (vs. it being forced by a plain folder). */
   let wasHere = false;
@@ -231,12 +247,16 @@ export function openCast(app: App, onCast: (s: SessionInfo) => void) {
         const missing = sp.installed === false;
         const b = pick(sp.name, missing ? "Not installed" : (sp.description ?? ""), state.spell === sp.name, () => {
           state.spell = sp.name;
+          state.picked = true;
           render();
         }, missing ? `hex can't find ${sp.name} on its PATH` : undefined);
         (b as HTMLButtonElement).disabled = missing;
         return b;
       }),
     );
+
+    routeNote.textContent = state.routeNote;
+    routeNote.hidden = !state.routeNote || state.picked;
 
     // Team: only for spells that can run one.
     const canTeam = !!app.spells.find((s) => s.name === state.spell)?.teams && app.teams.length > 0;
@@ -345,7 +365,7 @@ export function openCast(app: App, onCast: (s: SessionInfo) => void) {
       {},
       h("fieldset", {}, h("legend", {}, "Where"), chips, search, results),
       h("fieldset", {}, h("legend", {}, "Branch"), modes, detail),
-      h("fieldset", {}, h("legend", {}, "Spell"), spells),
+      h("fieldset", {}, h("legend", {}, "Spell"), spells, routeNote),
       teamSet,
       h("fieldset", {}, h("legend", {}, "Runtime"), runtime),
       error,

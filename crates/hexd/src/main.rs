@@ -20,6 +20,7 @@ mod plans;
 
 mod repo;
 mod restore;
+mod routing;
 mod second;
 mod session;
 mod spells;

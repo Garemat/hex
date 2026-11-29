@@ -39,7 +39,12 @@ pub struct Policy {
     pub instructions: String,
     /// Why it can't run (no tool installed to run it on).
     pub missing: Option<String>,
+    /// Why it runs where it does, when plan limits moved it.
+    pub note: Option<String>,
 }
+
+/// The router, for checkers to pick where they run.
+pub type Pick<'a> = &'a dyn Fn(&crate::routing::Need) -> Option<crate::routing::Route>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum When {
@@ -81,6 +86,36 @@ pub fn runner_for(
     }
 }
 
+/// Where a checker runs, routed by plan limits when it isn't pinned to a
+/// tool: a helper (it leaves a reserve), never on the lead's tool. And why,
+/// when the limits moved it.
+pub fn routed_runner(
+    agent: &crate::teams::AgentDef,
+    lead: Option<&str>,
+    installed: impl Fn(&str) -> bool,
+    pick: Option<Pick>,
+) -> (Option<String>, Option<String>) {
+    let pinned = agent
+        .runs_on
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|r| !r.is_empty() && r != "other");
+    match pick {
+        Some(pick) if !pinned => {
+            let need = crate::routing::Need {
+                role: crate::routing::Role::Helper,
+                can: crate::routing::Can::Teams,
+                avoid: lead,
+            };
+            match pick(&need) {
+                Some(route) => (Some(route.tool.id().to_owned()), route.note()),
+                None => (None, None),
+            }
+        }
+        _ => (runner_for(agent, lead, installed), None),
+    }
+}
+
 /// Why a checker can't run, for the agent that asked.
 pub fn unavailable(agent: &crate::teams::AgentDef) -> String {
     match agent.runs_on.as_deref().map(str::trim) {
@@ -96,13 +131,19 @@ pub fn unavailable(agent: &crate::teams::AgentDef) -> String {
 
 impl Policy {
     /// The second pass on a plan by a session running `lead` (a program).
-    pub fn load(teams: &crate::teams::Teams, spells: &Spells, lead: Option<&str>) -> Self {
+    pub fn load(
+        teams: &crate::teams::Teams,
+        spells: &Spells,
+        lead: Option<&str>,
+        pick: Option<Pick>,
+    ) -> Self {
         Self::for_agent(
             teams,
             spells,
             lead,
             "second-opinion",
             When::load(&["planning", "second_pass"]),
+            pick,
         )
     }
 
@@ -114,9 +155,10 @@ impl Policy {
         lead: Option<&str>,
         name: &str,
         when: When,
+        pick: Option<Pick>,
     ) -> Self {
         let agent = teams.agent(name).cloned().unwrap_or_default();
-        let runner = runner_for(&agent, lead, |r| spells.has_tool(r));
+        let (runner, note) = routed_runner(&agent, lead, |r| spells.has_tool(r), pick);
         Self {
             when: if runner.is_some() { when } else { When::Never },
             independent: name == "second-opinion"
@@ -126,6 +168,7 @@ impl Policy {
                 .as_deref()
                 .and_then(|r| crate::teams::Teams::model(r, &agent)),
             missing: runner.is_none().then(|| unavailable(&agent)),
+            note,
             runner: runner.unwrap_or_default(),
             instructions: agent.prompt,
         }
@@ -331,6 +374,7 @@ mod tests {
             model: None,
             instructions: String::new(),
             missing: None,
+            note: None,
         };
         let codex = reviewer(
             &spells,
@@ -429,6 +473,7 @@ mod tests {
             model: Some("gpt-5.5".into()),
             instructions: "Find what it gets wrong.".into(),
             missing: None,
+            note: None,
         };
         let review = prompt(
             &p,
@@ -482,6 +527,7 @@ mod live {
                 .prompt
                 .clone(),
             missing: None,
+            note: None,
         };
         let plan = "# Plan\n\nSync with `cp -r a/* b/` every minute from cron.";
         let prompt = prompt(

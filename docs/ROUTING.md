@@ -1,7 +1,7 @@
 # Routing by plan limits
 
-Status: steps 1 (readings fixed) and 2 (limit stops on screen) done
-2026-11-29; the rest is plan, revised after a Codex second opinion and a
+Status: steps 1 (readings fixed), 2 (limit stops on screen) and 3
+(routing new work, `routing.rs`) done 2026-11-29; handover (4, 5) is plan, revised after a Codex second opinion and a
 scan of existing tools. Built on the plan limits hexd already reads
 (`limits.rs`, `adapters::Limits`).
 
@@ -153,6 +153,18 @@ hex's own agents (assistant, second opinion, verifier) go through the same
 `choose`, switching at `switch_at − reserve`. That leaves the last of a tool
 to the user's own sessions. A helper shouldn't be why a builder stops
 mid-turn.
+
+Built (step 3): `routing::Router` (`route`, `room`, hysteresis, answers
+remembered until the reset) and `routing::Settings` (`[routing]`). Routed:
+`cast_session` and `build_from_plan` with no spell (the switch is a
+choice on their card, `Limits` a line on it), the no-card defaults (spawn
+with a team, the builder when none is named), the second opinion and
+verifier (helpers, never on the lead's tool, unless pinned with
+`runs_on`), and the assistant when Settings names no tool (its panel says
+why it moved). The app asks hexd (`Route`) for the Cast dialog's default
+and, at a ready plan, offers "Build on …" when the planner's tool is near
+its limit. A model named without a spell isn't routed (it belongs to the
+order's first tool).
 
 ## Handing over a session
 

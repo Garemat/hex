@@ -39,7 +39,9 @@ pub struct Daemon {
     /// Session lifecycle events, fanned out to every client.
     pub(crate) events: broadcast::Sender<DaemonMsg>,
     /// Each tool's plan limits, and a nudge to read them now.
-    limits: crate::limits::Store,
+    pub(crate) limits: crate::limits::Store,
+    /// Picks tools for new work by the order and plan limits.
+    pub(crate) router: crate::routing::Router,
     read_limits: tokio::sync::Notify,
     /// When the assistant last asked each tool (ms), so its limits are
     /// read while it's in use.
@@ -108,6 +110,7 @@ impl Daemon {
             manifest,
             events,
             limits: Default::default(),
+            router: Default::default(),
             read_limits: tokio::sync::Notify::new(),
             assistant_used: Mutex::default(),
         });
@@ -449,33 +452,56 @@ impl Daemon {
         Ok(launch.args)
     }
 
-    /// The tool hex's assistant runs on, and the program to run it with:
-    /// `id`, else the default tool, else the first installed one that can.
+    /// The tool hex's assistant runs on, the program to run it with, and
+    /// why, when plan limits moved it. `id` (picked in Settings) is kept;
+    /// otherwise it's routed as one of hex's own agents, leaving a reserve
+    /// for the user's sessions. A model picked without a tool belongs to
+    /// the order's first tool, so that isn't routed.
     fn assistant_tool(
         &self,
         id: Option<&str>,
-    ) -> Result<(&'static dyn crate::adapters::Tool, String), String> {
+        model: &str,
+    ) -> Result<(&'static dyn crate::adapters::Tool, String, Option<String>), String> {
         let can = |t: &&'static dyn crate::adapters::Tool| t.assistant().is_some();
-        let picked = id
-            .filter(|i| !i.is_empty())
-            .map(str::to_owned)
-            .or_else(|| crate::approvals::setting_at(&["default_tool"]).filter(|t| !t.is_empty()));
-        let tool = match picked {
-            Some(id) => crate::adapters::get(&id)
-                .filter(can)
-                .ok_or_else(|| format!("hex's assistant can't run on {id}"))?,
-            None => crate::adapters::all()
-                .into_iter()
-                .filter(can)
-                .find(|t| self.spells.has_tool(t.id()))
-                .ok_or("No agent tool hex's assistant can run on is installed (Claude Code or Codex). Install one, or use an API provider in Settings.")?,
+        let none = "No agent tool hex's assistant can run on is installed (Claude Code or Codex). Install one, or use an API provider in Settings.";
+        let (tool, note) = match id.filter(|i| !i.is_empty()) {
+            Some(id) => (
+                crate::adapters::get(id)
+                    .filter(can)
+                    .ok_or_else(|| format!("hex's assistant can't run on {id}"))?,
+                None,
+            ),
+            None => {
+                let mut need = crate::routing::Need {
+                    role: crate::routing::Role::Helper,
+                    can: crate::routing::Can::Assistant,
+                    avoid: None,
+                };
+                let route = if model.is_empty() {
+                    self.route(&need)
+                } else {
+                    // Pinned to the first: no limits in play.
+                    need.role = crate::routing::Role::Lead;
+                    self.route(&need).map(|r| crate::routing::Route {
+                        tool: r.preferred,
+                        skipped: Vec::new(),
+                        all_near: false,
+                        ..r
+                    })
+                };
+                let route = route.ok_or(none)?;
+                let note = (route.switched() || route.all_near)
+                    .then(|| route.note())
+                    .flatten();
+                (route.tool, note)
+            }
         };
         let cmd = self
             .spells
             .for_tool(tool.id())
             .and_then(|s| s.def.cmd.clone())
             .unwrap_or_else(|| tool.program().to_owned());
-        Ok((tool, cmd))
+        Ok((tool, cmd, note))
     }
 
     /// Start a session from a spell that isn't in spells.toml (a reviewer).
@@ -843,8 +869,15 @@ impl Daemon {
                 let daemon = self.clone();
                 let tx = tx.clone();
                 tokio::spawn(async move {
-                    let answer = match daemon.assistant_tool(tool.as_deref()) {
-                        Ok((tool, cmd)) => {
+                    let answer = match daemon.assistant_tool(tool.as_deref(), &model) {
+                        Ok((tool, cmd, note)) => {
+                            if let Some(note) = note {
+                                let _ = tx.send(DaemonMsg::AgentEvent {
+                                    ask: req,
+                                    event: serde_json::json!({"kind": "text", "text": format!("_{note}_\n\n")})
+                                        .to_string(),
+                                });
+                            }
                             daemon
                                 .assistant_used
                                 .lock()
@@ -878,7 +911,9 @@ impl Daemon {
             }
             ClientMsg::AgentTest { req, tool, model } => {
                 let tx = tx.clone();
-                let found = self.assistant_tool(tool.as_deref());
+                let found = self
+                    .assistant_tool(tool.as_deref(), &model)
+                    .map(|(t, cmd, _)| (t, cmd));
                 tokio::spawn(async move {
                     let answer = match found {
                         Ok((tool, cmd)) => {
@@ -909,11 +944,20 @@ impl Daemon {
             ClientMsg::ListWorks => reply(DaemonMsg::Works {
                 works: self.works.all(),
             }),
-            ClientMsg::BuildWork { req, work, verify } => {
+            ClientMsg::Route { req, teams, from } => reply(DaemonMsg::Routed {
+                req,
+                route: self.route_info(teams, from.as_deref()),
+            }),
+            ClientMsg::BuildWork {
+                req,
+                work,
+                verify,
+                spell,
+            } => {
                 let daemon = self.clone();
                 let tx = tx.clone();
                 tokio::spawn(async move {
-                    let _ = tx.send(match daemon.build_work(&work, verify).await {
+                    let _ = tx.send(match daemon.build_work(&work, verify, spell).await {
                         Ok(session) => DaemonMsg::Spawned { req, session },
                         Err(message) => DaemonMsg::Error {
                             req: Some(req),

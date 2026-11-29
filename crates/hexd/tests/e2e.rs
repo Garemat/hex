@@ -1279,6 +1279,92 @@ async fn second_opinion_reviews_the_plan_once_per_revision() {
     let _ = mcp.kill().await;
 }
 
+/// New work with no spell named starts on the first tool in `[routing]
+/// order` (no plan limits read in tests, so none is skipped).
+#[tokio::test]
+async fn new_work_follows_the_routing_order() {
+    let d = start().await;
+    let root = d.dir.as_ref().unwrap().path().to_path_buf();
+    let (mut r, mut w) = transport::connect_to(&d.addr).await.unwrap();
+    let route = |req| ClientMsg::Route {
+        req,
+        teams: true,
+        from: None,
+    };
+    let routed = |m: DaemonMsg| match m {
+        DaemonMsg::Routed { route, .. } => Some(route),
+        _ => None,
+    };
+    // No order: the adapters' own (Claude Code first).
+    send(&mut w, route(1)).await;
+    let first = expect(&mut r, routed).await;
+    assert_eq!(first.tool.as_deref(), Some("claude"), "{first:?}");
+    assert!(first.spell.is_some());
+    assert!(first.ask && first.note.is_none());
+
+    std::fs::write(
+        root.join("hex/settings.toml"),
+        "[routing]\norder = [\"codex\", \"claude\"]\nfallback = \"auto\"\n",
+    )
+    .unwrap();
+    send(&mut w, route(2)).await;
+    let second = expect(&mut r, routed).await;
+    assert_eq!(second.tool.as_deref(), Some("codex"), "{second:?}");
+    assert_eq!(second.spell.as_deref(), Some("codex"));
+    assert!(!second.ask);
+    // A planner's tool with no readings has room: it's kept.
+    send(
+        &mut w,
+        ClientMsg::Route {
+            req: 3,
+            teams: true,
+            from: Some("claude".into()),
+        },
+    )
+    .await;
+    let kept = expect(&mut r, routed).await;
+    assert_eq!(kept.tool.as_deref(), Some("claude"), "{kept:?}");
+    assert!(kept.note.is_none());
+
+    // A cast that names no spell lands on the order's first.
+    send(
+        &mut w,
+        ClientMsg::Hello {
+            client: "hex-gui".into(),
+            version: hex_protocol::PROTOCOL_VERSION,
+        },
+    )
+    .await;
+    let folder = root.join("work");
+    std::fs::create_dir_all(&folder).unwrap();
+    send(
+        &mut w,
+        ClientMsg::RunTool {
+            req: 4,
+            name: "cast_session".into(),
+            input: serde_json::json!({"folder": folder}).to_string(),
+            caller: "test".into(),
+            session: None,
+        },
+    )
+    .await;
+    let card = expect(&mut r, |m| match m {
+        DaemonMsg::ApprovalRequest { approval } => Some(approval),
+        _ => None,
+    })
+    .await;
+    let runs = card
+        .details
+        .iter()
+        .find(|(k, _)| k == "Runs")
+        .map(|(_, v)| v.clone())
+        .unwrap_or_default();
+    assert!(runs.starts_with("codex"), "{runs}");
+    // No limits read: nothing on the card about them.
+    assert!(card.details.iter().all(|(k, _)| k != "Limits"), "{card:?}");
+    assert!(card.choices.is_empty());
+}
+
 /// Starting a team asks about its second opinion on the same card; the
 /// answer sticks to the session, so it isn't asked again later.
 #[tokio::test]
@@ -1545,6 +1631,7 @@ async fn work_goes_from_planning_to_building() {
             req: 2,
             work: work.id.clone(),
             verify: None,
+            spell: None,
         },
     )
     .await;
@@ -1575,6 +1662,7 @@ async fn work_goes_from_planning_to_building() {
             req: 3,
             work: work.id.clone(),
             verify: Some(true),
+            spell: None,
         },
     )
     .await;

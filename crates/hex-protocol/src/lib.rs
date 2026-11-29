@@ -505,6 +505,22 @@ pub struct AgentDef {
     pub teams: Vec<String>,
 }
 
+/// Where new work would start, and why.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct RouteInfo {
+    /// The tool id, and an installed spell that runs it.
+    pub tool: Option<String>,
+    pub spell: Option<String>,
+    /// The tool it would have used.
+    pub preferred: Option<String>,
+    /// Why it moved, or a warning when it couldn't ("Claude Code is at 93%
+    /// of its 5h limit (resets 15:40), so this starts on Codex.").
+    pub note: Option<String>,
+    /// Routing is "ask": offer the switch rather than make it.
+    #[serde(default)]
+    pub ask: bool,
+}
+
 /// How much of a plan's usage limits an agent tool's account has used, as
 /// the tool itself reports it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -832,6 +848,21 @@ pub enum ClientMsg {
         /// Verify the build when it's done; `None` follows settings.
         #[serde(default)]
         verify: Option<bool>,
+        /// Build with this spell instead of the planner's (plan limits).
+        #[serde(default)]
+        spell: Option<String>,
+    },
+    /// Which tool new work would start on, by the routing order and plan
+    /// limits (answered with `Routed`). `from`: the tool it would use
+    /// otherwise (a planner's, for its build), kept unless it's near its
+    /// limit.
+    Route {
+        req: u64,
+        /// It needs hex's teams.
+        #[serde(default)]
+        teams: bool,
+        #[serde(default)]
+        from: Option<String>,
     },
     /// Allow or refuse a pending [`Approval`].
     Approve {
@@ -938,6 +969,10 @@ pub enum DaemonMsg {
     Providers {
         req: u64,
         providers: Vec<ProviderInfo>,
+    },
+    Routed {
+        req: u64,
+        route: RouteInfo,
     },
     /// Plan limits for each tool that reports them: sent on connect, and
     /// whenever they change.
@@ -1083,6 +1118,7 @@ impl DaemonMsg {
             | DaemonMsg::PlanRevisions { req, .. }
             | DaemonMsg::Agents { req, .. }
             | DaemonMsg::Providers { req, .. }
+            | DaemonMsg::Routed { req, .. }
             | DaemonMsg::Created { req, .. }
             | DaemonMsg::WorktreeReady { req, .. } => Some(*req),
             DaemonMsg::Error { req, .. } => *req,

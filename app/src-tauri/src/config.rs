@@ -539,6 +539,43 @@ pub struct Settings {
     pub assistant: AssistantSettings,
     pub planning: PlanningSettings,
     pub build: BuildSettings,
+    pub routing: RoutingSettings,
+}
+
+/// Which tool new work starts on, by order and plan limits. hexd reads
+/// this (see docs/ROUTING.md).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RoutingSettings {
+    /// Tool ids, most preferred first. Empty: `default_tool`, then the rest.
+    pub order: Vec<String>,
+    /// Near a limit: "ask" (a choice on the card), "auto" or "never".
+    pub fallback: String,
+    /// Percent used at which a tool counts as near its limit, per window.
+    pub switch_at: BTreeMap<String, u8>,
+    /// hex's own agents switch this much earlier.
+    pub reserve: u8,
+    /// Per-tool overrides (`[routing.tools.codex.switch_at]`).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub tools: BTreeMap<String, ToolRouting>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ToolRouting {
+    pub switch_at: BTreeMap<String, u8>,
+}
+
+impl Default for RoutingSettings {
+    fn default() -> Self {
+        Self {
+            order: Vec::new(),
+            fallback: "ask".into(),
+            switch_at: [("5h".to_owned(), 90), ("week".to_owned(), 90)].into(),
+            reserve: 15,
+            tools: BTreeMap::new(),
+        }
+    }
 }
 
 /// After a build. hexd reads this.
@@ -607,6 +644,7 @@ impl Default for Settings {
             assistant: AssistantSettings::default(),
             planning: PlanningSettings::default(),
             build: BuildSettings::default(),
+            routing: RoutingSettings::default(),
         }
     }
 }

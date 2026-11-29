@@ -16,7 +16,8 @@ import type { App } from "./app";
 import { runsAs } from "./agents";
 import { config } from "./config";
 import { buildDocPane } from "./docpane";
-import type { PaneNode, SessionInfo, Stage, WorkInfo } from "./protocol";
+import type { PaneNode, RouteInfo, SessionInfo, Stage, WorkInfo } from "./protocol";
+import { provider as providerOf } from "./catalog";
 import { cacheRing, contextChip, h, hexmark, modelChip, stateKey, stateText, toast } from "./ui";
 
 type Face = "review" | "plan" | "planner";
@@ -29,6 +30,32 @@ export const reviewPath = (w: WorkInfo) => join(w.folder, "REVIEW.md");
 export const verifyPath = (w: WorkInfo) => join(w.folder, "VERIFY.md");
 /** At "ready", whether Build also verifies (when settings say ask). */
 const verifyChoice = new Map<string, boolean>();
+/** At "ready", where the build would start: the planner's tool, unless
+ * it's near its plan limit and another has room (asked of hexd now and
+ * then), and whether the user ticked the switch. */
+const buildRoute = new Map<string, { route: RouteInfo; at: number }>();
+const buildSwitch = new Map<string, boolean>();
+
+function routeBuild(app: App, w: WorkInfo, lead: string | null) {
+  const known = buildRoute.get(w.id);
+  if (known && Date.now() - known.at < 60_000) return known.route;
+  buildRoute.set(w.id, { route: known?.route ?? ({} as RouteInfo), at: Date.now() });
+  invoke<RouteInfo>("route", { teams: true, from: lead })
+    .then((r) => {
+      const before = JSON.stringify(known?.route ?? null);
+      buildRoute.set(w.id, { route: r, at: Date.now() });
+      if (JSON.stringify(r) !== before) app.layoutChanged();
+    })
+    .catch(() => {});
+  return known?.route ?? null;
+}
+
+/** The spell Build should use: the router's, when it moved and the switch is on. */
+function buildSpell(w: WorkInfo): string | null {
+  const r = buildRoute.get(w.id)?.route;
+  if (!r?.spell || r.tool === r.preferred) return null;
+  return buildSwitch.get(w.id) ?? true ? r.spell : null;
+}
 
 const STAGE_TEXT: Record<Stage, string> = {
   planning: "Planning",
@@ -122,6 +149,19 @@ export function buildWorkPane(app: App, node: PaneNode, w: WorkInfo, focused: bo
     box.addEventListener("change", () => verifyChoice.set(w.id, box.checked));
     switcher.push(h("label.inline-check.work-verify", { title: "When the builder finishes, the verifier checks the build against the plan" }, box, h("span.label", {}, `Verify on ${verifierRuns}`)));
   }
+  // At the plan: the planner's tool near its limit? Offer to build elsewhere.
+  if (w.stage === "ready" && face(w) === "plan") {
+    const r = routeBuild(app, w, lead);
+    if (r?.note && r.tool && r.tool !== r.preferred && r.spell) {
+      const box = h("input", { type: "checkbox" }) as HTMLInputElement;
+      box.checked = buildSwitch.get(w.id) ?? true;
+      box.addEventListener("change", () => buildSwitch.set(w.id, box.checked));
+      const name = providerOf(r.tool)?.tool ?? r.spell;
+      switcher.push(h("label.inline-check.work-verify", { title: r.note }, box, h("span.label", {}, `Build on ${name}`)));
+    } else if (r?.note) {
+      switcher.push(h("span.chip.st-attention", { title: r.note }, "Near its limit"));
+    }
+  }
   const head = h(
     "header.pane-head.work-head",
     { title: w.folder },
@@ -158,7 +198,7 @@ export function buildWorkPane(app: App, node: PaneNode, w: WorkInfo, focused: bo
                 enabled: true,
                 why: "End the planner and start building from this plan, here",
                 run: () =>
-                  void invoke("build_work", { work: w.id, verify: verifyChoice.get(w.id) ?? null }).catch((e) => toast(`Couldn't start the build: ${e}`)),
+                  void invoke("build_work", { work: w.id, verify: verifyChoice.get(w.id) ?? null, spell: buildSpell(w) }).catch((e) => toast(`Couldn't start the build: ${e}`)),
               }
             : undefined,
       });

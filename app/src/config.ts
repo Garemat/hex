@@ -66,6 +66,20 @@ export interface Settings {
   assistant: AssistantSettings;
   planning: { second_pass: SecondPass };
   build: { verify: Verify };
+  routing: Routing;
+}
+
+/** Which tool new work starts on, by order and plan limits. */
+export interface Routing {
+  /** Tool ids, most preferred first. Empty: default_tool, then the rest. */
+  order: string[];
+  /** Near a limit: a choice on the card, switch by itself, or keep the order. */
+  fallback: "ask" | "auto" | "never";
+  /** Percent used at which a tool counts as near its limit, per window ("5h", "week"). */
+  switch_at: Record<string, number>;
+  /** hex's own agents switch this much earlier. */
+  reserve: number;
+  tools?: Record<string, { switch_at: Record<string, number> }>;
 }
 
 /** The verifier agent checks a finished build. hexd reads this. */
@@ -144,6 +158,7 @@ export const DEFAULT_SETTINGS: Settings = {
   assistant: { provider: "agent", tool: "", model: "", base_url: "", acknowledged: false, confirm: "always", work_folder: "", routes: DEFAULT_ROUTES },
   planning: { second_pass: { when: "ask", mode: "review" } },
   build: { verify: { when: "ask", fix: ["blocker", "suggestion"] } },
+  routing: { order: [], fallback: "ask", switch_at: { "5h": 90, week: 90 }, reserve: 15 },
 };
 
 export const config = {

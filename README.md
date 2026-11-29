@@ -152,6 +152,33 @@ minutes, and a minute after a turn ends. Turn it off with
 `limits = false` under `[usage]`. API-key users have no plan limits, so
 nothing shows for them.
 
+### Which tool new work starts on
+
+Settings → Agents lists your tools in order. New work that doesn't name a
+tool starts on the first one with room left on its plan: a cast, a build, a
+second opinion, the verifier, the assistant. A tool past its switch point
+(90% of the 5-hour or weekly limit by default) is skipped until it resets
+or drops well below. With **Ask** (the default) the switch is a choice on
+the card you already get; your answer holds until that limit resets. hex's
+own agents (assistant, second opinion, verifier) switch 15 points earlier,
+leaving the rest for your sessions. A spell, tool or model you name is
+never swapped; the card says if it's near its limit. Stale or missing
+readings never cause a switch.
+
+```toml
+[routing]
+order = ["claude", "codex"]
+fallback = "ask"             # ask | auto | never
+reserve = 15
+
+[routing.switch_at]
+"5h" = 90
+week = 90
+
+[routing.tools.codex.switch_at]   # per tool
+"5h" = 97
+```
+
 ### Optional: Claude Code hooks
 
 Hooks add a few things OSC 7501 doesn't carry, like Claude's own session id

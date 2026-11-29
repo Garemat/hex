@@ -229,8 +229,19 @@ async fn build_work(
     client: State<'_, DaemonClient>,
     work: String,
     verify: Option<bool>,
+    spell: Option<String>,
 ) -> CmdResult<SessionInfo> {
-    client.build_work(work, verify).await
+    client.build_work(work, verify, spell).await
+}
+
+/// Where new work would start, by the routing order and plan limits.
+#[tauri::command]
+async fn route(
+    client: State<'_, DaemonClient>,
+    teams: bool,
+    from: Option<String>,
+) -> CmdResult<hex_protocol::RouteInfo> {
+    client.route(teams, from).await
 }
 
 /// Start a builder from a plan revision (the latest when absent).
@@ -329,6 +340,7 @@ fn main() {
             list_agents,
             list_providers,
             refresh_limits,
+            route,
             save_agent,
             read_plan,
             build_from_plan,

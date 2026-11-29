@@ -151,7 +151,7 @@ pub fn setting_list(path: &[&str]) -> Option<Vec<String>> {
     )
 }
 
-fn setting_value(path: &[&str]) -> Option<toml::Value> {
+pub(crate) fn setting_value(path: &[&str]) -> Option<toml::Value> {
     let file: PathBuf = crate::spells::config_path()?.with_file_name("settings.toml");
     let text = std::fs::read_to_string(file).ok()?;
     let mut value: toml::Value = toml::from_str(&text).ok()?;

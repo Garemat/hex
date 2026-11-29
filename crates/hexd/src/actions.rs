@@ -7,7 +7,7 @@
 
 use crate::daemon::Daemon;
 use crate::{approvals, repo, session::Session, spells::Options};
-use crate::{plans, second, works};
+use crate::{plans, routing, second, works};
 use hex_protocol::{
     AgentState, DaemonMsg, SessionId, SessionInfo, SpawnRequest,
     assistant::{label, resolve, short},
@@ -99,11 +99,30 @@ struct Cast {
     options: Options,
     team: Option<String>,
     second_opinion: Option<bool>,
+    /// How the spell was picked, when none was named (for the card).
+    route: Option<routing::Route>,
 }
 
 impl Daemon {
-    /// The spell to use when none was named (see `Spells::default_spell`).
-    pub(crate) fn default_spell_name(&self, teams: bool) -> Result<String, String> {
+    /// The router's pick for `need`, from settings.toml's `[routing]` and
+    /// the latest plan limits.
+    pub(crate) fn route(&self, need: &routing::Need) -> Option<routing::Route> {
+        self.router
+            .route(&routing::Settings::load(), &self.limits, need, |t| {
+                self.spells.has_tool(t)
+            })
+    }
+
+    /// The installed spell that runs `tool`.
+    pub(crate) fn spell_of(&self, tool: &dyn crate::adapters::Tool) -> Option<String> {
+        self.spells
+            .for_tool(tool.id())
+            .filter(|s| s.installed())
+            .map(|s| s.name.clone())
+    }
+
+    /// The first spell in the order that can do it, limits aside.
+    fn first_spell_name(&self, teams: bool) -> Result<String, String> {
         self.spells
             .default_spell(teams)
             .map(|s| s.name.clone())
@@ -112,10 +131,156 @@ impl Daemon {
             })
     }
 
+    /// The spell to use when none was named, routed by plan limits, and
+    /// the route (for a card to show, and offer to undo).
+    pub(crate) fn routed_spell(
+        &self,
+        teams: bool,
+    ) -> Result<(String, Option<routing::Route>), String> {
+        let need = routing::Need {
+            role: routing::Role::Lead,
+            can: if teams {
+                routing::Can::Teams
+            } else {
+                routing::Can::Run
+            },
+            avoid: None,
+        };
+        if let Some(route) = self.route(&need)
+            && let Some(spell) = self.spell_of(route.tool)
+        {
+            return Ok((spell, Some(route)));
+        }
+        self.first_spell_name(teams).map(|s| (s, None))
+    }
+
+    /// The spell to use when none was named and there's no card to ask
+    /// on: routed, switching when a tool is near its limit.
+    pub(crate) fn default_spell_name(&self, teams: bool) -> Result<String, String> {
+        let (spell, route) = self.routed_spell(teams)?;
+        if let Some(note) = route.and_then(|r| r.note()) {
+            tracing::info!("routing: {note}");
+        }
+        Ok(spell)
+    }
+
+    /// Where new work would start, for the app: routed when `from` is
+    /// `None`; else `from`, unless it's near its limit and another tool has
+    /// room.
+    pub(crate) fn route_info(&self, teams: bool, from: Option<&str>) -> hex_protocol::RouteInfo {
+        let settings = routing::Settings::load();
+        let need = routing::Need {
+            role: routing::Role::Lead,
+            can: if teams {
+                routing::Can::Teams
+            } else {
+                routing::Can::Run
+            },
+            avoid: None,
+        };
+        let info =
+            |tool: &dyn crate::adapters::Tool, preferred: &dyn crate::adapters::Tool, note| {
+                hex_protocol::RouteInfo {
+                    tool: Some(tool.id().to_owned()),
+                    spell: self.spell_of(tool),
+                    preferred: Some(preferred.id().to_owned()),
+                    note,
+                    ask: settings.fallback == routing::Fallback::Ask,
+                }
+            };
+        let from = from.and_then(crate::adapters::get);
+        match from {
+            Some(f) => match self
+                .router
+                .room(&settings, &self.limits, f, routing::Role::Lead)
+            {
+                Ok(()) => info(f, f, None),
+                Err(skip) => match self.route(&need) {
+                    Some(r)
+                        if r.tool.id() != f.id()
+                            && !r.all_near
+                            && settings.fallback != routing::Fallback::Never =>
+                    {
+                        let note = format!(
+                            "{}, so this can start on {} instead.",
+                            skip.why,
+                            r.tool.name()
+                        );
+                        info(r.tool, f, Some(note))
+                    }
+                    _ => info(f, f, Some(skip.why)),
+                },
+            },
+            None => match self.route(&need) {
+                Some(r) => info(r.tool, r.preferred, r.note()),
+                None => hex_protocol::RouteInfo::default(),
+            },
+        }
+    }
+
+    /// For a spell that was named (so not routed): its tool is near its
+    /// limit.
+    fn limit_warning(&self, spell: &str) -> Option<String> {
+        let tool = self.spells.get(spell)?.tool()?;
+        self.router.warning(
+            &routing::Settings::load(),
+            &self.limits,
+            tool,
+            routing::Role::Lead,
+        )
+    }
+
+    /// The card's lines and choice for how the tool was picked.
+    fn route_on_card(
+        &self,
+        route: Option<&routing::Route>,
+        spell: &str,
+        details: &mut Vec<(String, String)>,
+        choices: &mut Vec<hex_protocol::Choice>,
+    ) {
+        match route {
+            Some(r) => {
+                if let Some(note) = r.note() {
+                    details.push(("Limits".into(), note));
+                }
+                choices.extend(r.choice(&self.router));
+            }
+            None => {
+                if let Some(warning) = self.limit_warning(spell) {
+                    details.push(("Limits".into(), warning));
+                }
+            }
+        }
+    }
+
+    /// The spell after the card: the routed one, or (unticked) the one the
+    /// order would have used.
+    fn route_answered(
+        &self,
+        route: Option<&routing::Route>,
+        spell: String,
+        picked: &std::collections::BTreeMap<String, bool>,
+    ) -> String {
+        let Some(r) = route else {
+            return spell;
+        };
+        let tool = r.answered(&self.router, picked);
+        let current = self.spells.get(&spell).and_then(|s| s.tool_id());
+        if current == Some(tool.id()) {
+            return spell;
+        }
+        self.spell_of(tool).unwrap_or(spell)
+    }
+
     /// The second pass on a plan made by a session of `spell`.
     fn second_policy(&self, spell: &str) -> second::Policy {
         let program = self.spells.get(spell).and_then(|s| s.tool_id());
-        second::Policy::load(&self.teams.read(), &self.spells, program)
+        second::Policy::load(
+            &self.teams.read(),
+            &self.spells,
+            program,
+            Some(&|need| self.route(need)),
+        )
     }
 
     /// Run the action tool `name` for `caller`.
@@ -165,7 +330,7 @@ impl Daemon {
                 // A team's second opinion is decided here, once, rather than
                 // with another card when its plan is ready.
                 let policy = self.second_policy(&cast.spell);
-                let choices = match &cast.team {
+                let mut choices = match &cast.team {
                     Some(_) if policy.when != second::When::Never => vec![hex_protocol::Choice {
                         key: "second_opinion".into(),
                         label: format!("Get a second opinion on the plan from {}", policy.who()),
@@ -175,12 +340,17 @@ impl Daemon {
                     }],
                     _ => Vec::new(),
                 };
+                self.route_on_card(cast.route.as_ref(), &cast.spell, &mut details, &mut choices);
+                if let (Some(_), Some(note)) = (&cast.team, &policy.note) {
+                    details.push(("Second opinion".into(), note.clone()));
+                }
                 let picked = self
                     .approve_with(caller, title, details, choices, gone)
                     .await?;
                 if let Some(on) = picked.get("second_opinion") {
                     cast.second_opinion = Some(*on);
                 }
+                cast.spell = self.route_answered(cast.route.as_ref(), cast.spell, &picked);
                 let info = self.run_cast(cast).await?;
                 self.publish(DaemonMsg::ShowSession { session: info.id });
                 Ok(format!(
@@ -338,6 +508,10 @@ impl Daemon {
                         ),
                         ("Brief".into(), brief.clone()),
                     ];
+                    let mut details = details;
+                    if let Some(note) = &policy.note {
+                        details.push(("Limits".into(), note.clone()));
+                    }
                     let title = format!("Get a second opinion from {}", policy.who());
                     // "ask" asks even when other actions don't: it's spend on
                     // another subscription.
@@ -473,14 +647,17 @@ impl Daemon {
                 };
                 let revision = input["revision"].as_u64().map(|n| n as u32);
                 let (n, plan) = Self::plan_for_build(&folder, revision)?;
-                let spell = match text("spell") {
-                    Some(s) => s.to_owned(),
-                    None => self.default_spell_name(true)?,
+                let (spell, route) = match text("spell") {
+                    Some(s) => (s.to_owned(), None),
+                    None => self.routed_spell(true)?,
                 };
-                let team = text("team").map(str::to_owned).or_else(|| {
-                    let program = self.spells.get(&spell).and_then(|s| s.tool_id());
-                    crate::teams::supports(program).then(|| "build".to_owned())
-                });
+                let team_for = |spell: &str| {
+                    text("team").map(str::to_owned).or_else(|| {
+                        let program = self.spells.get(spell).and_then(|s| s.tool_id());
+                        crate::teams::supports(program).then(|| "build".to_owned())
+                    })
+                };
+                let team = team_for(&spell);
                 let title_line = plan
                     .lines()
                     .map(|l| l.trim_start_matches('#').trim())
@@ -498,7 +675,7 @@ impl Daemon {
                 details.push(("First message".into(), build_brief(n, "")));
                 // Whether the build gets verified is decided here, once.
                 let verify = self.verify_policy(&spell);
-                let choices = match (&team, verify.when) {
+                let mut choices = match (&team, verify.when) {
                     (Some(_), w) if w != second::When::Never => vec![hex_protocol::Choice {
                         key: "verify".into(),
                         label: format!("Verify the build when it's done, on {}", verify.who()),
@@ -508,6 +685,10 @@ impl Daemon {
                     }],
                     _ => Vec::new(),
                 };
+                self.route_on_card(route.as_ref(), &spell, &mut details, &mut choices);
+                if let (Some(_), Some(note)) = (&team, &verify.note) {
+                    details.push(("Verifier".into(), note.clone()));
+                }
                 let picked = self
                     .approve_with(
                         caller,
@@ -517,6 +698,8 @@ impl Daemon {
                         gone,
                     )
                     .await?;
+                let spell = self.route_answered(route.as_ref(), spell, &picked);
+                let team = team_for(&spell);
                 let info = self
                     .build_from_plan(
                         folder,
@@ -662,6 +845,7 @@ impl Daemon {
         &self,
         id: &str,
         verify: Option<bool>,
+        spell: Option<String>,
     ) -> Result<SessionInfo, String> {
         use hex_protocol::Stage;
         let work = self.works.get(id).ok_or("that piece of work isn't known")?;
@@ -679,10 +863,12 @@ impl Daemon {
                 return Err("This is already being built.".into());
             }
         }
-        let spell = work
-            .planner
-            .and_then(|p| self.session(&p))
-            .map(|s| s.info().spell);
+        // The planner's tool, unless the user picked another (its limits).
+        let spell = spell.filter(|s| !s.is_empty()).or_else(|| {
+            work.planner
+                .and_then(|p| self.session(&p))
+                .map(|s| s.info().spell)
+        });
         self.build_from_plan(work.folder.clone(), None, spell, None, verify)
             .await
     }
@@ -810,6 +996,7 @@ impl Daemon {
             program,
             "verifier",
             second::When::load(&["build", "verify"]),
+            Some(&|need| self.route(need)),
         )
     }
 
@@ -1039,9 +1226,12 @@ impl Daemon {
 
     fn resolve_cast(&self, input: &Value, infos: &[SessionInfo]) -> Result<Cast, String> {
         let text = |key: &str| input[key].as_str().map(str::trim).filter(|s| !s.is_empty());
-        let spell_name = match text("spell") {
-            Some(s) => s.to_owned(),
-            None => self.default_spell_name(text("team").is_some())?,
+        // Routed only when nothing was named: a model given without a spell
+        // belongs to the order's first tool.
+        let (spell_name, route) = match (text("spell"), text("model")) {
+            (Some(s), _) => (s.to_owned(), None),
+            (None, Some(_)) => (self.first_spell_name(text("team").is_some())?, None),
+            (None, None) => self.routed_spell(text("team").is_some())?,
         };
         let spell = self.spells.get(&spell_name).ok_or_else(|| {
             let names: Vec<String> = self.spells.infos().into_iter().map(|s| s.name).collect();
@@ -1129,6 +1319,7 @@ impl Daemon {
             options,
             second_opinion: input["second_opinion"].as_bool(),
             team,
+            route,
         })
     }
 
@@ -1206,6 +1397,7 @@ impl Daemon {
             options,
             team,
             second_opinion,
+            route: _,
         } = cast;
         let program = self
             .spells

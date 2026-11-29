@@ -7,6 +7,7 @@ import { type AssistantSettings, config, DEFAULT_ROUTES, type Route, type Gestur
 import { allEfforts, loadProviders, modelSelect, onProviders, provider as providerOf, providerLabel, providers } from "./catalog";
 import { ACTIONS, type Action, comboOf, conflicts, defaults, pretty } from "./keys";
 import { h, tilde, toast } from "./ui";
+import { limitsOf } from "./limitsfoot";
 
 export type Section = "appearance" | "keys" | "gestures" | "layouts" | "usage" | "assistant" | "agents" | "startup";
 let section: Section = "appearance";
@@ -306,6 +307,88 @@ function startup(): HTMLElement[] {
       h("label.setrow", {}, h("span", {}, h("span", {}, "Start hex sessions at login"), detail), box),
       command,
       h("div.preview", {}, "Closing the hex window never ends your sessions; they keep running in hexd until you end them or log out."),
+    ),
+  ];
+}
+
+/* ---------- tool order ---------- */
+
+/** Tool ids in routing order: the saved order, then the tools it doesn't name. */
+function orderedTools(): string[] {
+  const known = providers().map((p) => p.id);
+  let order = config.settings.routing.order.filter((id) => known.includes(id));
+  const first = config.settings.default_tool;
+  if (order.length === 0 && first && known.includes(first)) order = [first];
+  return [...order, ...known.filter((id) => !order.includes(id))];
+}
+
+/** "5h 24% · wk 62%", or why there's nothing to show. */
+function limitsLine(id: string): string {
+  const p = providerOf(id);
+  if (p && p.installed === false) return "Not installed";
+  const l = limitsOf(id);
+  const main = l?.windows.filter((w) => w.label === "5h" || w.label === "week") ?? [];
+  if (main.length) return main.map((w) => `${w.label === "week" ? "wk" : w.label} ${w.used}%`).join(" · ");
+  return l?.error ? "Limits unavailable" : "No plan limits";
+}
+
+/** The order new work tries tools in, and what happens near a limit. */
+function toolOrder(row: (label: string, sub: string, ...controls: (HTMLElement | string)[]) => HTMLElement): HTMLElement[] {
+  const r = config.settings.routing;
+  const ids = orderedTools();
+  const setOrder = (next: string[]) =>
+    save((s) => {
+      s.routing.order = next;
+      // Older readers of the one default tool get the first installed.
+      s.default_tool = next.find((id) => providerOf(id)?.installed !== false) ?? next[0] ?? "";
+    });
+  const move = (i: number, by: number) => {
+    const next = [...ids];
+    const [id] = next.splice(i, 1);
+    next.splice(i + by, 0, id);
+    setOrder(next);
+  };
+  const items = ids.map((id, i) => {
+    const p = providerOf(id);
+    const up = h("button.icon-btn", { type: "button", "aria-label": `Move ${p?.tool ?? id} up`, title: "Move up" }, "↑") as HTMLButtonElement;
+    const down = h("button.icon-btn", { type: "button", "aria-label": `Move ${p?.tool ?? id} down`, title: "Move down" }, "↓") as HTMLButtonElement;
+    up.disabled = i === 0;
+    down.disabled = i === ids.length - 1;
+    up.addEventListener("click", () => move(i, -1));
+    down.addEventListener("click", () => move(i, 1));
+    return h(
+      "li.tool-order-row",
+      {},
+      h("span.n", {}, String(i + 1)),
+      h("span.name", {}, p ? providerLabel(p) : id),
+      h("span.lims", {}, limitsLine(id)),
+      h("span.setctl", {}, up, down),
+    );
+  });
+  const percent = (value: number, label: string, set: (v: number) => void, min = 1, max = 100) => {
+    const el = h("input.setnum", { type: "number", min, max, step: 1, value, "aria-label": label }) as HTMLInputElement;
+    el.addEventListener("change", () => {
+      const v = Math.round(Number(el.value));
+      if (Number.isFinite(v) && v >= min && v <= max) set(v);
+      else el.value = String(value);
+    });
+    return el;
+  };
+  const at = (w: string) => r.switch_at[w] ?? 90;
+  const setAt = (w: string) => (v: number) => save((s) => (s.routing.switch_at = { ...s.routing.switch_at, [w]: v }));
+  return [
+    h("div.preview", {}, "New work starts on the first tool in this order with room left on its plan. A tool past its switch point is skipped until its limit resets. A spell, tool or model you name yourself is never swapped."),
+    h("ol.tool-order", { "aria-label": "Tool order" }, ...items),
+    row(
+      "Near a limit",
+      "Ask puts the switch on the card you already get",
+      select(r.fallback, [["ask", "Ask"], ["auto", "Switch by itself"], ["never", "Keep the order"]], "Near a limit", (v) => save((s) => (s.routing.fallback = v))),
+    ),
+    row("Switch at", "Percent of the 5 hour and weekly limits used", percent(at("5h"), "5 hour switch point", setAt("5h")), "5h", percent(at("week"), "Weekly switch point", setAt("week")), "week"),
+    row(
+      "Reserve for hex's agents",
+      "The assistant, second opinion and verifier move this many points earlier, leaving the rest for your sessions",
+      percent(r.reserve, "Reserve", (v) => save((s) => (s.routing.reserve = v)), 0, 50),
     ),
   ];
 }
@@ -631,16 +714,7 @@ function agentsSection(): HTMLElement[] {
       "fieldset",
       {},
       h("legend", {}, "Agents"),
-      row(
-        "Default tool",
-        "What runs work when nothing names a tool: routing rules, layouts, builds",
-        select(
-          config.settings.default_tool,
-          [["", `The first installed${providers()[0] ? ` (${providers().find((p) => p.teams)?.tool ?? providers()[0].tool})` : ""}`], ...providers().map((p) => [p.id, providerLabel(p)] as [string, string])],
-          "Default tool",
-          (v) => save((s) => (s.default_tool = v)),
-        ),
-      ),
+      ...toolOrder(row),
       h("div.preview", {}, "The agents hex runs: team leads, the agents they hand work to, and the ones hex runs itself. Pick each one's provider and model (Codex's list is its own; Claude Code's is hex's, where the aliases always mean the latest), effort and instructions. Saved to agents.toml; built-ins can be reset."),
       list,
       addForm ?? h("div.setrow", {}, h("span"), h("span.setctl", {}, add)),

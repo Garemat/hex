@@ -271,6 +271,25 @@ impl DaemonClient {
         }
     }
 
+    /// Where new work would start (see `ClientMsg::Route`).
+    pub async fn route(
+        &self,
+        teams: bool,
+        from: Option<String>,
+    ) -> Result<hex_protocol::RouteInfo, String> {
+        match self
+            .request(Duration::from_secs(10), |req| ClientMsg::Route {
+                req,
+                teams,
+                from,
+            })
+            .await?
+        {
+            DaemonMsg::Routed { route, .. } => Ok(route),
+            other => Err(unexpected(&other)),
+        }
+    }
+
     /// Model providers and their models.
     pub async fn providers(&self) -> Result<Vec<hex_protocol::ProviderInfo>, String> {
         match self
@@ -354,12 +373,14 @@ impl DaemonClient {
         &self,
         work: String,
         verify: Option<bool>,
+        spell: Option<String>,
     ) -> Result<SessionInfo, String> {
         match self
             .request(Duration::from_secs(30), |req| ClientMsg::BuildWork {
                 req,
                 work,
                 verify,
+                spell,
             })
             .await?
         {
