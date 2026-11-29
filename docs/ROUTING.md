@@ -1,7 +1,8 @@
 # Routing by plan limits
 
-Status: plan, revised after a Codex second opinion and a scan of existing
-tools (2026-11-29). Built on the plan limits hexd already reads
+Status: steps 1 (readings fixed) and 2 (limit stops on screen) done
+2026-11-29; the rest is plan, revised after a Codex second opinion and a
+scan of existing tools. Built on the plan limits hexd already reads
 (`limits.rs`, `adapters::Limits`).
 
 ## Goal
@@ -84,9 +85,18 @@ watches, with no hooks:
   the transcript may carry the API error. The screen text is the primary
   signal and gets a test per wording. The optional `StopFailure` hook
   confirms it for users who have hooks.
-- **Codex.** The rollout records the failed turn and its error kind
-  (`usageLimitExceeded` vs the retryable `rateLimitExceeded`). The
-  wording needs verifying against a real stop.
+- **Codex.** Its screen says "You've hit your usage limit … try again at
+  3:45 PM" (wording from the 0.172 binary); which window comes from the
+  reading. The rollout's error kind (`usageLimitExceeded` vs the retryable
+  `rateLimitExceeded`) would confirm it, still to verify against a real
+  stop.
+
+Built (step 2): `Limits::stopped(screen)` over the bottom 16 rows while the
+session isn't working; `SessionInfo.limit` (`LimitStop`: kind, the tool's
+words, reset time, whether the tool waits by itself); the state text says
+"At its 5h limit · resets 15:40" or "Waits for the 5h reset · 15:40", and
+a session that won't continue by itself shows as needing you. Wordings are
+from Claude Code 2.1.326 and Codex 0.172.
 
 ```rust
 trait Limits {                    // exists: args, input, line

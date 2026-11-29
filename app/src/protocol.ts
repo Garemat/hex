@@ -35,6 +35,20 @@ export interface SessionInfo {
   summary?: string | null;
   /** The piece of work it belongs to, and its role there. */
   work?: WorkTag | null;
+  /** The agent stopped at a plan limit, as its own screen says. */
+  limit?: LimitStop | null;
+}
+
+/** A session stopped at a plan limit. */
+export interface LimitStop {
+  kind: { type: "window"; window: string | null } | { type: "model"; model: string } | { type: "spend" };
+  /** The tool's own words. */
+  message: string;
+  resets: string | null;
+  resets_ms: number | null;
+  /** The tool continues by itself at the reset. */
+  waits: boolean;
+  since_ms: number;
 }
 
 export interface ModelUsage {
@@ -252,6 +266,8 @@ export interface PlanLimits {
   plan: string | null;
   windows: LimitWindow[];
   error: string | null;
+  /** The tool says the account has hit a limit. */
+  reached: string | null;
   /** When hexd last tried to read them. */
   checked_ms: number;
   /** When the windows were read (older than checked_ms after a failure; 0 before any). */

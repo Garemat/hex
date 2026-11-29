@@ -6,7 +6,7 @@ import { buildDocPane } from "./docpane";
 import { buildWorkPane } from "./workpane";
 import { activeTab, resizeAt, sizesOf } from "./layout";
 import type { Layout, PaneNode, SessionInfo, SplitNode } from "./protocol";
-import { cacheRing, contextChip, h, modelChip, hexmark, openMenu, projectName, sessionLabel, stateKey, stateText } from "./ui";
+import { cacheRing, contextChip, h, limitTitle, modelChip, hexmark, openMenu, projectName, sessionLabel, stateKey, stateText } from "./ui";
 
 export function renderGrid(stage: HTMLElement, app: App, slide = 0) {
   const tab = activeTab(app.ws);
@@ -101,7 +101,7 @@ function buildPane(app: App, node: PaneNode): HTMLElement {
 export function paneHeader(app: App, node: PaneNode, s: SessionInfo): HTMLElement {
   const close = h("button.icon-btn", { type: "button", "aria-label": "Close pane", title: "Close pane (the session keeps running)" }, "×");
   close.addEventListener("click", () => app.closePane(node.id));
-  const chip = h("span.chip", {}, ["working", "attention", "idle"].includes(stateKey(s)) ? hexmark() : null, h("span", { "data-since": s.id }, stateText(s)));
+  const chip = h("span.chip", { title: limitTitle(s) }, ["working", "attention", "idle"].includes(stateKey(s)) ? hexmark() : null, h("span", { "data-since": s.id }, stateText(s)));
   const head = h(
     "header.pane-head",
     { "data-drag-session": s.id, title: `${s.spell} · ${s.cwd ?? ""}\nDrag to move` },

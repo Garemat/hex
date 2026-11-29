@@ -5,7 +5,7 @@ import type { App } from "./app";
 import { activeTab, paneShowing, tabShowing } from "./layout";
 import type { SessionInfo, WorkInfo } from "./protocol";
 import { planPath, reviewPath, verifyPath } from "./workpane";
-import { basename, cacheRing, fmtDuration, h, hexmark, openMenu, sessionLabel, sessionPlace, stateKey, stateText, tilde, worst } from "./ui";
+import { basename, cacheRing, fmtDuration, h, hexmark, limitTitle, openMenu, sessionLabel, sessionPlace, stateKey, stateText, tilde, worst } from "./ui";
 
 const COLLAPSED_KEY = "hex.collapsedGroups";
 const collapsed = new Set<string>(load());
@@ -143,7 +143,7 @@ function row(app: App, s: SessionInfo) {
         h("span.name", {}, sessionLabel(s)),
         sessionLabel(s) === sessionPlace(s) ? "" : h("span.place", {}, sessionPlace(s)),
         s.work ? h("span.role", { title: `The ${s.work.role} in a piece of work (${s.work.id})` }, s.work.role) : ""),
-      h("div.state", {}, hexmark(), h("span.label", { "data-since": s.id }, stateText(s))),
+      h("div.state", { title: limitTitle(s) }, hexmark(), h("span.label", { "data-since": s.id }, stateText(s))),
     ),
     cacheRing(s),
   );

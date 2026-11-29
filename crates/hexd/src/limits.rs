@@ -20,6 +20,11 @@ const TIMEOUT: Duration = Duration::from_secs(30);
 pub const EVERY_MS: u64 = 5 * 60_000;
 /// How soon again after a turn ends.
 pub const AFTER_TURN_MS: u64 = 60_000;
+/// How often near the line, or while a session waits on a reset.
+pub const NEAR_MS: u64 = 60_000;
+/// Percent used from which a tool counts as near its limit (the default
+/// switch point, 90, less 15).
+pub const NEAR_PERCENT: u8 = 75;
 
 #[derive(Default)]
 pub struct Store {
@@ -48,6 +53,7 @@ impl Store {
             plan: None,
             windows: Vec::new(),
             error: None,
+            reached: None,
             checked_ms: 0,
             read_ms: 0,
         });
@@ -56,16 +62,191 @@ impl Store {
             Ok(r) => {
                 next.plan = r.plan;
                 next.windows = r.windows;
+                next.reached = r.reached;
                 next.error = None;
                 next.read_ms = next.checked_ms;
             }
             Err(e) => next.error = Some(e),
         }
-        let changed = before.as_ref().is_none_or(|b| {
-            (&b.plan, &b.windows, &b.error) != (&next.plan, &next.windows, &next.error)
-        });
+        let shown = |l: &PlanLimits| {
+            (
+                l.plan.clone(),
+                l.windows.clone(),
+                l.error.clone(),
+                l.reached.clone(),
+            )
+        };
+        let changed = before.as_ref().is_none_or(|b| shown(b) != shown(&next));
         all.insert(tool.id().into(), next);
         changed
+    }
+
+    /// The tool is near its limit, or says it has hit one.
+    pub fn near(&self, tool: &str) -> bool {
+        self.limits.lock().get(tool).is_some_and(|l| {
+            l.reached.is_some() || l.windows.iter().any(|w| w.used >= NEAR_PERCENT)
+        })
+    }
+
+    /// The most used window of a tool, for a stop that doesn't say which.
+    pub fn fullest(&self, tool: &str) -> Option<hex_protocol::LimitWindow> {
+        let all = self.limits.lock();
+        all.get(tool)?
+            .windows
+            .iter()
+            .max_by_key(|w| w.used)
+            .cloned()
+    }
+}
+
+/// When a reset written for people falls, in ms: "3:45pm", "3:45 PM",
+/// "Nov 29, 11:50pm (Europe/London)", "Mon 12:00am". The next such moment
+/// (a minute's slack) in the zone given, else this computer's.
+pub fn reset_ms(text: &str) -> Option<u64> {
+    reset_at(text, &jiff::Zoned::now())
+}
+
+fn reset_at(text: &str, now: &jiff::Zoned) -> Option<u64> {
+    use jiff::{ToSpan, civil};
+    let (body, zone) = match text.split_once(" (") {
+        Some((b, z)) => (b, z.trim_end_matches(')').trim()),
+        None => (text, ""),
+    };
+    let tz = jiff::tz::TimeZone::get(zone).unwrap_or_else(|_| now.time_zone().clone());
+    let now = now.with_time_zone(tz.clone());
+    let lower = body.to_lowercase().replace(',', " ");
+    let words: Vec<&str> = lower.split_whitespace().collect();
+
+    // The time: "3:45pm", "4am", "3:45 pm", "15:40".
+    let (mut hour, mut minute, mut at) = (None, 0, None);
+    for (i, w) in words.iter().enumerate() {
+        let next = words.get(i + 1).copied().unwrap_or("");
+        let (digits, half) = if let Some(d) = w.strip_suffix("am") {
+            (d, Some(false))
+        } else if let Some(d) = w.strip_suffix("pm") {
+            (d, Some(true))
+        } else if next == "am" || next == "pm" {
+            (*w, Some(next == "pm"))
+        } else if w.contains(':') {
+            (*w, None)
+        } else {
+            continue;
+        };
+        let (h, m) = match digits.split_once(':') {
+            Some((h, m)) => (h.parse::<i8>().ok(), m.parse::<i8>().ok()),
+            None => (digits.parse::<i8>().ok(), Some(0)),
+        };
+        let (Some(mut h), Some(m)) = (h, m) else {
+            continue;
+        };
+        if let Some(pm) = half {
+            if !(1..=12).contains(&h) {
+                continue;
+            }
+            h = h % 12 + if pm { 12 } else { 0 };
+        }
+        if !(0..24).contains(&h) || !(0..60).contains(&m) {
+            continue;
+        }
+        (hour, minute, at) = (Some(h), m, Some(i));
+        break;
+    }
+    let hour = hour?;
+    let before: Vec<&str> = words[..at.unwrap_or(0)].to_vec();
+
+    const MONTHS: [&str; 12] = [
+        "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
+    ];
+    const DAYS: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+    let month = before
+        .iter()
+        .position(|w| MONTHS.iter().any(|m| w.starts_with(m)))
+        .map(|i| {
+            (
+                i,
+                MONTHS
+                    .iter()
+                    .position(|m| before[i].starts_with(m))
+                    .unwrap(),
+            )
+        });
+    let weekday = before
+        .iter()
+        .find_map(|w| DAYS.iter().position(|d| w.starts_with(d)));
+
+    let slack = now.timestamp().as_millisecond() - 60_000;
+    let ms = |date: civil::Date| -> Option<i64> {
+        let z = date.at(hour, minute, 0, 0).to_zoned(tz.clone()).ok()?;
+        Some(z.timestamp().as_millisecond())
+    };
+    let today = now.date();
+    let found = if let Some((i, m)) = month {
+        let day: i8 = before
+            .get(i + 1)
+            .map(|d| d.trim_end_matches(|c: char| c.is_alphabetic()))?
+            .parse()
+            .ok()?;
+        let year: Option<i16> = before.get(i + 2).and_then(|y| y.parse().ok());
+        let at_year = |y: i16| civil::Date::new(y, m as i8 + 1, day).ok().and_then(ms);
+        match year {
+            Some(y) => at_year(y)?,
+            None => {
+                let this = at_year(today.year())?;
+                if this >= slack {
+                    this
+                } else {
+                    at_year(today.year() + 1)?
+                }
+            }
+        }
+    } else {
+        let mut date = today;
+        let mut found = None;
+        for _ in 0..8 {
+            let fits = weekday.is_none_or(|d| date.weekday().to_monday_zero_offset() as usize == d);
+            if fits && let Some(t) = ms(date).filter(|t| *t >= slack) {
+                found = Some(t);
+                break;
+            }
+            date = date.checked_add(1.day()).ok()?;
+        }
+        found?
+    };
+    u64::try_from(found).ok()
+}
+
+impl Store {
+    /// A session's limit stop from what its screen shows: which window
+    /// (from the reading when the screen doesn't say) and when it resets.
+    pub fn stop(&self, tool: &dyn Tool, seen: crate::adapters::Seen) -> hex_protocol::LimitStop {
+        use hex_protocol::LimitKind;
+        let mut kind = seen.kind;
+        let fullest = self.fullest(tool.id());
+        if let LimitKind::Window { window: None } = &kind
+            && let Some(w) = &fullest
+        {
+            kind = LimitKind::Window {
+                window: Some(w.label.clone()),
+            };
+        }
+        let resets_ms = seen
+            .resets
+            .as_deref()
+            .and_then(reset_ms)
+            .or_else(|| fullest.and_then(|w| w.resets_ms));
+        // Claude's own wait skips resets more than a day off.
+        let soon = resets_ms.is_some_and(|r| r.saturating_sub(now_ms()) < 24 * 3_600_000);
+        let waits = tool.limits().is_some_and(|l| l.waits())
+            && matches!(kind, LimitKind::Window { .. })
+            && soon;
+        hex_protocol::LimitStop {
+            kind,
+            message: seen.message,
+            resets: seen.resets,
+            resets_ms,
+            waits,
+            since_ms: now_ms(),
+        }
     }
 }
 
@@ -119,6 +300,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn reads_reset_times() {
+        // Sat 2026-11-28 14:00 in London.
+        let now: jiff::Zoned = "2026-11-28T14:00[Europe/London]".parse().unwrap();
+        let at = |s: &str| {
+            let ms = reset_at(s, &now).unwrap_or_else(|| panic!("{s}"));
+            jiff::Timestamp::from_millisecond(ms as i64)
+                .unwrap()
+                .to_zoned(jiff::tz::TimeZone::get("Europe/London").unwrap())
+                .strftime("%a %Y-%m-%d %H:%M")
+                .to_string()
+        };
+        assert_eq!(at("3:45pm"), "Sat 2026-11-28 15:45");
+        assert_eq!(at("11:50am (Europe/London)"), "Sun 2026-11-29 11:50");
+        assert_eq!(at("3:45 PM"), "Sat 2026-11-28 15:45");
+        assert_eq!(
+            at("Nov 29, 11:50pm (Europe/London)"),
+            "Sun 2026-11-29 23:50"
+        );
+        assert_eq!(at("Dec 2, 4am (Europe/London)"), "Wed 2026-12-02 04:00");
+        assert_eq!(at("Mon 12:00am"), "Mon 2026-11-30 00:00");
+        assert_eq!(at("Jan 3, 9am"), "Sun 2027-01-03 09:00");
+        // Another zone: 9am in New York is 2pm in London.
+        assert_eq!(at("Nov 29, 9am (America/New_York)"), "Sun 2026-11-29 14:00");
+        assert_eq!(reset_at("soon", &now), None);
+    }
+
+    #[test]
     fn a_failed_read_keeps_when_the_windows_were_read() {
         let store = Store::default();
         let tool = crate::adapters::all()[0];
@@ -131,6 +339,7 @@ mod tests {
         let ok = Reading {
             plan: None,
             windows: vec![w.clone()],
+            reached: None,
         };
         assert!(store.record(tool, Ok(ok)));
         let first = store.all()[0].clone();

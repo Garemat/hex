@@ -213,6 +213,15 @@ pub trait Limits: Sync {
     }
     /// The limits, an error, or `None` to keep reading.
     fn line(&self, line: &str) -> Option<Result<Reading, String>>;
+    /// The session stopped at a limit, as the bottom of its screen says
+    /// (logical lines, oldest first). Only asked while it isn't working.
+    fn stopped(&self, _screen: &[String]) -> Option<Seen> {
+        None
+    }
+    /// The tool waits for a reset and continues by itself (when on).
+    fn waits(&self) -> bool {
+        false
+    }
 }
 
 /// What a tool reported.
@@ -220,6 +229,25 @@ pub trait Limits: Sync {
 pub struct Reading {
     pub plan: Option<String>,
     pub windows: Vec<hex_protocol::LimitWindow>,
+    /// The account has hit a limit, in the tool's words.
+    pub reached: Option<String>,
+}
+
+/// A limit stop on a session's screen.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Seen {
+    pub kind: hex_protocol::LimitKind,
+    /// The line, as shown.
+    pub message: String,
+    /// When it resets, as written ("3:45pm", "Mon 12:00am").
+    pub resets: Option<String>,
+}
+
+/// A screen line with the frame and bullets in front of it dropped
+/// ("⎿  ", "■ ", "│ ").
+pub(crate) fn bare(line: &str) -> &str {
+    line.trim_start_matches(|c: char| !c.is_alphanumeric())
+        .trim_end()
 }
 
 /// Running hex's assistant: no tools of the tool's own, only hex's (from

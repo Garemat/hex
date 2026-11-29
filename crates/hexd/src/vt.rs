@@ -132,30 +132,50 @@ impl Screen {
         let grid = self.term.grid();
         let top = -(grid.history_size() as i32);
         let bottom = grid.screen_lines() as i32 - 1;
-        (top..=bottom)
-            .map(|line| {
-                let row = &grid[Line(line)];
-                let mut text = String::new();
-                for col in 0..grid.columns() {
-                    let cell = &row[Column(col)];
-                    if cell
-                        .flags
-                        .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
-                    {
-                        continue;
-                    }
-                    text.push(cell.c);
-                    text.extend(cell.zerowidth().into_iter().flatten());
-                }
-                let wrapped = row[Column(grid.columns() - 1)]
-                    .flags
-                    .contains(Flags::WRAPLINE);
-                if !wrapped {
-                    text.truncate(text.trim_end().len());
-                }
-                TextLine { text, wrapped }
-            })
-            .collect()
+        (top..=bottom).map(|line| self.row(line)).collect()
+    }
+
+    fn row(&self, line: i32) -> TextLine {
+        let grid = self.term.grid();
+        let row = &grid[Line(line)];
+        let mut text = String::new();
+        for col in 0..grid.columns() {
+            let cell = &row[Column(col)];
+            if cell
+                .flags
+                .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+            {
+                continue;
+            }
+            text.push(cell.c);
+            text.extend(cell.zerowidth().into_iter().flatten());
+        }
+        let wrapped = row[Column(grid.columns() - 1)]
+            .flags
+            .contains(Flags::WRAPLINE);
+        if !wrapped {
+            text.truncate(text.trim_end().len());
+        }
+        TextLine { text, wrapped }
+    }
+}
+
+impl Screen {
+    /// The bottom `n` rows of the screen (not scrollback) as logical lines,
+    /// trailing blanks dropped.
+    pub fn bottom(&self, n: usize) -> Vec<String> {
+        let rows = self.term.grid().screen_lines() as i32;
+        let oldest = -(self.term.grid().history_size() as i32);
+        let mut top = (rows - n as i32).max(0);
+        // Start at the beginning of a line that wraps into the first row.
+        while top > oldest && self.row(top - 1).wrapped {
+            top -= 1;
+        }
+        let mut out = logical((top..rows).map(|line| self.row(line)).collect());
+        while out.last().is_some_and(|l| l.trim().is_empty()) {
+            out.pop();
+        }
+        out
     }
 }
 
@@ -497,6 +517,18 @@ mod tests {
         assert!(hits[0].0 < hits[1].0);
         assert_eq!(find(&lines, "error", 1, 60).len(), 1);
         assert!(find(&lines, "", 10, 60).is_empty());
+    }
+
+    #[test]
+    fn bottom_rows_skip_scrollback_and_join_wraps() {
+        // 12 columns, 4 rows: the limit line wraps, older lines scroll off.
+        let s = screen(
+            12,
+            4,
+            "old 1\r\nold 2\r\nold 3\r\nYou've hit your limit\r\n> \r\n",
+        );
+        assert_eq!(s.bottom(3), ["You've hit your limit", ">"]);
+        assert_eq!(s.bottom(2), [">"]);
     }
 
     #[test]

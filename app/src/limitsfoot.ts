@@ -59,6 +59,7 @@ export function renderLimitsFoot(el: HTMLElement) {
           const r = resetText(w);
           return `  ${w.label}: ${w.used}% used${r ? `, resets ${r}` : ""}`;
         }),
+        ...(l.reached ? ["", `${name} says a limit is reached (${l.reached.replace(/_/g, " ")}).`] : []),
         ...(l.error ? ["", `Check at ${at(l.checked_ms)} failed: ${l.error}`] : []),
         "",
         `${read} Click to check now.`,

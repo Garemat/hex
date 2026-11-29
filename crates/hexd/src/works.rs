@@ -204,6 +204,7 @@ mod tests {
             name: None,
             summary: None,
             work: None,
+            limit: None,
         }
     }
 

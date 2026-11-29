@@ -16,6 +16,9 @@ use std::{
 };
 use tokio::sync::broadcast;
 
+/// How many rows at the bottom of a screen to look at for a limit stop.
+const SCREEN_TAIL: usize = 16;
+
 pub fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -140,6 +143,7 @@ impl Session {
             name: None,
             summary: None,
             work: None,
+            limit: None,
         };
 
         let (output, _) = broadcast::channel(1024);
@@ -313,6 +317,35 @@ impl Session {
     /// Tag the session with its piece of work and role, and announce it.
     pub fn tool_id(&self) -> Option<&'static str> {
         self.tool.map(|t| t.id())
+    }
+
+    /// Notice the agent stopping at a plan limit (its screen says so) or
+    /// carrying on (it's working again). Returns whether that changed.
+    pub fn check_limit(&self, limits: &crate::limits::Store) -> bool {
+        let Some((tool, how)) = self.tool.and_then(|t| t.limits().map(|l| (t, l))) else {
+            return false;
+        };
+        let state = self.info.lock().state.clone();
+        let seen = match state {
+            AgentState::Working | AgentState::Starting | AgentState::Exited { .. } => None,
+            _ => how.stopped(&self.screen.lock().bottom(SCREEN_TAIL)),
+        };
+        let mut info = self.info.lock();
+        match (seen, &info.limit) {
+            (None, None) => false,
+            // Still the same stop.
+            (Some(s), Some(cur)) if s.message == cur.message => false,
+            (Some(s), _) => {
+                drop(info);
+                let stop = limits.stop(tool, s);
+                self.info.lock().limit = Some(stop);
+                true
+            }
+            (None, Some(_)) => {
+                info.limit = None;
+                true
+            }
+        }
     }
 
     pub fn allows(&self, tool: &str) -> bool {

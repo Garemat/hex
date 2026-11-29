@@ -41,6 +41,9 @@ pub struct Daemon {
     /// Each tool's plan limits, and a nudge to read them now.
     limits: crate::limits::Store,
     read_limits: tokio::sync::Notify,
+    /// When the assistant last asked each tool (ms), so its limits are
+    /// read while it's in use.
+    assistant_used: Mutex<HashMap<&'static str, u64>>,
 }
 
 type Outbox = mpsc::UnboundedSender<DaemonMsg>;
@@ -106,6 +109,7 @@ impl Daemon {
             events,
             limits: Default::default(),
             read_limits: tokio::sync::Notify::new(),
+            assistant_used: Mutex::default(),
         });
         daemon.restore(&saved);
         daemon.save_manifest();
@@ -304,7 +308,13 @@ impl Daemon {
                     .filter_map(|s| s.info().agent_session_id)
                     .collect();
                 for s in sessions {
-                    if s.refresh_usage(&taken) {
+                    let usage = s.refresh_usage(&taken);
+                    let limit = s.check_limit(&daemon.limits);
+                    if limit {
+                        // Read the tool's limits soon: it has just run out.
+                        daemon.read_limits.notify_one();
+                    }
+                    if usage || limit {
                         daemon.publish(DaemonMsg::SessionUpdated { session: s.info() });
                     }
                 }
@@ -336,17 +346,31 @@ impl Daemon {
                     .filter(|s| s.tool_id() == Some(tool.id()) && !s.is_exited())
                     .map(|s| s.info())
                     .collect();
+                // The assistant counts as using the tool for a while after
+                // a question.
+                let asked = self
+                    .assistant_used
+                    .lock()
+                    .get(tool.id())
+                    .is_some_and(|t| now.saturating_sub(*t) < crate::limits::EVERY_MS * 3);
+                let in_use = !open.is_empty() || asked;
+                // Near the line, or a session waiting on it: read often.
+                let near = open.iter().any(|s| s.limit.is_some()) || self.limits.near(tool.id());
+                let every = if near {
+                    crate::limits::NEAR_MS
+                } else {
+                    crate::limits::EVERY_MS
+                };
                 let due = match last {
                     None => true,
                     _ if forced => true,
-                    Some(_) if open.is_empty() => false,
+                    Some(_) if !in_use => false,
                     Some(last) => {
                         let since = now.saturating_sub(last);
                         let turn_ended = open.iter().any(|s| {
                             s.state == hex_protocol::AgentState::Idle && s.state_since_ms > last
                         });
-                        since >= crate::limits::EVERY_MS
-                            || (turn_ended && since >= crate::limits::AFTER_TURN_MS)
+                        since >= every || (turn_ended && since >= crate::limits::AFTER_TURN_MS)
                     }
                 };
                 if !due {
@@ -821,6 +845,10 @@ impl Daemon {
                 tokio::spawn(async move {
                     let answer = match daemon.assistant_tool(tool.as_deref()) {
                         Ok((tool, cmd)) => {
+                            daemon
+                                .assistant_used
+                                .lock()
+                                .insert(tool.id(), crate::session::now_ms());
                             let sessions =
                                 || daemon.all_sessions().iter().map(|s| s.info()).collect();
                             let q = crate::assistant::Question {

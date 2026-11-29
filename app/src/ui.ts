@@ -52,6 +52,8 @@ export const hexmark = () => svg("hexmark", ["m"]);
 export type StateKey = "working" | "attention" | "idle" | "starting" | "untracked" | "exited";
 
 export function stateKey(s: SessionInfo): StateKey {
+  // Stopped at a limit it won't get past by itself: it needs you.
+  if (atLimit(s) && !s.limit?.waits) return "attention";
   switch (s.state.kind) {
     case "needs_attention":
       return "attention";
@@ -76,7 +78,53 @@ export function fmtDuration(ms: number): string {
   return `${Math.floor(m / 60)}h ${m % 60}m`;
 }
 
+/** Stopped at a plan limit (and not working or gone since). */
+const atLimit = (s: SessionInfo) => !!s.limit && s.state.kind !== "working" && s.state.kind !== "exited";
+
+const clock = (ms: number) => {
+  const at = new Date(ms);
+  const soon = ms - Date.now() < 20 * 3600_000;
+  return soon ? at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : at.toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" });
+};
+
+/** "At its 5h limit · resets 15:40", "Waits for the 5h reset · 15:40". */
+export function limitText(s: SessionInfo, now = Date.now()): string | null {
+  const l = s.limit;
+  if (!l || !atLimit(s)) return null;
+  const when = l.resets_ms ? clock(l.resets_ms) : l.resets;
+  const past = l.resets_ms !== null && now >= l.resets_ms;
+  switch (l.kind.type) {
+    case "spend":
+      return "Out of credits";
+    case "model":
+      return `${capitalise(l.kind.model)} limit · switch model`;
+    case "window": {
+      const w = l.kind.window ? `${l.kind.window} ` : "";
+      if (past) return l.waits ? `${capitalise(w)}limit reset · continuing` : `${capitalise(w)}limit reset · continue it`;
+      if (l.waits) return `Waits for the ${w}reset${when ? ` · ${when}` : ""}`;
+      return `At its ${w}limit${when ? ` · resets ${when}` : ""}`;
+    }
+  }
+}
+
+/** The tool's own words and what happens next, for a tooltip. */
+export function limitTitle(s: SessionInfo): string | undefined {
+  const l = s.limit;
+  if (!l || !atLimit(s)) return undefined;
+  const next =
+    l.kind.type === "spend"
+      ? "Waiting won't help: add credits, or hand the work to another tool."
+      : l.kind.type === "model"
+        ? "Another model of the same tool can carry on."
+        : l.waits
+          ? "It continues by itself at the reset."
+          : "It won't continue by itself: continue it after the reset, or hand it over.";
+  return `${l.message}\n\n${next}`;
+}
+
 export function stateText(s: SessionInfo, now = Date.now()): string {
+  const limit = limitText(s, now);
+  if (limit) return limit;
   const t = fmtDuration(now - s.state_since_ms);
   switch (s.state.kind) {
     case "working":

@@ -101,6 +101,38 @@ pub struct SessionInfo {
     /// The piece of work it's part of, and its role there.
     #[serde(default)]
     pub work: Option<WorkTag>,
+    /// The agent stopped at a plan limit, as its own screen says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<LimitStop>,
+}
+
+/// A session stopped at a plan limit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LimitStop {
+    pub kind: LimitKind,
+    /// The tool's own words ("You've hit your session limit · resets 3:45pm").
+    pub message: String,
+    /// When it resets, as written ("3:45pm (Europe/London)").
+    #[serde(default)]
+    pub resets: Option<String>,
+    #[serde(default)]
+    pub resets_ms: Option<u64>,
+    /// The tool continues by itself at the reset (Claude Code does).
+    #[serde(default)]
+    pub waits: bool,
+    pub since_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "type")]
+pub enum LimitKind {
+    /// A usage window is spent: "5h", "week", or unknown.
+    Window { window: Option<String> },
+    /// One model or model family is spent (Claude's Opus, fast mode);
+    /// another model of the same tool can carry on.
+    Model { model: String },
+    /// A spending cap or credits ran out: waiting won't help.
+    Spend,
 }
 
 /// A session's place in a piece of work.
@@ -488,6 +520,10 @@ pub struct PlanLimits {
     /// Why they couldn't be read; windows are the last ones read.
     #[serde(default)]
     pub error: Option<String>,
+    /// The tool says the account has hit a limit (Codex's
+    /// `rateLimitReachedType`).
+    #[serde(default)]
+    pub reached: Option<String>,
     /// When hexd last tried to read them.
     pub checked_ms: u64,
     /// When the windows were read: older than `checked_ms` when the last
@@ -1090,6 +1126,7 @@ mod tests {
                 id: "w1".into(),
                 role: "planner".into(),
             }),
+            limit: None,
         }
     }
 
