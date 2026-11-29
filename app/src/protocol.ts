@@ -252,7 +252,10 @@ export interface PlanLimits {
   plan: string | null;
   windows: LimitWindow[];
   error: string | null;
+  /** When hexd last tried to read them. */
   checked_ms: number;
+  /** When the windows were read (older than checked_ms after a failure; 0 before any). */
+  read_ms: number;
 }
 
 /** One limit window: "5h", "week", "week (Sonnet only)". */

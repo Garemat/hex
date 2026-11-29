@@ -51,16 +51,17 @@ export function renderLimitsFoot(el: HTMLElement) {
     ...shown.map((l) => {
       const name = l.name.split(" ")[0];
       const main = l.windows.filter((w) => w.label === "5h" || w.label === "week");
-      const checked = new Date(l.checked_ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+      const at = (ms: number) => new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+      const read = l.read_ms ? `As of ${at(l.read_ms)}.` : "Not read yet.";
       const title = [
         `${l.name}${l.plan ? ` (${l.plan})` : ""} plan limits`,
         ...l.windows.map((w) => {
           const r = resetText(w);
           return `  ${w.label}: ${w.used}% used${r ? `, resets ${r}` : ""}`;
         }),
-        ...(l.error ? ["", `Last check failed: ${l.error}`] : []),
+        ...(l.error ? ["", `Check at ${at(l.checked_ms)} failed: ${l.error}`] : []),
         "",
-        `Checked ${checked}. Click to check now.`,
+        `${read} Click to check now.`,
       ].join("\n");
       const row = h(
         "button.lim-row",

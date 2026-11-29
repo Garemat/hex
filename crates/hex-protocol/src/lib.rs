@@ -488,8 +488,12 @@ pub struct PlanLimits {
     /// Why they couldn't be read; windows are the last ones read.
     #[serde(default)]
     pub error: Option<String>,
-    /// When they were read.
+    /// When hexd last tried to read them.
     pub checked_ms: u64,
+    /// When the windows were read: older than `checked_ms` when the last
+    /// try failed. 0 before any success.
+    #[serde(default)]
+    pub read_ms: u64,
 }
 
 /// One limit: the 5 hour window, the week, a model's own week.

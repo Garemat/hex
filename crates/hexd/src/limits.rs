@@ -37,7 +37,8 @@ impl Store {
     }
 
     /// Record a reading; returns whether what's shown changed. A failed
-    /// read keeps the last windows, with the error.
+    /// read keeps the last windows (and when they were read), with the
+    /// error.
     pub fn record(&self, tool: &dyn Tool, read: Result<Reading, String>) -> bool {
         let mut all = self.limits.lock();
         let before = all.get(tool.id()).cloned();
@@ -48,6 +49,7 @@ impl Store {
             windows: Vec::new(),
             error: None,
             checked_ms: 0,
+            read_ms: 0,
         });
         next.checked_ms = now_ms();
         match read {
@@ -55,6 +57,7 @@ impl Store {
                 next.plan = r.plan;
                 next.windows = r.windows;
                 next.error = None;
+                next.read_ms = next.checked_ms;
             }
             Err(e) => next.error = Some(e),
         }
@@ -114,6 +117,32 @@ pub async fn read(tool: &dyn Tool, cmd: &str) -> Result<Reading, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_read_keeps_when_the_windows_were_read() {
+        let store = Store::default();
+        let tool = crate::adapters::all()[0];
+        let w = hex_protocol::LimitWindow {
+            label: "5h".into(),
+            used: 40,
+            resets: None,
+            resets_ms: None,
+        };
+        let ok = Reading {
+            plan: None,
+            windows: vec![w.clone()],
+        };
+        assert!(store.record(tool, Ok(ok)));
+        let first = store.all()[0].clone();
+        assert_eq!(first.read_ms, first.checked_ms);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        assert!(store.record(tool, Err("offline".into())));
+        let after = store.all()[0].clone();
+        assert_eq!(after.windows, [w]);
+        assert_eq!(after.read_ms, first.read_ms);
+        assert!(after.checked_ms > after.read_ms);
+        assert_eq!(after.error.as_deref(), Some("offline"));
+    }
 
     /// Reads the real limits of each tool on PATH (run with `--ignored`).
     #[tokio::test]

@@ -1,272 +1,241 @@
 # Routing by plan limits
 
-Status: plan. Built on the plan limits hexd already reads (`limits.rs`,
-`adapters::Limits`).
+Status: plan, revised after a Codex second opinion and a scan of existing
+tools (2026-11-29). Built on the plan limits hexd already reads
+(`limits.rs`, `adapters::Limits`).
 
 ## Goal
 
 If I'm in the middle of something and about to hit a limit, hand it over
-to another tool efficiently. And don't start new work on a tool that's
-nearly out.
+to another tool efficiently, or let it wait for the reset when that's
+cheaper. Don't start new work on a tool that's nearly out.
 
-Nothing here names a tool. Every tool is an entry in one ordered list, and
-every tool-specific fact (how to read its limits, how it reports hitting
-one, how to start it with a brief) comes from its adapter. Adding Copilot or
-a local model is an adapter and a place in that list.
+Nothing here names a tool. Tools are an ordered list, and every
+tool-specific fact (reading limits, spotting a limit stop, waiting for a
+reset, starting with a brief) comes from the tool's adapter. Adding Copilot
+or a local model means writing its adapter and giving it a place in the list.
 
-## Settings
+## What exists already (2026-11)
+
+- **Claude Code waits and continues by itself.** At a session limit it
+  waits in the open session and continues at the reset ("Usage limit reset ·
+  Continuing automatically"). It's on by default for subscription logins
+  (setting `autoContinueAtUsageLimit`, v2.1.234+). It stops after 3 continues
+  in a row, after a sleep past the reset, when the reset is over 24h away
+  (most weekly limits), and on exit. Permission prompts still stop it.
+  Changing model doesn't help with session or weekly limits, only with the
+  Opus/Sonnet family limits. Its messages: "You've hit your session limit ·
+  resets 3:45pm", "You've used 85% of your session limit". Model fallback
+  (`--fallback-model`) covers an overloaded model, not limits.
+- **Codex doesn't wait.** A running turn may finish past the limit, then
+  new requests are refused (or spend purchased credits). There's no
+  auto-resume. `account/rateLimits/read` is the source, and it's pushed as
+  `account/rateLimits/updated`. "Primary" isn't always the 5-hour window
+  (Pro has none), so windows go by `windowDurationMins`, which hex already
+  does. Its numbers have been reported stale right after a refusal.
+- **Others.** Usage monitors (ccusage, Claude-Code-Usage-Monitor) only
+  report. Proxies (LiteLLM, claude-code-router, OpenRouter) fall back
+  per request, sending the same conversation to another model. `handoff`
+  (zaki2993/handoff) is the closest to this plan, but it's manual: it carries
+  the user's messages word for word, the last reply and a trimmed
+  transcript, and has the new agent check git itself. Its known bug is
+  picking the newest session in a folder when agents run side by side.
+  Orchestrators (Claude Squad, Conductor) don't reroute on limits.
+
+So hex doesn't build its own waiting for Claude. It builds what nobody has:
+**a handover between tools, chosen per session, with the right
+context.**
+
+## Kinds of limit, and what each calls for
+
+| Signal | Means | Action |
+|---|---|---|
+| Session (5h) window spent | the account is out until the reset | wait if the reset is soon, else hand over |
+| Weekly window spent | out for days | hand over (waiting is rarely right) |
+| Model-family limit (Claude's Opus/Sonnet) | that family is out | switch model in the same tool, no handover |
+| Spend cap, credits gone | retrying won't help | stop and tell the user |
+| Transient rate limit (429/529) | busy | nothing: the tool retries |
+
+An account reading alone never stops a session. The trigger is the
+session's own signal (below), checked against a fresh reading.
+
+## Readings: fix first
+
+What shipped has gaps the rest depends on:
+
+- A failed read advances `checked_ms` while keeping the old windows, so
+  stale data looks fresh. Keep the last attempt and the last success
+  apart; the age shown and used is the success.
+- Keep Codex's `rateLimitReachedType` and the per-bucket readings, and
+  don't round 99.6 up to "100% = out".
+- Keep the timezone Claude writes with its reset time, so it can be
+  parsed. Reset times are needed for "wait or hand over".
+- Read a tool while anything of hex's is waiting on it (a session waiting
+  for a reset, the assistant), not only while it has terminal sessions.
+- Near the line (above `switch_at − 15`), read every minute.
+
+## Spotting a limit stop, per session
+
+Each adapter says how its session shows a limit stop, from what hex already
+watches, with no hooks:
+
+- **Claude.** The terminal screen hex keeps for the session shows "You've
+  hit your session limit · resets …" (or weekly, or a model family), and
+  the transcript may carry the API error. The screen text is the primary
+  signal and gets a test per wording. The optional `StopFailure` hook
+  confirms it for users who have hooks.
+- **Codex.** The rollout records the failed turn and its error kind
+  (`usageLimitExceeded` vs the retryable `rateLimitExceeded`). The
+  wording needs verifying against a real stop.
+
+```rust
+trait Limits {                    // exists: args, input, line
+    /// A session's own sign of a limit stop, in a line of its screen or
+    /// conversation file.
+    fn stopped(&self, line: &str) -> Option<Stop> { None }
+    /// The tool waits for the reset and continues by itself.
+    fn waits(&self) -> bool { false }
+}
+enum Stop { Window { label, resets }, ModelFamily { model }, Spend, Transient }
+```
+
+## Routing new work
+
+Settings:
 
 ```toml
 [routing]
-# Most preferred first. A tool missing from the list goes last, in the
-# order hex knows them. Replaces `default_tool` (its value becomes the
-# first entry).
-order = ["claude", "codex"]
-# When a tool is near its limit: ask (a card), auto (switch and say so),
-# never (only show the limits).
-fallback = "ask"
+order = ["claude", "codex"]   # most preferred first; replaces default_tool
+fallback = "ask"              # ask | auto | never
+reserve = 15                  # hex's own agents switch this much earlier
 
-# Percent used at which a tool counts as near its limit, per window.
-[routing.switch_at]
+[routing.switch_at]           # percent used, per window
 "5h" = 90
 week = 90
 
-# Per-tool overrides, e.g. use Codex down to the wire.
 [routing.tools.codex.switch_at]
 "5h" = 97
 ```
 
-Settings → Agents gets the order as a drag list with each tool's live
-limits beside it, plus the fallback choice. Local tools with no limits
-(Ollama, say) can sit last as an always-available fallback.
+One `choose(need) -> Choice` answers "which tool and model" wherever hex
+picks one today. But it must respect choices already made:
 
-## The router
+- A spell or provider the user named explicitly is never swapped silently.
+  At most the card warns about it.
+- Builds inherit the planner's tool (`actions.rs`). That stays the default
+  and the router only offers a change on the card.
+- `teams::launch` and the checkers get a resolved tool. `choose` runs
+  before the approval card, so the card shows the real tool and model, and
+  again at launch. If something changed in between, the card is redone,
+  never silently substituted.
+- No tool has room: the card says so and offers to wait for the soonest
+  reset or start anyway. Nothing eligible (none installed can do the role):
+  say so plainly.
+- Only fresh readings count. Stale or unknown means no switch on headroom
+  alone, and the card says the data is stale. A tool with no limits (an API
+  key, a local model) is "unknown", not full.
+- Hysteresis: after an episode, a tool counts as having room again only
+  after its reset or below `switch_at − 10`, so routing doesn't flap.
+- A remembered answer is scoped to the exact fallback offered ("Codex
+  instead of Claude, until Claude's 5h resets"), not a blanket yes.
 
-Every place hex picks a tool today goes through one function:
+hex's own agents (assistant, second opinion, verifier) go through the same
+`choose`, switching at `switch_at − reserve`. That leaves the last of a tool
+to the user's own sessions. A helper shouldn't be why a builder stops
+mid-turn.
 
-```rust
-fn choose(need: Need) -> Choice
-// Need:   the role (lead, reviewer, verifier, assistant), tools to avoid
-//         (`runs_on = "other"` means not the lead's), the agent definition
-// Choice: the tool, why ("Claude at 93% of 5h, resets 15:40"), and the
-//         tool it skipped, if any
-```
-
-Callers: `default_spell` (cast, build), `teams::launch`,
-`second::runner_for`, `assistant_tool`.
-
-Walk `order` and take the first tool that:
-
-1. is installed, and can do the role (`agents()` for team roles,
-   `assistant()` for the assistant);
-2. isn't excluded by the agent (`runs_on`);
-3. has headroom: every window below `switch_at`, and not projected to cross
-   100% soon (see Projection).
-
-If none has headroom, take the one with the most left (or the one whose
-window resets first) and say so on the card. Never refuse to start.
-
-With `fallback = "ask"`, a choice that skipped a tool becomes a choice on
-the card that is already being shown (cast_session and teams already ask),
-not an extra card: "Claude is at 93% of its 5-hour limit (resets 15:40).
-Start the builder on Codex instead?" The answer is remembered for that
-tool until the window resets, so there's one question per episode, not one
-per session.
-
-## Projection: percent alone is late
-
-A reading says where the account was a few minutes ago. Three things eat
-into the margin between readings:
-
-- **Long-running sessions.** Several working sessions burn together. hexd
-  keeps the last readings per tool and works out a burn rate (percent per
-  minute, smoothed). It's account-wide, so it also covers sessions outside
-  hex.
-- **Auto-compaction.** A session near its context window will compact
-  soon. That one request reads the whole context and writes a summary, a
-  visible jump. hex knows each session's context tokens and window (the
-  pane header already shows them).
-- **Stale readings.** Near the limit the polling speeds up: every minute
-  above `switch_at − 15`, plus after every turn, instead of every 5
-  minutes.
-
-A tool is near its limit when, for any window:
-
-```
-used ≥ switch_at
-or used + rate × 15 min ≥ 100
-or used ≥ switch_at − 10 and a session on it is past 85% of its context
-```
-
-The compaction rule gives the useful case. A session that's near both its
-context window and the plan limit should hand over *instead of*
-compacting. The handover brief does the compaction's job on a tool with
-room, and the limited tool doesn't spend its last few percent summarising
-itself.
-
-The rate and the compaction margin are heuristics. They're used to raise a
-card early, never to switch on their own without fresh data (see Failures).
-
-## Handing over a session in progress
+## Handing over a session
 
 ### When
 
-- **At a turn boundary (the normal case).** A session on a tool that's near
-  its limit goes idle, and the card offers "Continue on Codex". A working
-  session is never interrupted: the turn finishes on the tool it started
-  on.
-- **When the limit is hit.** The tool stops mid-turn. hexd sees it from
-  either a reading at 100% (or Codex's `rateLimitReachedType`), or the
-  tool's own limit error in the session: its adapter's `hit_limit(line)`
-  over the transcript or rollout.
+- **The session stopped at a limit** (its own signal, confirmed by a fresh
+  reading). For Claude, its own wait is already running. The card says
+  "Claude is waiting for the 5h reset at 15:40", plus **Hand over to
+  Codex**. For a weekly limit, or a tool that doesn't wait, handing over is
+  the suggested choice. For Codex, which doesn't wait, the alternative is
+  **Tell me at the reset**: a notice when a fresh reading shows room, and
+  the user continues it. Automatic continuing for such tools comes later,
+  once tested against a real stop.
+- **On request.** A "Continue on…" action in the session's menu, any time
+  the session is idle.
+- **Before the stop (later).** A turn ends while its tool is past
+  `switch_at`. This is the same card, offered early.
 
-### Hand over, or wait
+### As a state transition
 
-Handing over isn't always right. When the window resets soon, continuing
-the same session after the reset is cheaper than any brief: the
-conversation, its cache and its context stay as they are. The card offers
-both, the cheaper one first:
+Handover replaces a session. That must be safe to fail half-way:
 
-- **Wait for the reset** (suggested when it's within 30 minutes, or the
-  next tool has no room either). The session stays where it is. hexd sends
-  it "continue" once a reading shows the window has reset.
-- **Hand over to Codex.** The brief starts a new session there, and the old
-  session ends.
+1. The card is bound to the session and its turn. If the user typed
+   anything since, it's withdrawn.
+2. One handover at a time per worktree, and one at a time overall at
+   first (so several moves don't all spend the same reading of the
+   target).
+3. Build the brief, then stop the old session. If it uses Claude's own
+   wait, turn that off for it first, so it can't continue alongside. Wait
+   for the process to actually exit (`kill` only asks).
+4. Start the new session in the same folder, slot, work and role. Repoint
+   the work's session references (`WorkInfo`, the builder `finish_build`
+   checks), not just its `WorkTag`.
+5. If the new session fails to start, offer to resume the old one: its
+   conversation id and launch settings are kept until step 4 succeeds.
+
+Checkers (reviewer, verifier) aren't moved in the first version. Their
+waiters are bound to the original session. A stopped checker is reported,
+and the user can rerun it.
 
 ### The brief
 
-Efficiency is the point. The receiving tool should start with what it
-needs, not with the old transcript.
+It's the new session's first prompt (`SpawnRequest.prompt`), not its
+instructions: transcript and diff text is user content, and mustn't get the
+authority of instructions. hex builds it from files, at no token cost:
 
-hex builds the brief itself, from files, at no token cost to either tool:
+- the user's messages, word for word (the first and the latest few);
+- the plan and its revision, for a piece of work; checks not yet done;
+- the last reply, and the paths it changed (from its tool calls);
+- where the old conversation is: the tool's own file path. The new agent
+  reads more only if it needs it. `read_conversation` gets a lookup by
+  conversation id, so this still works after the session is gone.
 
-- what was asked: the first user message, and the latest ones since;
-- the plan, when it's a piece of work (PLAN.md, its stage, the verify
-  findings so far);
-- where it got to: the last assistant message, the files it edited (from
-  its tool calls), `git status` and `git diff --stat`, and the diff itself
-  up to a cap;
-- a pointer: "The full conversation is session `<id>`: read it with hex's
-  `read_session` tool if you need more." So the new agent pays only for
-  what it pulls.
+No diff in the brief: the new agent is in the same worktree and runs
+`git diff` itself, the way `handoff` does. The outgoing agent writes
+nothing.
 
-The outgoing agent doesn't write a handoff note. It's the one short on
-budget, and at a hard limit it can't answer at all.
+## Out of the first version
 
-### The new session
+Each of these can be added later without redesigning anything:
 
-- Same folder or worktree, same piece of work and role tag, same agent
-  definition (its model for the new tool from agents.toml, else the tool's
-  default), AGENTS.md handed over as usual.
-- It takes the old session's slot in the grid. The old session ends once
-  the brief is built: its job has moved, and keeping it would only invite
-  two agents in one folder. Its conversation stays on disk in the tool's
-  own files, and the brief points at it.
-- The two never run at once in the same folder: the new one starts only
-  once the old one is stopped.
-
-## hex's own agents use the same accounts
-
-hex runs agents of its own on the user's tool logins: the assistant, the
-second opinion, the verifier, reviewers. They spend the same 5-hour and
-weekly limits as the user's sessions. (Reading the limits is free.)
-
-- They go through the router like everything else, so nothing assumes the
-  assistant is on Claude.
-- They leave the last of a tool to the user's own work. Helper roles switch
-  earlier: `switch_at` minus a reserve (`[routing] reserve = 15`, so
-  75% by default). A verifier shouldn't be the reason a builder stops
-  mid-turn.
-- The burn rate already includes them (readings are account-wide). hex can
-  also say how much of a window its own agents took, from their transcripts'
-  tokens, on the limits row's hover.
-- A checker that would land on a tool that's near its limit asks too.
-  Skipping the second opinion is a choice on the same card.
-
-### More than one account
-
-Someone with two logins for one tool (a work and a personal Claude) would
-add the tool twice to the order, each with its own config dir
-(`CLAUDE_CONFIG_DIR`, `CODEX_HOME`). Out of scope for now, but limits and
-episodes are keyed by an *account* (tool and config dir), not the tool
-alone, so it can be added without a redesign.
-
-## Collisions
-
-- **Several sessions near the limit at once.** One card per tool per
-  episode, with a tick box per session ("3 Claude sessions: hand over which?"),
-  idle ones ticked first. Sessions still working join the card when their
-  turn ends.
-- **The receiving tool fills up.** Moving three sessions to Codex can push
-  Codex near its own limit. The router checks the target's headroom for
-  each session, in order, and moves on down the list.
-- **Two triggers at once** (a reading and a hit error, two windows). There
-  is one episode state per tool, behind a lock: normal → near → exhausted
-  → normal at reset. A transition raises at most one card.
-- **Flapping.** No handing back when Claude resets: it would only cost a
-  second brief. New work goes back to Claude by the order; sessions that
-  were moved stay where they are.
-- **Pieces of work.** A work's stages pick their tools with the router as
-  they start, so a builder started after the planner was moved goes to
-  whatever has room. The verifier's "other provider" rule still applies
-  after the lead moves, so the verifier follows the new lead.
-
-## Failures and unknowns
-
-- **A reading fails.** The last windows stay, with their age and the error.
-  Readings older than 15 minutes don't count for proactive switching: the
-  card says the data is stale, and auto mode doesn't act on it. Back off:
-  1, 5 then 15 minutes.
-- **No limits at all** (an API key, a tool with no `Limits`, a parser
-  broken by new wording). The tool's headroom is unknown, not zero. The
-  router treats it as available in its place in the order, with no
-  proactive handover. The hit path still works, because it reads the
-  session, not the limits.
-- **Model-specific windows** (Claude's "week (Sonnet only)"). They count
-  only for sessions on that model. Out of scope for the first version:
-  only `5h` and `week` drive routing.
-- **Reset times.** Codex gives a timestamp. Claude gives text in your own
-  zone ("Dec 2, 4am"), parsed for "remember until reset". If it can't be
-  parsed, the answer is remembered until the window drops below
-  `switch_at`.
-
-## Adapters
-
-```rust
-trait Limits {           // exists
-    fn args, input, line
-    /// The tool's own sign that a session hit a plan limit, in one line of
-    /// its transcript/rollout. Verify each tool's wording before relying
-    /// on it.
-    fn hit_limit(&self, line: &str) -> Option<HitLimit> { None }
-}
-trait Agents {           // exists
-    /// Start a session with a handover brief as its first prompt.
-    fn session_args(role, mcp, instructions)   // brief goes in as the prompt
-}
-```
+- Projection: burn rate and compaction-aware early handover. Context
+  figures lag (Codex's uses the last request), and compaction can happen
+  inside a turn. Start with fresh thresholds and stops.
+- Grouped cards for several sessions; moving checkers.
+- What share of a window hex's own agents used: transcript tokens can't
+  show it.
+- Several accounts per tool. Limits and episodes are keyed by tool *and*
+  config dir (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`), so it can be added.
+- Codex's pushed `account/rateLimits/updated`, by keeping one app server
+  open instead of polling.
 
 ## Build order
 
-1. **Router.** The `[routing]` settings and `choose()` at the four call
-   sites; the skipped tool as a choice on existing cards; one answer per
-   episode; stale and unknown handling. Settings → Agents order list.
-   Without this nothing else has anywhere to go.
-2. **Watcher.** Reading history, burn rate, faster polling near the line,
-   the episode state per tool, the turn-boundary card (grouped).
-3. **Handover.** The brief builder, starting the new session in the old
-   slot, marking the old one, the work stage carried over.
-4. **Hits and compaction.** `hit_limit` for Claude and Codex (wording
-   verified), the compaction-aware rule, the "wait for reset" option.
+1. **Readings fixed.** Attempt vs success, Codex's reached type and
+   buckets, Claude's timezone, faster polling near the line, reading while
+   waited on.
+2. **Limit stops.** `stopped()` for Claude (screen wording, tested) and
+   Codex (verified against a real stop), the kinds table, and a
+   per-session "stopped at limit" state in the pane, with the reset time.
+3. **Routing new work.** `[routing]`, `choose` at the call sites with
+   pins respected, the card showing the resolved tool, fresh-only,
+   hysteresis, reserve for helpers. Settings → Agents order list.
+4. **Handover by hand.** The brief, the state transition with rollback,
+   "Continue on…" in the session menu.
+5. **Handover offered.** The limit-stop card (wait / hand over / tell me at
+   reset), then the early offer at turn end past `switch_at`.
 
-Each step ships on its own, tests first: the router with fake readings,
-the watcher with a clock, the brief from a recorded transcript.
+## To verify before relying on it
 
-## Open questions
-
-- "Wait for the reset" sends "continue" to a session. Does each tool
-  resume cleanly after a limit stop, or does it need its own resume
-  command? Check per adapter.
-- How plan limits weight cached input is unknown. The burn rate is
-  measured, not modelled, so it doesn't matter until projections turn out
-  wrong.
+- What Claude writes to its transcript at a limit stop (an API error line?)
+  and the exact screen wordings (session, weekly, Opus/Sonnet, spend).
+- What a Codex rollout records when a turn is refused at the limit.
+- That turning Claude's auto-continue off per session works with
+  `--settings '{"autoContinueAtUsageLimit": false}'`.
+- `codex resume <id>` after a limit stop, then "continue".
