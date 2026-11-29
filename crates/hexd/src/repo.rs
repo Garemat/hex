@@ -177,11 +177,13 @@ pub fn details(path: &Path) -> anyhow::Result<RepoDetails> {
             },
         );
     }
+    let git_status = crate::gitflow::status(&root);
     Ok(RepoDetails {
         root,
         name: info.name,
         head,
         branches,
+        git: Some(git_status),
     })
 }
 

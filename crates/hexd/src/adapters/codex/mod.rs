@@ -23,6 +23,15 @@ impl Tool for Codex {
     fn id(&self) -> &'static str {
         "codex"
     }
+    /// As `developer_instructions`: added to a team's brief if the args
+    /// already set it, else after any the user configured (`-c` replaces
+    /// the configured value).
+    fn takes_instructions(&self) -> bool {
+        true
+    }
+    fn add_instructions(&self, args: &mut Vec<String>, text: &str) {
+        add_developer_instructions(args, text);
+    }
     fn vendor(&self) -> &'static str {
         "OpenAI"
     }
@@ -250,6 +259,30 @@ impl Agents for Codex {
         }
         args
     }
+}
+
+const DEV_KEY: &str = "developer_instructions=";
+
+/// Add `text` to the `-c developer_instructions=…` in `args`, or add one.
+fn add_developer_instructions(args: &mut Vec<String>, text: &str) {
+    let s = |v: &str| toml::Value::String(v.to_owned()).to_string();
+    let found = args
+        .iter()
+        .position(|a| a.starts_with(DEV_KEY))
+        .filter(|i| *i > 0 && args[i - 1] == "-c");
+    if let Some(i) = found {
+        let old = toml::from_str::<toml::Value>(&format!("v = {}", &args[i][DEV_KEY.len()..]))
+            .ok()
+            .and_then(|v| v.get("v").and_then(|v| v.as_str()).map(str::to_owned))
+            .unwrap_or_default();
+        args[i] = format!("{DEV_KEY}{}", s(&format!("{old}\n\n{text}")));
+        return;
+    }
+    let all = match configured_instructions() {
+        Some(own) => format!("{own}\n\n{text}"),
+        None => text.to_owned(),
+    };
+    args.extend(["-c".to_owned(), format!("{DEV_KEY}{}", s(&all))]);
 }
 
 /// `developer_instructions` the user set in Codex's config.toml.

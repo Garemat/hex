@@ -107,6 +107,22 @@ async fn get_repo(client: State<'_, DaemonClient>, path: PathBuf) -> CmdResult<R
     client.get_repo(path).await
 }
 
+/// Turn hex's git workflow on or off for the repo at `path`.
+#[tauri::command]
+async fn set_git_workflow(
+    client: State<'_, DaemonClient>,
+    path: PathBuf,
+    on: bool,
+) -> CmdResult<RepoDetails> {
+    client.set_git_workflow(path, on).await
+}
+
+/// Publish a built piece of work: checks, push, then its draft PR.
+#[tauri::command]
+async fn publish_work(client: State<'_, DaemonClient>, work: String) -> CmdResult<()> {
+    client.publish_work(work).await
+}
+
 /// Find text across every session (terminals and Claude conversations).
 #[tauri::command]
 async fn search(
@@ -340,6 +356,8 @@ fn main() {
             set_workspace,
             list_projects,
             get_repo,
+            set_git_workflow,
+            publish_work,
             get_instructions,
             search,
             app_build,

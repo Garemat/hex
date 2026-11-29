@@ -500,6 +500,35 @@ impl DaemonClient {
         }
     }
 
+    /// Turn hex's git workflow on or off for a repo; its details after.
+    pub async fn set_git_workflow(&self, path: PathBuf, on: bool) -> Result<RepoDetails, String> {
+        match self
+            .request(Duration::from_secs(30), |req| ClientMsg::SetGitWorkflow {
+                req,
+                path,
+                on,
+            })
+            .await?
+        {
+            DaemonMsg::Repo { repo, .. } => Ok(repo),
+            other => Err(unexpected(&other)),
+        }
+    }
+
+    /// Publish a built piece of work (checks, push, PR); can take minutes.
+    pub async fn publish_work(&self, work: String) -> Result<(), String> {
+        match self
+            .request(Duration::from_secs(20 * 60), |req| ClientMsg::PublishWork {
+                req,
+                work,
+            })
+            .await?
+        {
+            DaemonMsg::Done { .. } => Ok(()),
+            other => Err(unexpected(&other)),
+        }
+    }
+
     pub async fn create_worktree(
         &self,
         repo: PathBuf,

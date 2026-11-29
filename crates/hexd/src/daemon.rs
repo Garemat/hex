@@ -128,6 +128,9 @@ impl Daemon {
         tokio::spawn(daemon.clone().settle_activity());
         daemon.retag_works();
         tokio::spawn(daemon.clone().follow_works());
+        if std::env::var("HEX_GIT_EVENTS").as_deref() != Ok("0") {
+            tokio::spawn(daemon.clone().follow_git_events());
+        }
         daemon
     }
 
@@ -986,6 +989,27 @@ impl Daemon {
                     });
                 });
             }
+            ClientMsg::PublishWork { req, work } => {
+                let daemon = self.clone();
+                let tx = tx.clone();
+                tokio::spawn(async move {
+                    let _ = tx.send(match daemon.publish_work(&work, true).await {
+                        Ok(()) => DaemonMsg::Done { req },
+                        Err(message) => DaemonMsg::Error {
+                            req: Some(req),
+                            message,
+                        },
+                    });
+                });
+            }
+            ClientMsg::SetGitWorkflow { req, path, on } => blocking(tx, req, move || {
+                let notes = crate::gitflow::set(&path, on)?;
+                let mut repo = repo::details(&path)?;
+                if let Some(git) = repo.git.as_mut() {
+                    git.notes = notes;
+                }
+                Ok(DaemonMsg::Repo { req, repo })
+            }),
             ClientMsg::Route { req, teams, from } => reply(DaemonMsg::Routed {
                 req,
                 route: self.route_info(teams, from.as_deref()),

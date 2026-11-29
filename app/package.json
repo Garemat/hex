@@ -5,7 +5,7 @@
   "type": "module",
   "license": "MIT OR Apache-2.0",
   "scripts": {
-    "dev": "cargo build -q -p hexd -p hex-hook && vite",
+    "dev": "cargo build -q -p hexd -p hex-hook -p hex-git && vite",
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
     "tauri": "tauri",

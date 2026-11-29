@@ -1,4 +1,4 @@
-// Builds hexd and hex-hook in release mode and puts them where the Tauri
+// Builds hexd, hex-hook and hex-git in release mode and puts them where the Tauri
 // bundler wants sidecars: src-tauri/binaries/<name>-<target triple>[.exe].
 // Used by `npm run bundle` and the release workflow.
 //
@@ -19,14 +19,14 @@ const target =
 const exe = target.includes("windows") ? ".exe" : "";
 const explicit = i >= 0;
 
-const args = ["build", "--release", "--locked", "-p", "hexd", "-p", "hex-hook"];
+const args = ["build", "--release", "--locked", "-p", "hexd", "-p", "hex-hook", "-p", "hex-git"];
 if (explicit) args.push("--target", target);
 execFileSync("cargo", args, { cwd: root, stdio: "inherit" });
 
 const built = explicit ? join(root, "target", target, "release") : join(root, "target", "release");
 const out = join(app, "src-tauri", "binaries");
 mkdirSync(out, { recursive: true });
-for (const name of ["hexd", "hex-hook"]) {
+for (const name of ["hexd", "hex-hook", "hex-git"]) {
   copyFileSync(join(built, name + exe), join(out, `${name}-${target}${exe}`));
   console.log(`sidecar: ${name}-${target}${exe}`);
 }

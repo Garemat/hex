@@ -15,6 +15,7 @@ alacritty_terminal = { version = "0.26", default-features = false }
 dunce = "1"
 futures.workspace = true
 hex-protocol.workspace = true
+hex-git.workspace = true
 interprocess.workspace = true
 parking_lot.workspace = true
 portable-pty.workspace = true

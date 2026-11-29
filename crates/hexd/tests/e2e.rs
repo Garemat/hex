@@ -146,7 +146,25 @@ async fn start_with(dir: tempfile::TempDir, real_claude: bool) -> Daemon {
     std::fs::write(dir.path().join("hex/spells.toml"), spells).unwrap();
     let addr = dir.path().join("hexd.sock").to_string_lossy().into_owned();
 
+    // hex's git workflow: hooks run a stub (publishing doesn't need them),
+    // and `gh` is a stand-in that only `gitbin` holds.
+    let gitbin = dir.path().join("gitbin");
+    std::fs::create_dir_all(&gitbin).unwrap();
+    let stub = bin.join("hex-git");
+    std::fs::write(&stub, "#!/bin/sh\nexit 0\n").unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
     let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_hexd"));
+    cmd.env("HEX_GIT_BIN", &stub).env(
+        "PATH",
+        format!(
+            "{}:{}",
+            gitbin.display(),
+            std::env::var("PATH").unwrap_or_default()
+        ),
+    );
     cmd.env("HEX_SOCKET", &addr)
         .env("HEX_PLAN_LIMITS", "0")
         .env("HEX_CONFIG_DIR", dir.path().join("hex"))
@@ -1902,10 +1920,26 @@ async fn work_goes_from_planning_to_building() {
     )
     .await;
     assert!(reply.contains("verifying"), "{reply}");
-    let verifying = stage_of(&mut r, Stage::Verifying).await;
-    assert!(verifying.verifier.is_some());
+    // Verifying from the call itself (so a second call can't start
+    // another), then with the verifier's session.
+    stage_of(&mut r, Stage::Verifying).await;
+    let verifying = expect(&mut r, |m| match m {
+        DaemonMsg::WorkUpdated { work } if work.verifier.is_some() => Some(work),
+        _ => None,
+    })
+    .await;
+    assert_eq!(verifying.stage, Stage::Verifying);
     let fixing = stage_of(&mut r, Stage::Building).await;
     assert!(fixing.verified && fixing.verifier.is_none());
+    assert!(
+        fixing
+            .verify_note
+            .as_deref()
+            .unwrap_or_default()
+            .contains("1 finding"),
+        "{:?}",
+        fixing.verify_note
+    );
     let report = std::fs::read_to_string(work.folder.join("VERIFY.md")).unwrap();
     assert!(report.contains("[blocker]"), "{report}");
     // Fixed: once verified, finishing again is done.
@@ -2226,4 +2260,182 @@ async fn live_codex_assistant_answers_and_remembers() {
         said.to_lowercase().contains("session"),
         "it remembered: {said}"
     );
+}
+
+/// Run git in `dir` for a test: no template hooks, no signing.
+fn test_git(dir: &std::path::Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git")
+        .current_dir(dir)
+        .args([
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+        ])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+/// A built piece of work in a repo with hex's git workflow on is published:
+/// pushed, and a draft PR opened with the builder's text, through the
+/// host's CLI (a stand-in `gh` here).
+#[tokio::test]
+async fn built_work_is_published_as_a_draft_pr() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let remote = root.join("remote.git");
+    let repo = root.join("app");
+    std::fs::create_dir_all(&repo).unwrap();
+    test_git(
+        &root,
+        &[
+            "init",
+            "--quiet",
+            "--bare",
+            "--template=",
+            "-b",
+            "main",
+            "remote.git",
+        ],
+    );
+    test_git(&repo, &["init", "--quiet", "--template=", "-b", "main"]);
+    test_git(&repo, &["config", "user.name", "Test"]);
+    test_git(&repo, &["config", "user.email", "test@example.com"]);
+    let url = "https://github.com/acme/app.git";
+    test_git(&repo, &["remote", "add", "origin", url]);
+    test_git(
+        &repo,
+        &[
+            "config",
+            &format!("url.{}.insteadOf", remote.display()),
+            url,
+        ],
+    );
+    std::fs::write(repo.join("README.md"), "hi\n").unwrap();
+    test_git(&repo, &["add", "README.md"]);
+    test_git(&repo, &["commit", "--quiet", "-m", "chore: start"]);
+    test_git(&repo, &["push", "--quiet", "origin", "main"]);
+    test_git(&repo, &["remote", "set-head", "origin", "main"]);
+    test_git(&repo, &["switch", "--quiet", "-c", "feat/a"]);
+    std::fs::write(repo.join("a.txt"), "a\n").unwrap();
+    test_git(&repo, &["add", "a.txt"]);
+    test_git(&repo, &["commit", "--quiet", "-m", "feat: add a"]);
+    let head = test_git(&repo, &["rev-parse", "HEAD"]);
+
+    // A piece of work the builder has finished, verified clean.
+    std::fs::create_dir_all(root.join("state")).unwrap();
+    let work = serde_json::json!([{
+        "id": "w1", "folder": repo, "repo": null, "title": "Add a", "stage": "done",
+        "planner": null, "reviewer": null, "builder": null, "plan": 2, "reviewed": false,
+        "created_ms": 0, "verify": true, "verified": true, "built_commit": head,
+        "verify_note": "by Codex, nothing to fix",
+        "pr_text": "## Summary\n\nAdds a.\n\n## Testing\n\nRead it.",
+    }]);
+    std::fs::write(root.join("state/works.json"), work.to_string()).unwrap();
+    let log = root.join("gh.log");
+    std::fs::create_dir_all(root.join("gitbin")).unwrap();
+    let gh = root.join("gitbin/gh");
+    std::fs::write(
+        &gh,
+        format!(
+            "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\" >> '{log}'; done\ncase \"$*\" in\n  *'pr list'*) echo '[]';;\n  *'pr create'*) for a in \"$@\"; do case \"$prev\" in --body-file) cp \"$a\" '{body}';; esac; prev=$a; done; echo https://github.com/acme/app/pull/9;;\nesac\n",
+            log = log.display(),
+            body = root.join("body.md").display()
+        ),
+    )
+    .unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    let d = start_in(dir).await;
+    let (mut r, mut w) = transport::connect_to(&d.addr).await.unwrap();
+    send(
+        &mut w,
+        ClientMsg::SetGitWorkflow {
+            req: 1,
+            path: repo.clone(),
+            on: true,
+        },
+    )
+    .await;
+    let details = expect(&mut r, |m| match m {
+        DaemonMsg::Repo { req: 1, repo } => Some(repo),
+        DaemonMsg::Error {
+            req: Some(1),
+            message,
+        } => panic!("{message}"),
+        _ => None,
+    })
+    .await;
+    let git = details.git.unwrap();
+    assert!(git.on);
+    assert_eq!(git.provider.as_deref(), Some("GitHub"));
+    assert!(
+        test_git(&repo, &["config", "--local", "hook.hex-pre-push.command"]).contains("hex-git")
+    );
+
+    send(
+        &mut w,
+        ClientMsg::PublishWork {
+            req: 2,
+            work: "w1".into(),
+        },
+    )
+    .await;
+    expect(&mut r, |m| match m {
+        DaemonMsg::Done { req: 2 } => Some(()),
+        DaemonMsg::Error {
+            req: Some(2),
+            message,
+        } => panic!("{message}"),
+        _ => None,
+    })
+    .await;
+    let published = expect(&mut r, |m| match m {
+        DaemonMsg::WorkUpdated { work }
+            if work
+                .publish
+                .as_ref()
+                .is_some_and(|p| p.state != "publishing") =>
+        {
+            Some(work)
+        }
+        _ => None,
+    })
+    .await;
+    let p = published.publish.unwrap();
+    assert_eq!(p.state, "published", "{:?}", p.message);
+    assert_eq!(p.pr_number, Some(9));
+    assert_eq!(
+        p.pr_url.as_deref(),
+        Some("https://github.com/acme/app/pull/9")
+    );
+    assert_eq!(test_git(&remote, &["rev-parse", "refs/heads/feat/a"]), head);
+    let calls = std::fs::read_to_string(&log).unwrap();
+    assert!(
+        calls.contains("--repo\nacme/app\n--head\nfeat/a\n--base\nmain"),
+        "{calls}"
+    );
+    assert!(calls.contains("--title\nfeat: add a\n"), "{calls}");
+    assert!(calls.contains("--draft"), "{calls}");
+    let body = std::fs::read_to_string(root.join("body.md")).unwrap();
+    assert!(body.starts_with("## Summary\n\nAdds a."), "{body}");
+    assert!(
+        body.contains("**Plan:** PLAN.md revision 2: Add a"),
+        "{body}"
+    );
+    assert!(
+        body.contains("**Verified:** by Codex, nothing to fix"),
+        "{body}"
+    );
+    drop(d);
 }

@@ -133,6 +133,34 @@ export interface RepoDetails {
   name: string;
   head: string | null;
   branches: BranchInfo[];
+  /** hex's git workflow here (docs/GIT.md). */
+  git?: GitWorkflow | null;
+}
+
+/** hex's git workflow in one repo. */
+export interface GitWorkflow {
+  on: boolean;
+  /** The profile (account) applied, from git.toml. */
+  profile?: string | null;
+  /** The profile git.toml matches, when it isn't the one applied. */
+  matched?: string | null;
+  /** Where PRs open: "GitHub", "Azure DevOps". */
+  provider?: string | null;
+  warnings: string[];
+  /** What turning it on just did. */
+  notes?: string[];
+}
+
+/** Where publishing a piece of work (push + PR) got to. */
+export interface PublishInfo {
+  state: "publishing" | "published" | "failed";
+  stage?: string | null;
+  message?: string | null;
+  branch?: string | null;
+  commit?: string | null;
+  pr_number?: number | null;
+  pr_url?: string | null;
+  updated_ms: number;
 }
 
 export interface SpellInfo {
@@ -189,8 +217,14 @@ export interface WorkInfo {
   verifier?: string | null;
   /** The build gets verified when the builder finishes. */
   verify?: boolean;
-  /** It was verified (VERIFY.md). */
+  /** It was verified clean (VERIFY.md). */
   verified?: boolean;
+  /** The commit the build finished at. */
+  built_commit?: string | null;
+  verify_note?: string | null;
+  pr_text?: string | null;
+  /** Publishing (push + PR), once started. */
+  publish?: PublishInfo | null;
 }
 
 /** A document in a pane: a plan or review an agent wrote. */

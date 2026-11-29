@@ -102,11 +102,23 @@ impl Session {
         let agent_session_id = (!spell.launch_args(launch).is_empty())
             .then(|| start.resume.clone().unwrap_or_else(|| id_text.clone()));
         let mut options = crate::spells::Options::of(&req);
+        let mut extra = extra;
+        // hex's git workflow: its conventions, for an agent in a repo
+        // that has it on.
+        if let Some(tool) = spell.tool()
+            && let Some(text) = crate::gitflow::workflow_text(req.cwd.as_deref())
+        {
+            tool.add_instructions(&mut extra, &text);
+        }
         options.extra = extra;
         let mut cmd = spell.command(launch, &options)?;
         let cwd = req.cwd.clone().or_else(dirs::home_dir);
         if let Some(cwd) = &cwd {
             cmd.cwd(cwd);
+        }
+        let coauthor = crate::gitflow::coauthor(spell.tool().map(|t| t.id()), req.model.as_deref());
+        for (k, v) in crate::gitflow::session_env(req.cwd.as_deref(), coauthor) {
+            cmd.env(k, v);
         }
         cmd.env(ENV_SESSION_ID, id.to_string());
         cmd.env(ENV_SOCKET, socket_addr);

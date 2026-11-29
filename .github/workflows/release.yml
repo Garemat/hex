@@ -52,7 +52,7 @@ jobs:
         working-directory: app
         run: npm ci
 
-      # hexd and hex-hook ship inside the app as sidecars.
+      # hexd, hex-hook and hex-git ship inside the app as sidecars.
       - name: Build sidecars
         working-directory: app
         run: npm run sidecars

@@ -174,9 +174,12 @@ body.resizing-y, body.resizing-y * { cursor: row-resize !important; user-select:
 .groups { display: flex; flex-direction: column; gap: 10px; }
 .group { display: flex; flex-direction: column; gap: 2px; }
 .group-head {
-  display: grid; grid-template-columns: 12px minmax(0, 1fr) auto; align-items: center; gap: 8px;
+  display: grid; grid-template-columns: 12px minmax(0, 1fr) auto auto; align-items: center; gap: 8px;
   padding: 5px 8px; border: none; background: none; text-align: left; cursor: pointer; border-radius: 6px;
 }
+.git-badge { font: 500 10px var(--mono); color: var(--faint); border: 1px solid var(--line, currentColor); border-radius: 4px; padding: 0 4px; white-space: nowrap; }
+.git-badge.warn { color: var(--attention); border-color: var(--attention); }
+.work-pr { cursor: pointer; }
 .group-head:hover { background: var(--hover); }
 .group-head .gname { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .group-head .name { font-weight: 600; }

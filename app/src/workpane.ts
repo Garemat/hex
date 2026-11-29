@@ -99,11 +99,46 @@ function stepper(w: WorkInfo): HTMLElement {
   if (w.verify || w.verified || w.stage === "verifying") {
     steps.push({ name: "Verify", state: w.stage === "verifying" ? "now" : w.verified ? "done" : "todo" });
   }
+  if (w.publish) {
+    steps.push({ name: "PR", state: w.publish.state === "published" ? "done" : w.publish.state === "publishing" ? "now" : "todo" });
+  }
   return h(
     "ol.work-steps",
     { "aria-label": "Stage" },
     ...steps.map((s, i) => h(`li.${s.state}`, {}, i ? h("span.arrow", {}, "▸") : "", s.name)),
   );
+}
+
+/** At "done": publish (checks, push, draft PR), and where that got to. */
+function publishControls(w: WorkInfo): HTMLElement[] {
+  const p = w.publish;
+  const publish = (label: string, title: string) => {
+    const b = h("button.btn.small", { type: "button", title }, label) as HTMLButtonElement;
+    b.addEventListener("click", () => {
+      b.disabled = true;
+      void invoke("publish_work", { work: w.id })
+        .catch((e) => toast(`Couldn't publish: ${String(e).split("\n")[0]}`))
+        .finally(() => (b.disabled = false));
+    });
+    return b;
+  };
+  if (!p) return [publish("Publish", "Run the push checks, push the branch and open a draft PR")];
+  if (p.state === "publishing") return [h("span.chip", { title: "Checks, push, then the PR" }, "Publishing…")];
+  const link: HTMLElement | null = p.pr_url
+    ? (() => {
+        const a = h("button.chip.work-pr", { type: "button", title: `${p.pr_url}\nOpen the PR` }, `PR #${p.pr_number ?? ""}`);
+        a.addEventListener("click", () => void invoke("open_url", { url: p.pr_url }).catch((e) => toast(String(e))));
+        return a;
+      })()
+    : null;
+  const update = publish("Update PR", "Push what's new and refresh the PR's details");
+  if (p.state === "published") return link ? [link, update] : [update];
+  const why = p.stage === "checks" ? "Checks failed" : p.stage === "push" ? "Push failed" : p.stage === "pr" ? "PR not opened" : "Not published";
+  return [
+    h("span.chip.st-attention", { title: p.message ?? "" }, why),
+    ...(link ? [link] : []),
+    publish("Retry", p.message ? `${p.message}\n\nTry again` : "Try again"),
+  ];
 }
 
 export function buildWorkPane(app: App, node: PaneNode, w: WorkInfo, focused: boolean): HTMLElement {
@@ -162,6 +197,7 @@ export function buildWorkPane(app: App, node: PaneNode, w: WorkInfo, focused: bo
       switcher.push(h("span.chip.st-attention", { title: r.note }, "Near its limit"));
     }
   }
+  if (w.stage === "done") switcher.push(...publishControls(w));
   const head = h(
     "header.pane-head.work-head",
     { title: w.folder },

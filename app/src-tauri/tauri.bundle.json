@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "bundle": {
-    "externalBin": ["binaries/hexd", "binaries/hex-hook"]
+    "externalBin": ["binaries/hexd", "binaries/hex-hook", "binaries/hex-git"]
   }
 }

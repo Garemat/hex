@@ -7,6 +7,7 @@ import type { SessionInfo, WorkInfo } from "./protocol";
 import { planPath, reviewPath, verifyPath } from "./workpane";
 import { handoverItems } from "./handover";
 import { basename, cacheRing, fmtDuration, h, hexmark, limitTitle, openMenu, sessionLabel, sessionPlace, stateKey, stateText, tilde, worst } from "./ui";
+import { gitBadge, gitMenu, onGitStatus } from "./gitflow";
 
 const COLLAPSED_KEY = "hex.collapsedGroups";
 const collapsed = new Set<string>(load());
@@ -68,6 +69,7 @@ export function sidebarOrder(app: App): SessionInfo[] {
 }
 
 export function renderSidebar(el: HTMLElement, app: App) {
+  onGitStatus(() => renderSidebar(el, app));
   const all = [...app.sessions.values()];
   const waiting = all.filter((s) => s.state.kind === "needs_attention").sort((a, b) => a.state_since_ms - b.state_since_ms);
 
@@ -90,8 +92,15 @@ export function renderSidebar(el: HTMLElement, app: App) {
       { type: "button", "aria-expanded": open },
       hexmark(),
       h("span.gname", {}, h("span.name", {}, g.name), h("span.path", {}, g.path)),
+      gitBadge(g.key),
       h("span.chev", {}, "▾"),
     );
+    head.addEventListener("contextmenu", (e) => {
+      const items = gitMenu(g.key);
+      if (!items.length) return;
+      e.preventDefault();
+      openMenu({ x: e.clientX, y: e.clientY }, items);
+    });
     head.addEventListener("click", () => {
       if (open) collapsed.add(g.key);
       else collapsed.delete(g.key);

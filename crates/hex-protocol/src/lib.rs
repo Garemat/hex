@@ -191,9 +191,23 @@ pub struct WorkInfo {
     /// Build).
     #[serde(default)]
     pub verify: bool,
-    /// The build was verified (once per build: the fixes aren't re-checked).
+    /// The build was verified clean: the verifier found nothing to fix
+    /// (at `built_commit`).
     #[serde(default)]
     pub verified: bool,
+    /// The commit the builder finished at (what verify checked, and what
+    /// gets published).
+    #[serde(default)]
+    pub built_commit: Option<String>,
+    /// What verify found, for the PR ("by Codex, nothing to fix").
+    #[serde(default)]
+    pub verify_note: Option<String>,
+    /// The PR text the builder gave with finish_build.
+    #[serde(default)]
+    pub pr_text: Option<String>,
+    /// Publishing (push + PR), once it's started.
+    #[serde(default)]
+    pub publish: Option<PublishInfo>,
 }
 
 /// One model's share of a conversation's usage.
@@ -368,6 +382,52 @@ pub struct RepoDetails {
     pub head: Option<String>,
     /// Local branches, most recently committed first.
     pub branches: Vec<BranchInfo>,
+    /// hex's git workflow here (hooks, account, PRs; see docs/GIT.md).
+    #[serde(default)]
+    pub git: Option<GitWorkflow>,
+}
+
+/// hex's git workflow in one repo.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitWorkflow {
+    /// Turned on for this repo (hex's hooks are in its config).
+    pub on: bool,
+    /// The profile (account) applied, from git.toml.
+    #[serde(default)]
+    pub profile: Option<String>,
+    /// The profile git.toml matches to this repo, if it's not the one applied.
+    #[serde(default)]
+    pub matched: Option<String>,
+    /// Where PRs open: "GitHub", "Azure DevOps", or none.
+    #[serde(default)]
+    pub provider: Option<String>,
+    /// Account mismatches and things to set up.
+    #[serde(default)]
+    pub warnings: Vec<String>,
+    /// What turning it on just did (moved old hooks aside, …).
+    #[serde(default)]
+    pub notes: Vec<String>,
+}
+
+/// Where publishing a piece of work (push + PR) got to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PublishInfo {
+    /// "publishing", "published" or "failed".
+    pub state: String,
+    /// When failed: the step ("prepare", "checks", "push", "pr") and why.
+    #[serde(default)]
+    pub stage: Option<String>,
+    #[serde(default)]
+    pub message: Option<String>,
+    #[serde(default)]
+    pub branch: Option<String>,
+    #[serde(default)]
+    pub commit: Option<String>,
+    #[serde(default)]
+    pub pr_number: Option<u64>,
+    #[serde(default)]
+    pub pr_url: Option<String>,
+    pub updated_ms: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -861,6 +921,19 @@ pub enum ClientMsg {
         /// Build with this spell instead of the planner's (plan limits).
         #[serde(default)]
         spell: Option<String>,
+    },
+    /// Publish a built piece of work: checks, push, then find or open its
+    /// PR (docs/GIT.md). Replies `Done`; progress comes as `WorkUpdated`.
+    PublishWork {
+        req: u64,
+        work: String,
+    },
+    /// Turn hex's git workflow on or off for the repo at `path`. Replies
+    /// `Repo` with its details as they are now.
+    SetGitWorkflow {
+        req: u64,
+        path: PathBuf,
+        on: bool,
     },
     /// Hand a session's work to another tool (`tool`, or the next with
     /// room): answered with `Spawned` (the new session) or an error.

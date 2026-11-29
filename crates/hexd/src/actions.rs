@@ -393,7 +393,10 @@ impl Daemon {
             "finish_build" => {
                 let from = from.ok_or("finish_build only works inside a session hex started")?;
                 let summary = text("summary").unwrap_or_default().to_owned();
-                self.finish_build(from, &summary).await
+                let pr = text("pr")
+                    .map(str::to_owned)
+                    .filter(|t| !t.trim().is_empty());
+                self.finish_build(from, &summary, pr).await
             }
             "save_review" => {
                 let from = from.ok_or("save_review only works inside a session hex started")?;
@@ -1007,6 +1010,7 @@ impl Daemon {
         self: &Arc<Self>,
         from: SessionId,
         summary: &str,
+        pr: Option<String>,
     ) -> Result<String, String> {
         use hex_protocol::Stage;
         let Some(work) = self
@@ -1022,18 +1026,43 @@ impl Daemon {
         let info = self.session(&from).map(|s| s.info());
         let spell = info.as_ref().map(|i| i.spell.clone()).unwrap_or_default();
         let policy = self.verify_policy(&spell);
+        // What gets verified and published: the commit it finished at.
+        let folder = work.folder.clone();
+        let commit = tokio::task::spawn_blocking(move || hex_git::git::Git::at(&folder).head())
+            .await
+            .ok()
+            .flatten();
+        let pr_text = pr.unwrap_or_else(|| format!("## Summary\n\n{}", summary.trim()));
+        // One verify round per build (the fixes for its findings aren't
+        // re-checked: the push checks still run on what's published).
         if !work.verify || work.verified || policy.missing.is_some() {
-            self.update_work(
+            let Some(work) = self.update_work(
                 &work.id,
                 Some((
                     "build_finished",
                     info.as_ref(),
-                    serde_json::json!({"summary": summary}),
+                    serde_json::json!({"summary": summary, "commit": commit}),
                 )),
-                |w| w.stage = Stage::Done,
-            );
-            return Ok("Thanks; hex has marked this work as built.".into());
+                |w| {
+                    w.stage = Stage::Done;
+                    w.built_commit = commit.clone();
+                    w.pr_text = Some(pr_text.clone());
+                },
+            ) else {
+                return Ok("Thanks; hex has marked this work as built.".into());
+            };
+            return Ok(match self.auto_publish(&work) {
+                true => "Thanks; hex has marked this work as built and is publishing it (checks, push, PR). Don't push or open a PR yourself.".into(),
+                false => "Thanks; hex has marked this work as built.".into(),
+            });
         }
+        // Verifying now, before the verifier starts, so a second call
+        // doesn't start another.
+        self.update_work(&work.id, None, |w| {
+            w.stage = Stage::Verifying;
+            w.built_commit = commit.clone();
+            w.pr_text = Some(pr_text.clone());
+        });
         let (revision, _) = plans::latest(&work.folder).unwrap_or((0, String::new()));
         let prompt = format!(
             "You're verifying a build another model just finished, from the plan in PLAN.md (revision \
@@ -1056,7 +1085,7 @@ impl Daemon {
     }
 
     async fn verify(
-        &self,
+        self: &Arc<Self>,
         work: hex_protocol::WorkInfo,
         policy: second::Policy,
         prompt: String,
@@ -1081,8 +1110,11 @@ impl Daemon {
                     &work.id,
                     Some(("verify_failed", None, serde_json::json!({"error": e}))),
                     |w| {
+                        // Not verified: the next finish_build tries again,
+                        // and nothing is published automatically.
                         w.verifier = None;
-                        w.verified = true;
+                        w.verified = false;
+                        w.verify_note = None;
                         w.stage = Stage::Done;
                     },
                 );
@@ -1116,16 +1148,27 @@ impl Daemon {
             "runner": policy.who(),
         });
         if findings.is_empty() {
-            self.update_work(&work.id, Some(("verified", None, counts)), |w| {
+            let note = format!("by {}, nothing to fix", policy.who());
+            if let Some(work) = self.update_work(&work.id, Some(("verified", None, counts)), |w| {
                 w.verifier = None;
                 w.verified = true;
+                w.verify_note = Some(note);
                 w.stage = Stage::Done;
-            });
+            }) {
+                self.auto_publish(&work);
+            }
             return;
         }
+        let note = format!(
+            "by {}; {} finding{} sent to the builder and fixed after",
+            policy.who(),
+            findings.len(),
+            if findings.len() == 1 { "" } else { "s" }
+        );
         self.update_work(&work.id, Some(("verified", None, counts)), |w| {
             w.verifier = None;
             w.verified = true;
+            w.verify_note = Some(note);
             w.stage = Stage::Building;
         });
         let message = format!(

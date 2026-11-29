@@ -43,10 +43,13 @@ pub fn team_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "finish_build",
-            description: "Tell hex you've finished building: call it once, at the end, with the summary you give the user (what's built, where the work is, e.g. branch or worktree, what's left, what differs from the plan). hex may have the build verified and send you findings to fix; after fixing them, call it again.",
+            description: "Tell hex you've finished building: call it once, at the end, after committing, with the summary you give the user (what's built, where the work is, e.g. branch or worktree, what's left, what differs from the plan). hex may have the build verified and send you findings to fix; after fixing them, call it again. Where the repo has hex's git workflow on, hex then publishes it (checks, push, draft PR) from `pr`; don't push or open the PR yourself.",
             schema: json!({
                 "type": "object",
-                "properties": {"summary": {"type": "string", "description": "What's built, where, what's left, what differs from the plan."}},
+                "properties": {
+                    "summary": {"type": "string", "description": "What's built, where, what's left, what differs from the plan."},
+                    "pr": {"type": "string", "description": "The pull request's description, in markdown under the headings `## Summary` and `## Testing` (and any the repo's PR template has). Prose only: hex adds the commits, changes and verification itself."},
+                },
                 "required": ["summary"],
             }),
         },

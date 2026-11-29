@@ -96,6 +96,10 @@ impl Works {
             verifier: None,
             verify: false,
             verified: false,
+            built_commit: None,
+            verify_note: None,
+            pr_text: None,
+            publish: None,
         };
         let mut list = self.list.lock();
         list.push(work.clone());
