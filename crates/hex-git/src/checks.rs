@@ -1,0 +1,850 @@
+//! Local checks before a commit or push: built-in rules by file type (only
+//! where the tool is installed, only for changed files) and the checks set
+//! in git.toml. Quiet on success (one line), loud on failure (each failed
+//! check's first lines and the path to its full log).
+
+use crate::{
+    git::Git,
+    scm,
+    settings::{CheckDef, Settings, folder_matches, glob, state_dir},
+};
+use regex::Regex;
+use std::{
+    collections::BTreeSet,
+    io::Read,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    sync::OnceLock,
+    time::{Duration, Instant},
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Phase {
+    Commit,
+    Push,
+}
+
+impl Phase {
+    fn limit(self) -> Duration {
+        match self {
+            Phase::Commit => Duration::from_secs(90),
+            Phase::Push => Duration::from_secs(15 * 60),
+        }
+    }
+}
+
+/// One check to run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Job {
+    pub name: String,
+    pub dir: PathBuf,
+    pub program: String,
+    pub args: Vec<String>,
+    /// Run through the shell (a configured check).
+    pub shell: bool,
+}
+
+#[derive(Debug)]
+pub struct Failed {
+    pub name: String,
+    pub excerpt: String,
+    pub log: Option<PathBuf>,
+}
+
+#[derive(Debug, Default)]
+pub struct Report {
+    pub ran: usize,
+    pub failed: Vec<Failed>,
+}
+
+impl Report {
+    pub fn ok(&self) -> bool {
+        self.failed.is_empty()
+    }
+
+    /// What the agent (or person) sees: one line when it passed.
+    pub fn render(&self) -> String {
+        if self.ok() {
+            return match self.ran {
+                0 => String::new(),
+                1 => "hex: 1 check passed".into(),
+                n => format!("hex: {n} checks passed"),
+            };
+        }
+        let mut out = format!("hex: {} of {} checks failed\n", self.failed.len(), self.ran);
+        for f in &self.failed {
+            out.push_str(&format!("✗ {}\n", f.name));
+            for line in f.excerpt.lines() {
+                out.push_str(&format!("  {line}\n"));
+            }
+            if let Some(log) = &f.log {
+                out.push_str(&format!("  full log: {}\n", tilde(log)));
+            }
+        }
+        out.trim_end().to_owned()
+    }
+}
+
+fn tilde(p: &Path) -> String {
+    if let Some(home) = dirs::home_dir()
+        && let Ok(rest) = p.strip_prefix(&home)
+    {
+        return format!("~/{}", rest.display());
+    }
+    p.display().to_string()
+}
+
+/// Whether `program` can be run (on PATH, or a path that exists).
+pub fn installed(program: &str) -> bool {
+    let p = Path::new(program);
+    if p.components().count() > 1 {
+        return p.exists();
+    }
+    let Some(path) = std::env::var_os("PATH") else {
+        return false;
+    };
+    std::env::split_paths(&path).any(|dir| {
+        let f = dir.join(program);
+        f.is_file() || (cfg!(windows) && dir.join(format!("{program}.exe")).is_file())
+    })
+}
+
+/// The nearest folder from `file`'s up to `root` holding `marker`.
+fn nearest(root: &Path, file: &Path, marker: &str) -> Option<PathBuf> {
+    let mut dir = root.join(file).parent()?.to_path_buf();
+    loop {
+        if dir.join(marker).exists() {
+            return Some(dir);
+        }
+        if dir == root || !dir.pop() || !dir.starts_with(root) {
+            return None;
+        }
+    }
+}
+
+fn any_exists(dir: &Path, names: &[&str]) -> bool {
+    names.iter().any(|n| dir.join(n).exists())
+}
+
+const PRETTIER: &[&str] = &[
+    ".prettierrc",
+    ".prettierrc.json",
+    ".prettierrc.yml",
+    ".prettierrc.yaml",
+    ".prettierrc.js",
+    ".prettierrc.cjs",
+    ".prettierrc.mjs",
+    ".prettierrc.toml",
+    "prettier.config.js",
+    "prettier.config.cjs",
+    "prettier.config.mjs",
+];
+const ESLINT: &[&str] = &[
+    "eslint.config.js",
+    "eslint.config.mjs",
+    "eslint.config.cjs",
+    "eslint.config.ts",
+    ".eslintrc",
+    ".eslintrc.js",
+    ".eslintrc.cjs",
+    ".eslintrc.json",
+    ".eslintrc.yml",
+];
+const YAMLLINT: &[&str] = &[".yamllint", ".yamllint.yml", ".yamllint.yaml"];
+
+fn ext(f: &Path) -> &str {
+    f.extension().and_then(|e| e.to_str()).unwrap_or("")
+}
+
+fn rel(files: &[&Path], dir: &Path, root: &Path) -> Vec<String> {
+    files
+        .iter()
+        .filter_map(|f| {
+            root.join(f)
+                .strip_prefix(dir)
+                .ok()
+                .map(|p| p.to_string_lossy().into_owned())
+        })
+        .collect()
+}
+
+fn job(name: impl Into<String>, dir: &Path, program: &str, args: &[&str]) -> Job {
+    Job {
+        name: name.into(),
+        dir: dir.to_path_buf(),
+        program: program.into(),
+        args: args.iter().map(|a| (*a).to_owned()).collect(),
+        shell: false,
+    }
+}
+
+/// Built-in jobs for `files` (relative to `root`).
+/// `list` grouped by the folder each runs in: the nearest with `marker`,
+/// or the file's own folder.
+fn group_by<'a>(
+    root: &Path,
+    list: &[&'a Path],
+    marker: Option<&str>,
+) -> Vec<(PathBuf, Vec<&'a Path>)> {
+    let mut groups: Vec<(PathBuf, Vec<&'a Path>)> = Vec::new();
+    for f in list {
+        let dir = match marker {
+            Some(m) => nearest(root, f, m),
+            None => root.join(f).parent().map(Path::to_path_buf),
+        };
+        let Some(dir) = dir else { continue };
+        match groups.iter_mut().find(|(d, _)| *d == dir) {
+            Some((_, l)) => l.push(f),
+            None => groups.push((dir, vec![f])),
+        }
+    }
+    groups
+}
+
+pub fn builtin<'a>(
+    settings: &Settings,
+    root: &Path,
+    files: &'a [PathBuf],
+    phase: Phase,
+) -> Vec<Job> {
+    let on = |id: &str| settings.rule_on(id);
+    let mut jobs = Vec::new();
+    let has = |want: &[&str]| -> Vec<&'a Path> {
+        files
+            .iter()
+            .map(PathBuf::as_path)
+            .filter(|f| want.contains(&ext(f)) && root.join(f).exists())
+            .collect()
+    };
+    let group = |list: &[&'a Path], marker: Option<&str>| group_by(root, list, marker);
+    let short = |dir: &Path| {
+        let r = dir.strip_prefix(root).unwrap_or(dir).display().to_string();
+        if r.is_empty() { ".".to_owned() } else { r }
+    };
+
+    // Terraform: per folder of .tf files.
+    let tf = has(&["tf", "tfvars"]);
+    if !tf.is_empty() && installed("terraform") {
+        for (dir, _) in group(&tf, None) {
+            match phase {
+                Phase::Commit if on("terraform-fmt") => jobs.push(job(
+                    format!("terraform fmt ({})", short(&dir)),
+                    &dir,
+                    "terraform",
+                    &["fmt", "-check", "-no-color"],
+                )),
+                Phase::Push if on("terraform-validate") && dir.join(".terraform").exists() => jobs
+                    .push(job(
+                        format!("terraform validate ({})", short(&dir)),
+                        &dir,
+                        "terraform",
+                        &["validate", "-no-color"],
+                    )),
+                _ => {}
+            }
+        }
+    }
+    if phase == Phase::Push && !tf.is_empty() && on("tflint") && installed("tflint") {
+        for (dir, _) in group(&tf, None) {
+            jobs.push(job(
+                format!("tflint ({})", short(&dir)),
+                &dir,
+                "tflint",
+                &["--no-color"],
+            ));
+        }
+    }
+
+    // Rust: per package.
+    let rs = has(&["rs"]);
+    if !rs.is_empty() && installed("cargo") {
+        for (dir, _) in group(&rs, Some("Cargo.toml")) {
+            match phase {
+                Phase::Commit if on("cargo-fmt") => jobs.push(job(
+                    format!("cargo fmt ({})", short(&dir)),
+                    &dir,
+                    "cargo",
+                    &["fmt", "--check"],
+                )),
+                Phase::Push if on("clippy") => jobs.push(job(
+                    format!("clippy ({})", short(&dir)),
+                    &dir,
+                    "cargo",
+                    &["clippy", "--quiet", "--all-targets", "--", "-D", "warnings"],
+                )),
+                _ => {}
+            }
+        }
+    }
+
+    // JavaScript / TypeScript: the package's own tools only.
+    let js = has(&["ts", "tsx", "js", "jsx", "mjs", "cjs"]);
+    for (dir, list) in group(&js, Some("package.json")) {
+        let bin = |t: &str| dir.join("node_modules/.bin").join(t);
+        let files = rel(&list, &dir, root);
+        let files: Vec<&str> = files.iter().map(String::as_str).collect();
+        match phase {
+            Phase::Commit
+                if on("prettier") && any_exists(&dir, PRETTIER) && bin("prettier").exists() =>
+            {
+                let mut args = vec!["--check"];
+                args.extend(&files);
+                jobs.push(job(
+                    format!("prettier ({})", short(&dir)),
+                    &dir,
+                    &bin("prettier").to_string_lossy(),
+                    &args,
+                ));
+            }
+            Phase::Push => {
+                if on("eslint") && any_exists(&dir, ESLINT) && bin("eslint").exists() {
+                    let mut args = vec!["--no-color"];
+                    args.extend(&files);
+                    jobs.push(job(
+                        format!("eslint ({})", short(&dir)),
+                        &dir,
+                        &bin("eslint").to_string_lossy(),
+                        &args,
+                    ));
+                }
+                if on("tsc") && dir.join("tsconfig.json").exists() && bin("tsc").exists() {
+                    jobs.push(job(
+                        format!("tsc ({})", short(&dir)),
+                        &dir,
+                        &bin("tsc").to_string_lossy(),
+                        &["--noEmit", "--pretty", "false"],
+                    ));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // Python.
+    let py = has(&["py"]);
+    if !py.is_empty() && installed("ruff") {
+        let files: Vec<String> = py
+            .iter()
+            .map(|f| f.to_string_lossy().into_owned())
+            .collect();
+        let mut args: Vec<&str> = match phase {
+            Phase::Commit if on("ruff-format") => vec!["format", "--check"],
+            Phase::Push if on("ruff") => vec!["check", "--no-fix"],
+            _ => vec![],
+        };
+        if !args.is_empty() {
+            args.extend(files.iter().map(String::as_str));
+            let name = if phase == Phase::Commit {
+                "ruff format"
+            } else {
+                "ruff"
+            };
+            jobs.push(job(name, root, "ruff", &args));
+        }
+    }
+
+    // Shell and YAML, at push.
+    if phase == Phase::Push {
+        let sh = has(&["sh", "bash"]);
+        if !sh.is_empty() && on("shellcheck") && installed("shellcheck") {
+            let files: Vec<String> = sh
+                .iter()
+                .map(|f| f.to_string_lossy().into_owned())
+                .collect();
+            let mut args = vec!["--color=never"];
+            args.extend(files.iter().map(String::as_str));
+            jobs.push(job("shellcheck", root, "shellcheck", &args));
+        }
+        let yml = has(&["yml", "yaml"]);
+        if !yml.is_empty() && on("yamllint") && any_exists(root, YAMLLINT) && installed("yamllint")
+        {
+            let files: Vec<String> = yml
+                .iter()
+                .map(|f| f.to_string_lossy().into_owned())
+                .collect();
+            let mut args = vec!["--format", "parsable"];
+            args.extend(files.iter().map(String::as_str));
+            jobs.push(job("yamllint", root, "yamllint", &args));
+        }
+    }
+    jobs
+}
+
+/// The checks from git.toml that apply to this repo, phase and files.
+pub fn configured(
+    settings: &Settings,
+    root: &Path,
+    remote_urls: &[String],
+    files: &[PathBuf],
+    phase: Phase,
+) -> Vec<Job> {
+    settings
+        .checks
+        .iter()
+        .filter(|c| applies(c, root, remote_urls, files, phase, &settings.hosts))
+        .map(|c| Job {
+            name: c.name.clone(),
+            dir: c
+                .dir
+                .as_deref()
+                .map(|d| root.join(d))
+                .unwrap_or_else(|| root.to_path_buf()),
+            program: c.run.clone(),
+            args: vec![],
+            shell: true,
+        })
+        .collect()
+}
+
+fn applies(
+    c: &CheckDef,
+    root: &Path,
+    remote_urls: &[String],
+    files: &[PathBuf],
+    phase: Phase,
+    hosts: &std::collections::BTreeMap<String, String>,
+) -> bool {
+    let want = match c.when.as_deref() {
+        Some("commit") => Phase::Commit,
+        _ => Phase::Push,
+    };
+    if want != phase || c.run.trim().is_empty() {
+        return false;
+    }
+    if let Some(pat) = &c.remote {
+        let re = glob(pat);
+        if !remote_urls.iter().any(|u| {
+            re.is_match(&scm::normalize(u))
+                || scm::parse(u, hosts).is_some_and(|r| re.is_match(&r.key()))
+        }) {
+            return false;
+        }
+    }
+    if let Some(pat) = &c.folder
+        && !folder_matches(pat, root)
+    {
+        return false;
+    }
+    match &c.files {
+        Some(pat) => {
+            let re = glob(pat);
+            files
+                .iter()
+                .any(|f| re.is_match(&f.to_string_lossy().replace('\\', "/")))
+        }
+        None => !files.is_empty(),
+    }
+}
+
+fn ansi() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| Regex::new(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07|\r").unwrap())
+}
+
+/// Tokens and secrets taken out of output before it's shown or logged.
+pub fn redact(text: &str) -> String {
+    static R: OnceLock<Vec<Regex>> = OnceLock::new();
+    let rules = R.get_or_init(|| {
+        [
+            r"gh[pousr]_[A-Za-z0-9]{20,}",
+            r"github_pat_[A-Za-z0-9_]{20,}",
+            r"(?i)((?:token|password|passwd|secret|pat|api[_-]?key)\s*[:=]\s*)\S+",
+            r"(?i)(authorization:\s*(?:bearer|basic)\s+)\S+",
+            r"https://[^/\s:@]+:[^/\s@]+@",
+        ]
+        .iter()
+        .map(|r| Regex::new(r).unwrap())
+        .collect()
+    });
+    let mut out = text.to_owned();
+    for (i, re) in rules.iter().enumerate() {
+        out = match i {
+            2 | 3 => re.replace_all(&out, "${1}[hidden]").into_owned(),
+            4 => re.replace_all(&out, "https://[hidden]@").into_owned(),
+            _ => re.replace_all(&out, "[hidden]").into_owned(),
+        };
+    }
+    out
+}
+
+/// The lines that matter: from the first error-looking line, else the
+/// start; at most `max` lines.
+pub fn excerpt(output: &str, max: usize) -> String {
+    let lines: Vec<&str> = output.lines().filter(|l| !l.trim().is_empty()).collect();
+    let start = lines
+        .iter()
+        .position(|l| {
+            let l = l.to_lowercase();
+            l.contains("error")
+                || l.contains("fail")
+                || l.contains("warning:")
+                || l.starts_with("would reformat")
+        })
+        .unwrap_or(0);
+    let mut out: Vec<&str> = lines[start..].iter().take(max).copied().collect();
+    if lines.len() - start > max {
+        out.push("…");
+    }
+    out.join("\n")
+}
+
+fn log_path(root: &Path, name: &str) -> Option<PathBuf> {
+    let repo = root.file_name()?.to_string_lossy().into_owned();
+    let dir = state_dir()?.join("logs").join(repo);
+    std::fs::create_dir_all(&dir).ok()?;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let slug: String = name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    Some(dir.join(format!("{stamp}-{}-{slug}.log", std::process::id())))
+}
+
+/// Run one job: `Ok(())` or its (cleaned) output.
+fn run_job(j: &Job, phase: Phase) -> Result<(), String> {
+    let mut cmd = if j.shell {
+        if cfg!(windows) {
+            let mut c = Command::new("cmd");
+            c.args(["/C", &j.program]);
+            c
+        } else {
+            let mut c = Command::new("sh");
+            c.args(["-c", &j.program]);
+            c
+        }
+    } else {
+        let mut c = Command::new(&j.program);
+        c.args(&j.args);
+        c
+    };
+    cmd.current_dir(&j.dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .env("GIT_EDITOR", "true")
+        .env("NO_COLOR", "1")
+        .env("CLICOLOR", "0")
+        .env("TERM", "dumb");
+    // A check runs in its own checkout, not the hook's index.
+    for var in crate::git::LOCAL_ENV {
+        cmd.env_remove(var);
+    }
+    let mut child = cmd.spawn().map_err(|e| format!("couldn't start: {e}"))?;
+    let mut out = child.stdout.take();
+    let mut err = child.stderr.take();
+    let reader = std::thread::spawn(move || {
+        let mut text = String::new();
+        if let Some(o) = out.as_mut() {
+            let _ = o.read_to_string(&mut text);
+        }
+        text
+    });
+    let ereader = std::thread::spawn(move || {
+        let mut text = String::new();
+        if let Some(e) = err.as_mut() {
+            let _ = e.read_to_string(&mut text);
+        }
+        text
+    });
+    let deadline = Instant::now() + phase.limit();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break Some(s),
+            Ok(None) if Instant::now() > deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(50)),
+            Err(_) => break None,
+        }
+    };
+    let text = format!(
+        "{}{}",
+        reader.join().unwrap_or_default(),
+        ereader.join().unwrap_or_default()
+    );
+    let text = redact(&ansi().replace_all(&text, ""));
+    match status {
+        Some(s) if s.success() => Ok(()),
+        Some(_) => Err(text),
+        None => Err(format!(
+            "stopped after {}s\n{text}",
+            phase.limit().as_secs()
+        )),
+    }
+}
+
+/// Run `jobs`, collecting failures.
+pub fn run(jobs: &[Job], root: &Path, phase: Phase) -> Report {
+    let mut report = Report::default();
+    for j in jobs {
+        report.ran += 1;
+        if let Err(text) = run_job(j, phase) {
+            let log = log_path(root, &j.name);
+            if let Some(path) = &log {
+                let _ = std::fs::write(path, &text);
+            }
+            report.failed.push(Failed {
+                name: j.name.clone(),
+                excerpt: excerpt(&text, 20),
+                log,
+            });
+        }
+    }
+    report
+}
+
+/// Files staged for this commit (added, copied, modified, renamed).
+pub fn staged_files(git: &Git) -> Vec<PathBuf> {
+    git.ok(&[
+        "diff",
+        "--cached",
+        "--name-only",
+        "--diff-filter=ACMR",
+        "-z",
+    ])
+    .map(|s| {
+        s.split('\0')
+            .filter(|f| !f.is_empty())
+            .map(PathBuf::from)
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
+/// Files changed between `base` (None: the empty tree) and `commit`.
+pub fn changed_files(git: &Git, base: Option<&str>, commit: &str) -> Vec<PathBuf> {
+    let empty = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+    let range = [base.unwrap_or(empty), commit];
+    git.ok(&[
+        "diff",
+        "--name-only",
+        "--diff-filter=ACMR",
+        "-z",
+        range[0],
+        range[1],
+    ])
+    .map(|s| {
+        s.split('\0')
+            .filter(|f| !f.is_empty())
+            .map(PathBuf::from)
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
+/// While checks run on a commit's staged content, changes that aren't
+/// staged (to staged files) are set aside in a patch and put back after,
+/// the way pre-commit does it. The patch stays in hex's logs folder if it
+/// can't be put back, so nothing is lost.
+pub struct Aside {
+    patch: Option<PathBuf>,
+    root: PathBuf,
+    files: Vec<String>,
+}
+
+impl Aside {
+    pub fn take(git: &Git, root: &Path, staged: &[PathBuf]) -> Result<Self, String> {
+        let unstaged: BTreeSet<String> = git
+            .ok(&["diff", "--name-only", "-z"])
+            .map(|s| {
+                s.split('\0')
+                    .filter(|f| !f.is_empty())
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let files: Vec<String> = staged
+            .iter()
+            .map(|f| f.to_string_lossy().into_owned())
+            .filter(|f| unstaged.contains(f))
+            .collect();
+        let none = Self {
+            patch: None,
+            root: root.to_path_buf(),
+            files: vec![],
+        };
+        if files.is_empty() {
+            return Ok(none);
+        }
+        let mut args = vec!["diff", "--binary", "--no-color", "--no-ext-diff", "--"];
+        args.extend(files.iter().map(String::as_str));
+        let out = git.output(&args).map_err(|e| e.to_string())?;
+        if !out.status.success() || out.stdout.is_empty() {
+            return Ok(none);
+        }
+        let path =
+            log_path(root, "unstaged.patch").ok_or("no folder to keep unstaged changes in")?;
+        std::fs::write(&path, &out.stdout)
+            .map_err(|e| format!("couldn't save unstaged changes: {e}"))?;
+        let mut args = vec!["restore", "--worktree", "--"];
+        args.extend(files.iter().map(String::as_str));
+        git.run(&args).map_err(|e| e.to_string())?;
+        Ok(Self {
+            patch: Some(path),
+            root: root.to_path_buf(),
+            files,
+        })
+    }
+
+    /// Put the unstaged changes back.
+    pub fn restore(self, git: &Git) -> Result<(), String> {
+        let Some(patch) = &self.patch else {
+            return Ok(());
+        };
+        let p = patch.to_string_lossy().into_owned();
+        let out = git
+            .output(&["apply", "--whitespace=nowarn", &p])
+            .map_err(|e| e.to_string())?;
+        if out.status.success() {
+            let _ = std::fs::remove_file(patch);
+            Ok(())
+        } else {
+            let _ = &self.root;
+            Err(format!(
+                "couldn't put your unstaged changes to {} back; they're saved in {}",
+                self.files.join(", "),
+                tilde(patch)
+            ))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::git::test_repo;
+
+    #[test]
+    fn output_is_quiet_on_success_and_short_on_failure() {
+        let ok = Report {
+            ran: 3,
+            failed: vec![],
+        };
+        assert_eq!(ok.render(), "hex: 3 checks passed");
+        assert_eq!(Report::default().render(), "");
+        let long: String = (0..50).map(|i| format!("line {i}\n")).collect();
+        let text = format!("compiling\n\x1b[31merror\x1b[0m: bad thing\n{long}");
+        let clean = ansi().replace_all(&text, "").into_owned();
+        let e = excerpt(&clean, 20);
+        assert!(e.starts_with("error: bad thing"));
+        assert_eq!(e.lines().count(), 21);
+        assert!(e.ends_with('…'));
+    }
+
+    #[test]
+    fn secrets_are_hidden() {
+        let t = redact("token=abc123 ghp_abcdefghijklmnopqrstuvwxyz https://me:pw@host/x");
+        assert!(
+            !t.contains("abc123") && !t.contains("ghp_") && !t.contains(":pw@"),
+            "{t}"
+        );
+    }
+
+    #[test]
+    fn configured_checks_follow_their_filters() {
+        let s: Settings = toml::from_str(
+            r#"
+            [[checks]]
+            name = "tf docs"
+            run = "true"
+            files = "**/*.tf"
+            [[checks]]
+            name = "work only"
+            run = "true"
+            remote = "dev.azure.com/company/**"
+            [[checks]]
+            name = "commit one"
+            run = "true"
+            when = "commit"
+            "#,
+        )
+        .unwrap();
+        let root = Path::new("/r");
+        let tf = vec![PathBuf::from("infra/main.tf")];
+        let names = |urls: &[String], files: &[PathBuf], phase| {
+            configured(&s, root, urls, files, phase)
+                .into_iter()
+                .map(|j| j.name)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(&[], &tf, Phase::Push), vec!["tf docs"]);
+        let work = ["https://dev.azure.com/company/p/_git/r".to_owned()];
+        assert_eq!(names(&work, &tf, Phase::Push), vec!["tf docs", "work only"]);
+        assert_eq!(
+            names(&[], &[PathBuf::from("a.rs")], Phase::Commit),
+            vec!["commit one"]
+        );
+        assert!(
+            names(&[], &[], Phase::Commit).is_empty(),
+            "nothing changed, nothing runs"
+        );
+    }
+
+    #[test]
+    fn checks_see_only_what_is_staged_and_unstaged_work_comes_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let git = test_repo(root);
+        std::fs::write(root.join("a.txt"), "one\n").unwrap();
+        git.run(&["add", "a.txt"]).unwrap();
+        std::fs::write(root.join("a.txt"), "one\nunstaged\n").unwrap();
+        let staged = staged_files(&git);
+        assert_eq!(staged, vec![PathBuf::from("a.txt")]);
+        let aside = Aside::take(&git, root, &staged).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(root.join("a.txt")).unwrap(),
+            "one\n"
+        );
+        let jobs = vec![Job {
+            name: "no unstaged".into(),
+            dir: root.to_path_buf(),
+            program: "! grep -q unstaged a.txt".into(),
+            args: vec![],
+            shell: true,
+        }];
+        let report = run(&jobs, root, Phase::Commit);
+        assert!(report.ok(), "{}", report.render());
+        aside.restore(&git).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(root.join("a.txt")).unwrap(),
+            "one\nunstaged\n"
+        );
+    }
+
+    #[test]
+    fn failing_checks_are_reported_with_a_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let jobs = vec![
+            Job {
+                name: "good".into(),
+                dir: dir.path().to_path_buf(),
+                program: "true".into(),
+                args: vec![],
+                shell: true,
+            },
+            Job {
+                name: "bad".into(),
+                dir: dir.path().to_path_buf(),
+                program: "echo 'error: it broke'; exit 3".into(),
+                args: vec![],
+                shell: true,
+            },
+        ];
+        let state = tempfile::tempdir().unwrap();
+        // SAFETY: tests that set env run in this process only for this var.
+        unsafe { std::env::set_var(crate::settings::ENV_STATE_DIR, state.path()) };
+        let report = run(&jobs, dir.path(), Phase::Push);
+        assert_eq!(report.ran, 2);
+        let text = report.render();
+        assert!(
+            text.starts_with("hex: 1 of 2 checks failed\n✗ bad\n  error: it broke"),
+            "{text}"
+        );
+        assert!(text.contains("full log:"));
+    }
+}

@@ -1840,6 +1840,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "hex-git"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "dirs 6.0.0",
+ "regex",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "toml 0.9.12+spec-1.1.0",
+]
+
+[[package]]
 name = "hex-hook"
 version = "0.1.0"
 dependencies = [
@@ -1881,6 +1894,7 @@ dependencies = [
  "futures",
  "hex-protocol",
  "interprocess",
+ "jiff 0.2.46",
  "parking_lot",
  "portable-pty",
  "regex",
