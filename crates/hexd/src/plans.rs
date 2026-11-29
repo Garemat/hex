@@ -182,9 +182,9 @@ mod tests {
             (2, "# Plan\n\nv2\n".into())
         );
         // Another spelling of the same folder finds the same plan.
-        let link = state.path().join("link");
         #[cfg(unix)]
         {
+            let link = state.path().join("link");
             std::os::unix::fs::symlink(folder.path(), &link).unwrap();
             assert_eq!(latest_in(state.path(), &link).unwrap().0, 2);
         }

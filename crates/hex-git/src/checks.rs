@@ -654,8 +654,8 @@ pub fn changed_files(git: &Git, base: Option<&str>, commit: &str) -> Vec<PathBuf
 /// nothing else changed the file while the checks ran; otherwise the copy
 /// stays in hex's logs folder and the hook says where.
 pub struct Aside {
-    /// (file in the repo, its copy, the staged blob it was reset to).
-    kept: Vec<(String, PathBuf, String)>,
+    /// (file in the repo, its copy, what it held once reset to staged).
+    kept: Vec<(String, PathBuf, Vec<u8>)>,
     dir: Option<PathBuf>,
 }
 
@@ -686,20 +686,22 @@ impl Aside {
         let dir = log_path(root, "unstaged").ok_or("no folder to keep unstaged changes in")?;
         let mut kept = Vec::new();
         for f in &files {
-            let blob = git
-                .ok(&["rev-parse", &format!(":{f}")])
-                .ok_or_else(|| format!("couldn't read the staged {f}"))?;
             let copy = dir.join(f);
             if let Some(parent) = copy.parent() {
                 std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
             }
             std::fs::copy(root.join(f), &copy)
                 .map_err(|e| format!("couldn't keep a copy of {f}: {e}"))?;
-            kept.push((f.clone(), copy, blob));
+            kept.push((f.clone(), copy, Vec::new()));
         }
         let mut args = vec!["restore", "--worktree", "--"];
         args.extend(files.iter().map(String::as_str));
         git.run(&args).map_err(|e| e.to_string())?;
+        // What the checks are given, to tell later whether anything else
+        // wrote the file meanwhile.
+        for (f, _, reset) in &mut kept {
+            *reset = std::fs::read(root.join(f.as_str())).unwrap_or_default();
+        }
         Ok(Self {
             kept,
             dir: Some(dir),
@@ -712,15 +714,15 @@ impl Aside {
     }
 
     /// Put the unstaged changes back.
-    pub fn restore(self, git: &Git, root: &Path) -> Result<(), String> {
+    pub fn restore(self, root: &Path) -> Result<(), String> {
         let Some(dir) = &self.dir else {
             return Ok(());
         };
         let mut left = Vec::new();
-        for (f, copy, blob) in &self.kept {
+        for (f, copy, reset) in &self.kept {
             // Still what the checks were given? Then nothing else wrote it.
-            let now = git.ok(&["hash-object", "--", f]);
-            if now.as_deref() == Some(blob.as_str()) && std::fs::copy(copy, root.join(f)).is_ok() {
+            let now = std::fs::read(root.join(f));
+            if now.as_ref().is_ok_and(|n| n == reset) && std::fs::copy(copy, root.join(f)).is_ok() {
                 continue;
             }
             left.push(f.clone());
@@ -836,7 +838,7 @@ mod tests {
         }];
         let report = run(&jobs, root, Phase::Commit);
         assert!(report.ok(), "{}", report.render());
-        aside.restore(&git, root).unwrap();
+        aside.restore(root).unwrap();
         assert_eq!(
             std::fs::read_to_string(root.join("a.txt")).unwrap(),
             "one\nunstaged\n"
@@ -856,7 +858,7 @@ mod tests {
         let kept_in = aside.kept_in().unwrap().to_path_buf();
         // Something writes the file while the checks run.
         std::fs::write(root.join("a.txt"), "theirs\n").unwrap();
-        let err = aside.restore(&git, root).unwrap_err();
+        let err = aside.restore(root).unwrap_err();
         assert!(err.contains("a.txt changed while the checks ran"), "{err}");
         assert_eq!(
             std::fs::read_to_string(root.join("a.txt")).unwrap(),

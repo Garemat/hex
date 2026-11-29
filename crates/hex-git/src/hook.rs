@@ -123,7 +123,7 @@ fn pre_commit(ctx: &Ctx) -> i32 {
         }
     };
     let report = checks::run(&jobs, &ctx.root, Phase::Commit);
-    let restored = aside.restore(&ctx.git, &ctx.root);
+    let restored = aside.restore(&ctx.root);
     let text = report.render();
     if !text.is_empty() {
         if report.ok() {
