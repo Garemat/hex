@@ -1892,6 +1892,7 @@ dependencies = [
  "dirs 6.0.0",
  "dunce",
  "futures",
+ "hex-git",
  "hex-protocol",
  "interprocess",
  "jiff 0.2.46",
