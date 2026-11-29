@@ -173,6 +173,13 @@ back to `last_activity_ms` and 5 minutes.
   that hex adds to every agent it starts, Claude Code or Codex (rather
   than a CLAUDE.md and an AGENTS.md). Builds on the agents in
   `agents.toml`.
+- A research scan beside the plan review: while the second opinion
+  checks a drafted plan against the code, a `prior-art` agent (cheap
+  model, web access) looks for existing tools, docs and known pitfalls
+  for what the plan builds, and reports them ranked, with sources and
+  under a word cap. The planner folds both into the next revision in
+  the same Reconciling step. Optional per plan (a checkbox on the work
+  pane, and set per team), and runs on the routed tool.
 - A ledger view: the `ledger.jsonl` history per project (who planned,
   reviewed, built and verified what), with the sessions to reopen.
 - Plugins: user-added pane-header / terminal buttons and actions (e.g. a
