@@ -118,8 +118,20 @@ card early, never to switch on their own without fresh data (see Failures).
 - **When the limit is hit.** The tool stops mid-turn. hexd sees it from
   either a reading at 100% (or Codex's `rateLimitReachedType`), or the
   tool's own limit error in the session: its adapter's `hit_limit(line)`
-  over the transcript or rollout. The card offers to continue on the next
-  tool, or to wait until the reset.
+  over the transcript or rollout.
+
+### Hand over, or wait
+
+Handing over isn't always right. When the window resets soon, continuing
+the same session after the reset is cheaper than any brief: the
+conversation, its cache and its context stay as they are. The card offers
+both, the cheaper one first:
+
+- **Wait for the reset** (suggested when it's within 30 minutes, or the
+  next tool has no room either). The session stays where it is. hexd sends
+  it "continue" once a reading shows the window has reset.
+- **Hand over to Codex.** The brief starts a new session there, and the old
+  session ends.
 
 ### The brief
 
@@ -138,19 +150,46 @@ hex builds the brief itself, from files, at no token cost to either tool:
   `read_session` tool if you need more." So the new agent pays only for
   what it pulls.
 
-The outgoing agent doesn't write its own handoff note by default. It's the
-one short on budget, and at a hard limit it can't answer at all.
+The outgoing agent doesn't write a handoff note. It's the one short on
+budget, and at a hard limit it can't answer at all.
 
 ### The new session
 
 - Same folder or worktree, same piece of work and role tag, same agent
   definition (its model for the new tool from agents.toml, else the tool's
   default), AGENTS.md handed over as usual.
-- It takes the old session's slot in the grid. The old session stays open
-  and idle, marked "Handed over to Codex", so it can be resumed after the
-  reset.
+- It takes the old session's slot in the grid. The old session ends once
+  the brief is built: its job has moved, and keeping it would only invite
+  two agents in one folder. Its conversation stays on disk in the tool's
+  own files, and the brief points at it.
 - The two never run at once in the same folder: the new one starts only
-  once the old one is idle or stopped.
+  once the old one is stopped.
+
+## hex's own agents use the same accounts
+
+hex runs agents of its own on the user's tool logins: the assistant, the
+second opinion, the verifier, reviewers. They spend the same 5-hour and
+weekly limits as the user's sessions. (Reading the limits is free.)
+
+- They go through the router like everything else, so nothing assumes the
+  assistant is on Claude.
+- They leave the last of a tool to the user's own work. Helper roles switch
+  earlier: `switch_at` minus a reserve (`[routing] reserve = 15`, so
+  75% by default). A verifier shouldn't be the reason a builder stops
+  mid-turn.
+- The burn rate already includes them (readings are account-wide). hex can
+  also say how much of a window its own agents took, from their transcripts'
+  tokens, on the limits row's hover.
+- A checker that would land on a tool that's near its limit asks too.
+  Skipping the second opinion is a choice on the same card.
+
+### More than one account
+
+Someone with two logins for one tool (a work and a personal Claude) would
+add the tool twice to the order, each with its own config dir
+(`CLAUDE_CONFIG_DIR`, `CODEX_HOME`). Out of scope for now, but limits and
+episodes are keyed by an *account* (tool and config dir), not the tool
+alone, so it can be added without a redesign.
 
 ## Collisions
 
@@ -225,10 +264,9 @@ the watcher with a clock, the brief from a recorded transcript.
 
 ## Open questions
 
-- Should the brief ever ask the outgoing agent for a note when there's
-  still budget (say below 95%)? It's more accurate, but costs the scarce
-  tool. Proposed: no, hex builds it; revisit after use.
-- Old session after handover: kept idle (proposed) or ended?
+- "Wait for the reset" sends "continue" to a session. Does each tool
+  resume cleanly after a limit stop, or does it need its own resume
+  command? Check per adapter.
 - How plan limits weight cached input is unknown. The burn rate is
   measured, not modelled, so it doesn't matter until projections turn out
   wrong.
