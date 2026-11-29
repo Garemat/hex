@@ -31,8 +31,11 @@ noted at the end.
 The case to get right: two accounts on one host, a standard and an
 admin login on `dev.azure.com`. hex never rewrites remotes.
 
+Profiles live in `~/.config/hex/git.toml`, which you edit by hand. The app
+doesn't rewrite this file.
+
 ```toml
-[git.profiles.work]
+[profiles.work]
 name = "…"
 email = "…"
 signing = "ssh"                            # sets gpg.format; signing itself stays on
@@ -42,12 +45,12 @@ azure_user = "me@company.com"              # Git Credential Manager account, bou
 az_config = "~/.config/hex/az/work"        # AZURE_CONFIG_DIR for `az`
 gh_config = "~/.config/hex/gh/work"        # GH_CONFIG_DIR for `gh`
 
-[git.profiles.work-admin]
+[profiles.work-admin]
 azure_user = "admin-me@company.com"
 az_config = "~/.config/hex/az/work-admin"
 admin = true
 
-[[git.match]]
+[[match]]
 remote = "dev.azure.com/company/**"        # or folder = "~/work/**"
 profile = "work"
 ```
@@ -178,8 +181,28 @@ Two sources, both run only on the files a commit or push touches:
   | `*.sh` | | `shellcheck` |
   | `*.yml`, `*.yaml` | | `yamllint` (if configured) |
 
-- **Repo checks** in settings: `[[git.checks]]` with `name`, `run`,
-  `when = "commit" | "push"`, `files` (glob) and `dir`.
+- **Repo checks** in `git.toml`. Each `[[checks]]` entry has:
+  - `name`;
+  - `run`, a shell command;
+  - `when = "commit" | "push"`, defaulting to push;
+  - `files`, a glob over the changed paths;
+  - `dir`, relative to the repo's top folder;
+  - optionally `remote` or `folder` globs, which limit the check to
+    some repos.
+
+  Built-in rules are turned off by id under `[rules]` (for example
+  `clippy = false`). The ids are `terraform-fmt`, `terraform-validate`,
+  `tflint`, `cargo-fmt`, `clippy`, `prettier`, `eslint`, `tsc`,
+  `ruff-format`, `ruff`, `shellcheck` and `yamllint`.
+
+  ```toml
+  [[checks]]
+  name = "terraform docs"
+  run = "terraform-docs markdown . --output-check"
+  when = "push"
+  files = "**/*.tf"
+  remote = "dev.azure.com/company/**"
+  ```
 
 How they run:
 
@@ -264,17 +287,27 @@ draft PR #123 <url>` or `hex: updated PR #123`.
 plan → (plan review) → build → verify → (fixes → verify) → publish
 ```
 
-- A work is published once it's built and verified clean at the
-  commit hex pinned. That depends on fixes to verify's state, which
-  come first:
-  - a verifier that errors doesn't count as verified;
-  - findings mean verify runs again after the fix;
-  - a `finish_build` call during a verify doesn't start a second one;
-  - a new commit after verify means verify runs again.
-- **Without a plan.** Ask in any session ("open a PR"). The session
-  calls `open_pr` with the prose fields. hex resolves the repo,
-  branches and profile itself, from the session's folder, and never from
-  what the agent wrote.
+- A work is published once it's built, at the commit the builder
+  finished at (`built_commit`). If the branch has moved on since, hex
+  doesn't publish it. The work pane then offers Publish, which publishes
+  the branch as it is.
+- Verify's state:
+  - A verifier that errors doesn't count as verified. Nothing is
+    published automatically, and the next `finish_build` tries again.
+  - A `finish_build` call during a verify doesn't start a second one.
+    hex marks the work as verifying before the verifier starts.
+  - Each build gets **one** verify round, to keep token cost down. The
+    fixes for its findings aren't verified again, but the push checks
+    still run on what's published. The PR says so, for example
+    "Verified: by Codex; 2 findings sent to the builder and fixed
+    after".
+- **Without a plan.** Ask in any session ("open a PR"). The agent runs
+  `hex-git pr` with the description on stdin. This is a command rather
+  than an MCP tool, so it works with any agent and outside hex: plain
+  sessions don't get hex's MCP server. hex works out the repo, branches
+  and profile itself, from the folder, never from what the agent wrote.
+  It prints one line, and hexd records the PR on the session's work, if
+  there is one.
 - Pushing and opening a draft are what you asked for, so they get no
   card. Merging, approving, and anything as an admin profile always get
   one.
@@ -288,24 +321,37 @@ instead of repeating them in each CLAUDE.md and AGENTS.md. The text says
 what hex already does for the agent, so agents don't push again or
 worry about nothing being staged.
 
-## Build order
+## Status (built 2026-11-29)
 
-1. **Profiles and publishing.**
-   - Profiles, matching, the local config, the GCM binding, the CLI
-     config dirs and the mismatch warnings.
-   - Fixes to verify's state.
-   - Publishing: pin, push, find or open the PR, retry. GitHub and Azure
-     DevOps, with templates and hex's part of the body.
-   - `open_pr` and the prose fields on `finish_build`.
-2. **Hooks.** Config hooks, turned on per repo; moving the old template
-   hooks aside; `hex-hook` with protected branches, commit-msg,
-   co-author and push after commit; the events file, pane notices and
-   ledger.
-3. **Checks.** Built-in rules and repo checks, handling of partly staged
-   files, the output format, and push checks inside publishing.
-4. **Workflow text.**
-5. **Later.** Suggesting checks from CI files, caching, and more
-   providers.
+**Built:**
+- The `hex-git` crate and binary: profiles, config hooks, checks, push,
+  publishing, and the GitHub and Azure DevOps adapters.
+- hexd:
+  - turning the workflow on or off;
+  - the badge and menu on a project's heading in the sidebar;
+  - session environment, workflow text and the co-author line;
+  - publishing at Done;
+  - Publish, Retry and Update PR on the work pane;
+  - hook failures on the pane, through `git-events.jsonl`.
+- The verify fixes.
+- Tests:
+  - unit tests in `hex-git`;
+  - `crates/hex-git/tests/flow.rs`: real hooks, a bare remote, and
+    stand-in `gh` and `az`;
+  - the hexd e2e test `built_work_is_published_as_a_draft_pr`.
+
+**Per repo** (local git config), beside `git.toml`:
+- `hex.push=false` stops the push after each commit.
+- `hex.protected` lists protected branches, one value per branch or
+  comma-separated (globs allowed).
+- `hex.commitMsg=false` turns off the commit-message check.
+
+**Not built yet:**
+- Admin-profile actions: merge, approve, policies.
+- Suggesting checks from CI files.
+- Caching passed checks.
+- More providers.
+- A Settings page for `git.toml`. For now, edit the file.
 
 ## To verify
 

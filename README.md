@@ -194,6 +194,37 @@ work, with a brief hex writes from files, at no token cost: what you asked
 where the full conversation is. The old session ends. If the new one won't
 start, the old one is resumed.
 
+### Git workflow (hooks, checks, accounts, PRs)
+
+hex can run the git workflow for a repo, the same whichever agent does
+the work. Right-click the project's heading in the sidebar and choose
+**Use hex's git workflow**. hex then does the following:
+
+- **Hooks** run beside the repo's own, set in its git config, so
+  husky, pre-commit and lefthook keep working:
+  - no commits to `main`/`master`;
+  - Conventional Commit messages;
+  - the agent's `Co-Authored-By:` line;
+  - a push after each commit (`hex: pushed <branch>`).
+- **Checks** run on the files a commit or push changes, using the
+  tools you have installed. Examples are `terraform fmt`/`validate`,
+  `tflint`, `cargo fmt`/`clippy`, `prettier`/`eslint`/`tsc`, `ruff`,
+  `shellcheck` and `yamllint`, plus any checks you add in
+  `~/.config/hex/git.toml`. A passing run prints one line. A failing run
+  prints what failed and the path to its log.
+- **Accounts:** profiles in `git.toml` pick the name, email, signing key
+  and SSH key for each repo. For two Azure DevOps logins on one host,
+  they use Git Credential Manager's `azure-repos bind --local` instead
+  of rewriting remotes. `az` and `gh` get a login of their own per
+  profile.
+- **Pull requests** on GitHub (`gh`) and Azure DevOps (`az repos`).
+  When a planned piece of work is built and verified, hex runs the
+  push checks, pushes, and opens a draft PR. The PR uses the repo's
+  template, with the builder's text and hex's own facts. Without a
+  plan, an agent runs `hex-git pr`.
+
+See [docs/GIT.md](docs/GIT.md) for the design and `git.toml`.
+
 ### Optional: Claude Code hooks
 
 Hooks add a few things OSC 7501 doesn't carry, like Claude's own session id
