@@ -134,7 +134,8 @@ async fn start_with(dir: tempfile::TempDir, real_claude: bool) -> Daemon {
         .env("HEX_STATE_DIR", dir.path().join("state"));
     if !real_claude {
         cmd.env("HEX_LOGIN_ENV", "0")
-            .env("CLAUDE_CONFIG_DIR", dir.path().join("claude"));
+            .env("CLAUDE_CONFIG_DIR", dir.path().join("claude"))
+            .env("CODEX_HOME", dir.path().join("codex"));
     }
     #[allow(clippy::zombie_processes)] // reaped in Drop
     let child = cmd

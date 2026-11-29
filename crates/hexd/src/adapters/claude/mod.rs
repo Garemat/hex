@@ -150,6 +150,10 @@ fn claude_file() -> Option<PathBuf> {
 /// Set `projects[folder].hasTrustDialogAccepted`. Claude rewrites this file
 /// often, so read it just before and replace it in one rename.
 fn trust_claude(file: &Path, folder: &Path) -> anyhow::Result<bool> {
+    // One read-modify-write at a time, or two folders trusted together
+    // lose one.
+    static WRITING: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+    let _one = WRITING.lock();
     let mut state: Value = serde_json::from_slice(&std::fs::read(file)?)?;
     let key = folder.to_string_lossy().into_owned();
     let Some(root) = state.as_object_mut() else {

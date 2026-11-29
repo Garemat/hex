@@ -132,6 +132,10 @@ fn codex_file() -> Option<PathBuf> {
 /// Add `[projects."<folder>"] trust_level = "trusted"`, appended so the
 /// rest of the file is left exactly as it was.
 fn trust_codex(file: &Path, folder: &Path) -> anyhow::Result<bool> {
+    // One read-modify-write at a time, or two folders trusted together
+    // lose one.
+    static WRITING: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+    let _one = WRITING.lock();
     let text = std::fs::read_to_string(file).unwrap_or_default();
     let key = toml::Value::String(folder.to_string_lossy().into_owned()).to_string();
     let header = format!("[projects.{key}]");
@@ -153,7 +157,11 @@ fn trust_codex(file: &Path, folder: &Path) -> anyhow::Result<bool> {
     );
     // Make sure the result still parses before writing it.
     toml::from_str::<toml::Value>(&added)?;
-    std::fs::write(file, added)?;
+    // Swap the whole file in: Codex (or another hexd) reading it never
+    // sees half of it.
+    let tmp = file.with_extension(format!("toml.hex-{}", std::process::id()));
+    std::fs::write(&tmp, added)?;
+    std::fs::rename(&tmp, file)?;
     Ok(true)
 }
 
