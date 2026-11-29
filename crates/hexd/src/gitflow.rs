@@ -176,7 +176,22 @@ pub fn session_env(cwd: Option<&Path>, coauthor: Option<String>) -> Vec<(String,
 /// is on.
 pub fn workflow_text(cwd: Option<&Path>) -> Option<String> {
     let cwd = cwd?;
-    setup::enabled(cwd).then(|| hex_git::workflow::text(&Settings::load()))
+    if !setup::enabled(cwd) {
+        return None;
+    }
+    let text = hex_git::workflow::text(&Settings::load());
+    // The installed copy may not be on the agent's PATH (Windows): name it.
+    Some(match bin() {
+        Ok(b) if !cfg!(unix) || !on_path("hex-git") => {
+            text.replace("`hex-git pr`", &format!("`\"{}\" pr`", b.display()))
+        }
+        _ => text,
+    })
+}
+
+fn on_path(program: &str) -> bool {
+    std::env::var_os("PATH")
+        .is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(exe(program)).is_file()))
 }
 
 fn now() -> u64 {
