@@ -4,6 +4,7 @@
 //! your account (`models_cache.json`).
 
 mod assistant;
+mod limits;
 mod rollout;
 
 use super::{
@@ -64,6 +65,10 @@ impl Tool for Codex {
     }
 
     fn assistant(&self) -> Option<&dyn super::Assistant> {
+        Some(self)
+    }
+
+    fn limits(&self) -> Option<&dyn super::Limits> {
         Some(self)
     }
 

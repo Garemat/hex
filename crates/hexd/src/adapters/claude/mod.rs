@@ -4,6 +4,7 @@
 //! read; the aliases always mean the latest).
 
 mod assistant;
+mod limits;
 mod transcript;
 mod usage;
 
@@ -82,6 +83,10 @@ impl Tool for Claude {
     }
 
     fn assistant(&self) -> Option<&dyn super::Assistant> {
+        Some(self)
+    }
+
+    fn limits(&self) -> Option<&dyn super::Limits> {
         Some(self)
     }
 

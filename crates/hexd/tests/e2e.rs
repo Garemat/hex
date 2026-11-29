@@ -130,6 +130,7 @@ async fn start_with(dir: tempfile::TempDir, real_claude: bool) -> Daemon {
 
     let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_hexd"));
     cmd.env("HEX_SOCKET", &addr)
+        .env("HEX_PLAN_LIMITS", "0")
         .env("HEX_CONFIG_DIR", dir.path().join("hex"))
         .env("HEX_STATE_DIR", dir.path().join("state"));
     if !real_claude {

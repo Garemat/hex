@@ -38,6 +38,9 @@ pub struct Daemon {
     manifest: restore::Manifest,
     /// Session lifecycle events, fanned out to every client.
     pub(crate) events: broadcast::Sender<DaemonMsg>,
+    /// Each tool's plan limits, and a nudge to read them now.
+    limits: crate::limits::Store,
+    read_limits: tokio::sync::Notify,
 }
 
 type Outbox = mpsc::UnboundedSender<DaemonMsg>;
@@ -101,11 +104,14 @@ impl Daemon {
             workspace: workspace::Store::load(),
             manifest,
             events,
+            limits: Default::default(),
+            read_limits: tokio::sync::Notify::new(),
         });
         daemon.restore(&saved);
         daemon.save_manifest();
         tokio::spawn(daemon.clone().keep_manifest());
         tokio::spawn(daemon.clone().track_usage());
+        tokio::spawn(daemon.clone().keep_limits());
         tokio::spawn(daemon.clone().settle_activity());
         daemon.retag_works();
         tokio::spawn(daemon.clone().follow_works());
@@ -304,6 +310,67 @@ impl Daemon {
                 }
             })
             .await;
+        }
+    }
+
+    /// Read each installed tool's plan limits: at start, then while it has
+    /// sessions open (every few minutes, and soon after a turn ends), or
+    /// when a client asks. Publish what changed.
+    async fn keep_limits(self: Arc<Self>) {
+        // Off for test daemons, whose tools are stand-ins.
+        if std::env::var_os("HEX_PLAN_LIMITS").is_some_and(|v| v == "0") {
+            return;
+        }
+        let mut forced = true;
+        loop {
+            let now = crate::session::now_ms();
+            let sessions = self.all_sessions();
+            let mut changed = false;
+            for tool in crate::adapters::all() {
+                if tool.limits().is_none() || !self.spells.has_tool(tool.id()) {
+                    continue;
+                }
+                let last = self.limits.checked_ms(tool.id());
+                let open: Vec<_> = sessions
+                    .iter()
+                    .filter(|s| s.tool_id() == Some(tool.id()) && !s.is_exited())
+                    .map(|s| s.info())
+                    .collect();
+                let due = match last {
+                    None => true,
+                    _ if forced => true,
+                    Some(_) if open.is_empty() => false,
+                    Some(last) => {
+                        let since = now.saturating_sub(last);
+                        let turn_ended = open.iter().any(|s| {
+                            s.state == hex_protocol::AgentState::Idle && s.state_since_ms > last
+                        });
+                        since >= crate::limits::EVERY_MS
+                            || (turn_ended && since >= crate::limits::AFTER_TURN_MS)
+                    }
+                };
+                if !due {
+                    continue;
+                }
+                let cmd = self
+                    .spells
+                    .for_tool(tool.id())
+                    .and_then(|s| s.def.cmd.clone())
+                    .unwrap_or_else(|| tool.program().to_owned());
+                let read = crate::limits::read(tool, &cmd).await;
+                if let Err(e) = &read {
+                    tracing::info!(tool = tool.id(), "plan limits: {e}");
+                }
+                changed |= self.limits.record(tool, read);
+            }
+            if changed || forced {
+                self.publish(DaemonMsg::Limits {
+                    limits: self.limits.all(),
+                });
+            }
+            forced = tokio::time::timeout(Duration::from_secs(20), self.read_limits.notified())
+                .await
+                .is_ok();
         }
     }
 
@@ -514,6 +581,9 @@ impl Daemon {
             }
         });
 
+        let _ = tx.send(DaemonMsg::Limits {
+            limits: self.limits.all(),
+        });
         // Cards still waiting, for a window that just opened.
         for approval in self.approvals.pending() {
             let _ = tx.send(DaemonMsg::ApprovalRequest { approval });
@@ -597,6 +667,7 @@ impl Daemon {
                 spells: self.spells.infos(),
                 teams: self.teams.read().infos(),
             }),
+            ClientMsg::RefreshLimits => self.read_limits.notify_one(),
             ClientMsg::ListProviders { req } => reply(DaemonMsg::Providers {
                 req,
                 providers: crate::adapters::providers(&self.spells),

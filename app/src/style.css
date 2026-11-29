@@ -123,6 +123,24 @@ body.resizing-y, body.resizing-y * { cursor: row-resize !important; user-select:
   display: flex; flex-direction: column; gap: 2px;
   font: 400 11px var(--mono); color: var(--muted); font-variant-numeric: tabular-nums;
 }
+.limits-foot {
+  padding: 6px 8px; border-top: 1px solid var(--line);
+  display: flex; flex-direction: column; gap: 1px;
+}
+.lim-row {
+  all: unset; box-sizing: border-box; cursor: pointer; width: 100%;
+  display: flex; align-items: center; gap: 8px; padding: 2px 6px; border-radius: 4px;
+  font: 400 11px var(--mono); color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+.lim-row:hover { background: var(--hover); }
+.lim-row:focus-visible { outline: 1px solid var(--accent); }
+.lim-name { color: var(--fg); min-width: 6ch; }
+.lim { display: inline-flex; align-items: center; gap: 4px; }
+.lim .u, .lim-row > .u { color: var(--faint); }
+.lim .bar { width: 22px; height: 4px; border-radius: 2px; background: var(--line); overflow: hidden; flex: none; }
+.lim .fill { display: block; height: 100%; border-radius: 2px; }
+.lim b { color: var(--fg); font-weight: 500; min-width: 4ch; }
+.lim b.hot { color: var(--cache-late); }
 .usage-foot b { color: var(--fg); font-weight: 500; }
 .usage-foot .sub { color: var(--faint); }
 .cache.cold .track { stroke-dasharray: 3 3; }

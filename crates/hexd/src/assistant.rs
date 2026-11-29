@@ -42,7 +42,7 @@ struct Process {
 }
 
 /// Where the tool runs: an empty folder of hex's own.
-fn workdir() -> PathBuf {
+pub(crate) fn workdir() -> PathBuf {
     let dir = dirs::data_local_dir()
         .unwrap_or_else(std::env::temp_dir)
         .join("hex")
@@ -53,7 +53,7 @@ fn workdir() -> PathBuf {
 
 /// The program for a spell's `cmd`. On Windows an npm install leaves
 /// `<name>.cmd` rather than `<name>.exe`.
-fn program(cmd: &str) -> String {
+pub(crate) fn program(cmd: &str) -> String {
     if cfg!(windows)
         && !cmd.contains(['/', '\\', '.'])
         && let Some(path) = std::env::var_os("PATH")

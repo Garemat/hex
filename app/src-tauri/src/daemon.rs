@@ -399,6 +399,11 @@ impl DaemonClient {
         })
     }
 
+    /// Ask hexd to read every tool's plan limits now.
+    pub fn refresh_limits(&self) -> Result<(), String> {
+        self.send(ClientMsg::RefreshLimits)
+    }
+
     pub fn claude_stop(&self) {
         let _ = self.send(ClientMsg::AgentStop);
     }

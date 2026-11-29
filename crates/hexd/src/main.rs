@@ -12,6 +12,7 @@ mod daemon;
 mod docs;
 mod hooks;
 mod instructions;
+mod limits;
 mod login_env;
 mod mcp;
 mod osc;

@@ -241,8 +241,29 @@ export type DaemonEvent =
   | { type: "task"; task: TaskInfo }
   | { type: "works"; works: WorkInfo[] }
   | { type: "work_updated"; work: WorkInfo }
+  | { type: "limits"; limits: PlanLimits[] }
   | { type: "connected" }
   | { type: "disconnected" };
+
+/** How much of a plan's limits a tool's account has used, as the tool reports it. */
+export interface PlanLimits {
+  tool: string;
+  name: string;
+  plan: string | null;
+  windows: LimitWindow[];
+  error: string | null;
+  checked_ms: number;
+}
+
+/** One limit window: "5h", "week", "week (Sonnet only)". */
+export interface LimitWindow {
+  label: string;
+  /** Percent used, 0-100. */
+  used: number;
+  /** When it resets, as the tool wrote it. */
+  resets: string | null;
+  resets_ms: number | null;
+}
 
 /** An action a model asked for, waiting for the user to allow it. */
 export interface Approval {

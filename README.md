@@ -137,8 +137,20 @@ input = 0
 output = 0
 ```
 
-The 5-hour and weekly plan limits aren't shown: Claude only reports them to
-its status line.
+### Plan limits
+
+The sidebar shows how much of each tool's 5-hour and weekly limits your
+account has used, once for all sessions (`Claude 5h 9% wk 60%`). Hover for
+reset times; click a row to check now. hex asks each tool with its own
+command, on its own login, and never reads your credentials:
+
+- Claude Code: `claude -p /usage` (no model call, so it costs nothing).
+- Codex: `account/rateLimits/read` on `codex app-server`.
+
+hexd checks when it starts, then while a tool has sessions open: every five
+minutes, and a minute after a turn ends. Turn it off with
+`limits = false` under `[usage]`. API-key users have no plan limits, so
+nothing shows for them.
 
 ### Optional: Claude Code hooks
 

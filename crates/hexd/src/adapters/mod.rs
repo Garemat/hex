@@ -202,6 +202,26 @@ pub enum Line {
     Nothing,
 }
 
+/// Reading the account's plan limits with the tool's own command, on its
+/// own login: hex never sees the credentials. The command runs with `input`
+/// on its stdin (kept open: some tools stop when it closes) and each line of
+/// its output goes to `line` until one gives an answer.
+pub trait Limits: Sync {
+    fn args(&self) -> Vec<String>;
+    fn input(&self) -> Option<String> {
+        None
+    }
+    /// The limits, an error, or `None` to keep reading.
+    fn line(&self, line: &str) -> Option<Result<Reading, String>>;
+}
+
+/// What a tool reported.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Reading {
+    pub plan: Option<String>,
+    pub windows: Vec<hex_protocol::LimitWindow>,
+}
+
 /// Running hex's assistant: no tools of the tool's own, only hex's (from
 /// `hexd mcp`), in a folder of hex's.
 pub trait Assistant: Sync {
@@ -301,6 +321,9 @@ pub trait Tool: Send + Sync {
         None
     }
     fn assistant(&self) -> Option<&dyn Assistant> {
+        None
+    }
+    fn limits(&self) -> Option<&dyn Limits> {
         None
     }
 

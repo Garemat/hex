@@ -31,6 +31,7 @@ import { initAssistant, toggleAssistant } from "./assistant";
 import { openSearch } from "./search";
 import { openSettings } from "./settings";
 import { renderUsageFoot } from "./usagefoot";
+import { renderLimitsFoot, setLimits } from "./limitsfoot";
 import { cacheOf, fmtDuration, h, hexmark, sessionLabel, setHome, stateText, toast, updateCache } from "./ui";
 
 /** Identifies this window's workspace writes so it can ignore their echo. */
@@ -74,6 +75,7 @@ function renderSummary() {
 function renderChrome() {
   renderSummary();
   renderUsageFoot($<HTMLElement>("#usageFoot"), sessions.values());
+  renderLimitsFoot($<HTMLElement>("#limitsFoot"));
   renderTabs(tabsEl, app);
   renderSidebar(sidebarEl, app);
 }
@@ -396,6 +398,10 @@ function onDaemon(ev: DaemonEvent) {
       app.works = new Map(ev.works.map((w) => [w.id, w]));
       if (ev.works.map((w) => L.attachWork(app.ws, w)).some(Boolean)) persist();
       renderAll();
+      break;
+    case "limits":
+      setLimits(ev.limits);
+      renderLimitsFoot($<HTMLElement>("#limitsFoot"));
       break;
     case "work_updated":
       app.works.set(ev.work.id, ev.work);

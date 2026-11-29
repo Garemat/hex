@@ -58,6 +58,8 @@ export interface Settings {
   usage: {
     /** What the sidebar's usage line adds up: tokens, cost at API prices, or nothing. */
     footer: "tokens" | "cost" | "off";
+    /** Show each tool's plan limits (5 hour, weekly) in the sidebar. */
+    limits: boolean;
     context_windows: Record<string, number>;
     prices: Record<string, Price>;
   };
@@ -138,7 +140,7 @@ export const DEFAULT_SETTINGS: Settings = {
     swipe_distance: 140,
   },
   links: { require_modifier: true },
-  usage: { footer: "tokens", context_windows: {}, prices: {} },
+  usage: { footer: "tokens", limits: true, context_windows: {}, prices: {} },
   assistant: { provider: "agent", tool: "", model: "", base_url: "", acknowledged: false, confirm: "always", work_folder: "", routes: DEFAULT_ROUTES },
   planning: { second_pass: { when: "ask", mode: "review" } },
   build: { verify: { when: "ask", fix: ["blocker", "suggestion"] } },

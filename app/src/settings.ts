@@ -838,9 +838,21 @@ function usage(): HTMLElement[] {
         {},
         '[usage.context_windows]\n"my-local-model" = 32000\n\n[usage.prices."claude-opus-5-5"]   # $ per million tokens\ninput = 4\noutput = 20\ncache_read = 0.2            # optional; writes default to 1.25x / 2x input',
       ),
-      h("div.preview", {}, "The 5 hour and weekly plan limits aren't shown yet: Claude only reports them to its status line."),
+      limitsToggle(u.limits),
     ),
   ];
+}
+
+function limitsToggle(on: boolean): HTMLElement {
+  const box = h("input", { type: "checkbox", id: "set-limits" });
+  box.checked = on;
+  box.addEventListener("change", () => save((s) => (s.usage.limits = box.checked)));
+  return h(
+    "label.setrow",
+    {},
+    h("span", {}, h("span", {}, "Plan limits in the sidebar"), h("span.sub.block", {}, "How much of each tool's 5 hour and weekly limits you've used, read with the tool's own usage command. Click a row to check now.")),
+    box,
+  );
 }
 
 function gestures(): HTMLElement[] {

@@ -184,6 +184,12 @@ async fn plan_revisions(
     client.plan_revisions(folder).await
 }
 
+/// Read the plan limits now (they arrive as a `limits` event).
+#[tauri::command]
+fn refresh_limits(client: State<'_, DaemonClient>) -> CmdResult<()> {
+    client.refresh_limits()
+}
+
 /// Model providers and their models, for the dropdowns.
 #[tauri::command]
 async fn list_providers(
@@ -322,6 +328,7 @@ fn main() {
             plan_revisions,
             list_agents,
             list_providers,
+            refresh_limits,
             save_agent,
             read_plan,
             build_from_plan,

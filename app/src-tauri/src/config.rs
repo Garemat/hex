@@ -732,13 +732,26 @@ pub struct Price {
 
 /// Token and cost display. The model tables add to (and override) hex's
 /// built-in ones, matched by model id prefix.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UsageSettings {
     pub footer: UsageFooter,
+    /// Show each tool's plan limits (5 hour, weekly) in the sidebar.
+    pub limits: bool,
     /// Context window per model, in tokens.
     pub context_windows: BTreeMap<String, u64>,
     pub prices: BTreeMap<String, Price>,
+}
+
+impl Default for UsageSettings {
+    fn default() -> Self {
+        Self {
+            footer: UsageFooter::default(),
+            limits: true,
+            context_windows: BTreeMap::new(),
+            prices: BTreeMap::new(),
+        }
+    }
 }
 
 /// What a swipe steps through. "Next" is down the sidebar or right along the tabs.

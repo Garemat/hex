@@ -311,6 +311,10 @@ impl Session {
     }
 
     /// Tag the session with its piece of work and role, and announce it.
+    pub fn tool_id(&self) -> Option<&'static str> {
+        self.tool.map(|t| t.id())
+    }
+
     pub fn allows(&self, tool: &str) -> bool {
         self.hex_tools.lock().contains(&tool)
     }

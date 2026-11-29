@@ -156,7 +156,7 @@ export function cacheOf(s: SessionInfo, now = Date.now()): Cache | null {
 }
 
 /** Fresh → late through the theme's own colours (mixing in OKLCH passes through amber). */
-const cacheColor = (frac: number) =>
+export const cacheColor = (frac: number) =>
   `color-mix(in oklch, var(--cache-fresh) ${Math.round(frac * 100)}%, var(--cache-late))`;
 
 /** The model the conversation last used, e.g. "Opus 5.5". */

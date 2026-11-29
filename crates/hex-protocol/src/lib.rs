@@ -473,6 +473,40 @@ pub struct AgentDef {
     pub teams: Vec<String>,
 }
 
+/// How much of a plan's usage limits an agent tool's account has used, as
+/// the tool itself reports it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanLimits {
+    /// The tool's id (`claude`, `codex`).
+    pub tool: String,
+    /// "Claude", "Codex".
+    pub name: String,
+    /// The plan, when the tool says ("max", "plus").
+    #[serde(default)]
+    pub plan: Option<String>,
+    pub windows: Vec<LimitWindow>,
+    /// Why they couldn't be read; windows are the last ones read.
+    #[serde(default)]
+    pub error: Option<String>,
+    /// When they were read.
+    pub checked_ms: u64,
+}
+
+/// One limit: the 5 hour window, the week, a model's own week.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LimitWindow {
+    /// "5h", "week", "week (Sonnet only)".
+    pub label: String,
+    /// Percent used, 0-100.
+    pub used: u8,
+    /// When it resets, as the tool wrote it ("Nov 29, 11:50pm").
+    #[serde(default)]
+    pub resets: Option<String>,
+    /// When it resets, when the tool gives a time.
+    #[serde(default)]
+    pub resets_ms: Option<u64>,
+}
+
 /// A provider of models: an agent tool and the company behind it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProviderInfo {
@@ -770,6 +804,9 @@ pub enum ClientMsg {
         #[serde(default)]
         reason: Option<String>,
     },
+    /// Read every tool's plan limits now (answered by a `Limits`
+    /// broadcast).
+    RefreshLimits,
     /// The model providers and their models (answered with `Providers`).
     ListProviders {
         req: u64,
@@ -861,6 +898,11 @@ pub enum DaemonMsg {
     Providers {
         req: u64,
         providers: Vec<ProviderInfo>,
+    },
+    /// Plan limits for each tool that reports them: sent on connect, and
+    /// whenever they change.
+    Limits {
+        limits: Vec<PlanLimits>,
     },
     Spawned {
         req: u64,
