@@ -719,13 +719,22 @@ impl Aside {
             return Ok(());
         };
         let mut left = Vec::new();
+        let mut lost = Vec::new();
         for (f, copy, reset) in &self.kept {
             // Still what the checks were given? Then nothing else wrote it.
             let now = std::fs::read(root.join(f));
-            if now.as_ref().is_ok_and(|n| n == reset) && std::fs::copy(copy, root.join(f)).is_ok() {
-                continue;
+            if !now.as_ref().is_ok_and(|n| n == reset) {
+                left.push(f.clone());
+            } else if let Err(e) = std::fs::copy(copy, root.join(f)) {
+                lost.push(format!("{f} ({e})"));
             }
-            left.push(f.clone());
+        }
+        if !lost.is_empty() {
+            return Err(format!(
+                "couldn't put your unstaged edits back to {}; the copies were in {}",
+                lost.join(", "),
+                tilde(dir)
+            ));
         }
         if left.is_empty() {
             let _ = std::fs::remove_dir_all(dir);
@@ -745,6 +754,21 @@ mod tests {
     use super::*;
     #[cfg(unix)]
     use crate::git::test_repo;
+
+    /// One state folder for the whole test run (env is process-wide, so a
+    /// folder that goes away with one test would pull it from under
+    /// another).
+    #[cfg(unix)]
+    fn test_state_dir() {
+        static DIR: OnceLock<PathBuf> = OnceLock::new();
+        DIR.get_or_init(|| {
+            let d = std::env::temp_dir().join(format!("hex-git-tests-{}", std::process::id()));
+            std::fs::create_dir_all(&d).unwrap();
+            // SAFETY: set once, before any test reads it through this helper.
+            unsafe { std::env::set_var(crate::settings::ENV_STATE_DIR, &d) };
+            d
+        });
+    }
 
     #[test]
     fn output_is_quiet_on_success_and_short_on_failure() {
@@ -816,6 +840,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn checks_see_only_what_is_staged_and_unstaged_work_comes_back() {
+        test_state_dir();
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         let git = test_repo(root);
@@ -848,6 +873,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn an_edit_made_while_checks_run_is_never_overwritten() {
+        test_state_dir();
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         let git = test_repo(root);
@@ -908,9 +934,7 @@ mod tests {
                 shell: true,
             },
         ];
-        let state = tempfile::tempdir().unwrap();
-        // SAFETY: tests that set env run in this process only for this var.
-        unsafe { std::env::set_var(crate::settings::ENV_STATE_DIR, state.path()) };
+        test_state_dir();
         let report = run(&jobs, dir.path(), Phase::Push);
         assert_eq!(report.ran, 2);
         let text = report.render();
