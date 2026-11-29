@@ -2288,6 +2288,24 @@ fn test_git(dir: &std::path::Path, args: &[&str]) -> String {
 /// host's CLI (a stand-in `gh` here).
 #[tokio::test]
 async fn built_work_is_published_as_a_draft_pr() {
+    // Turning the workflow on needs hooks set in config (git 2.54).
+    let v = String::from_utf8_lossy(
+        &std::process::Command::new("git")
+            .arg("--version")
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .into_owned();
+    let mut parts = v.split_whitespace().nth(2).unwrap_or("0.0").split('.');
+    let (major, minor): (u32, u32) = (
+        parts.next().and_then(|p| p.parse().ok()).unwrap_or(0),
+        parts.next().and_then(|p| p.parse().ok()).unwrap_or(0),
+    );
+    if (major, minor) < (2, 54) {
+        eprintln!("skipped: git is older than 2.54");
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().to_path_buf();
     let remote = root.join("remote.git");

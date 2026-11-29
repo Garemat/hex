@@ -74,6 +74,15 @@ fn quote(path: &Path) -> String {
 
 /// Turn it on in the repo at `dir`, with hooks that run `bin`.
 pub fn enable(dir: &Path, bin: &Path, settings: &Settings) -> anyhow::Result<Enabled> {
+    if !crate::git::has_config_hooks() {
+        let (a, b) = crate::git::CONFIG_HOOKS;
+        let have = crate::git::version()
+            .map(|(x, y)| format!("{x}.{y}"))
+            .unwrap_or_else(|| "none found".into());
+        anyhow::bail!(
+            "hex's git workflow needs git {a}.{b} or newer (hooks set in config); this git is {have}"
+        );
+    }
     let git = Git::at(dir);
     let root = git
         .root()
@@ -153,6 +162,10 @@ mod tests {
 
     #[test]
     fn enabling_writes_config_hooks_and_moves_old_template_copies() {
+        if !crate::git::has_config_hooks() {
+            eprintln!("skipped: git is older than 2.54");
+            return;
+        }
         let dir = tempfile::tempdir().unwrap();
         let git = test_repo(dir.path());
         let hooks = git.common_dir().unwrap().join("hooks");

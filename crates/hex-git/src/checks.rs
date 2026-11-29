@@ -717,6 +717,7 @@ impl Aside {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use crate::git::test_repo;
 
     #[test]
@@ -785,6 +786,8 @@ mod tests {
         );
     }
 
+    // The checks are `sh` commands.
+    #[cfg(unix)]
     #[test]
     fn checks_see_only_what_is_staged_and_unstaged_work_comes_back() {
         let dir = tempfile::tempdir().unwrap();
@@ -816,6 +819,8 @@ mod tests {
         );
     }
 
+    // The checks are `sh` commands.
+    #[cfg(unix)]
     #[test]
     fn failing_checks_are_reported_with_a_log() {
         let dir = tempfile::tempdir().unwrap();

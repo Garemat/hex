@@ -1,3 +1,5 @@
+#![cfg(unix)]
+
 //! hex's git workflow end to end, through real git hooks and the built
 //! `hex-git`, against a bare remote and stand-in `gh` / `az` CLIs. Nothing
 //! here reaches a real host, and the user's own git config is left out.
@@ -207,6 +209,10 @@ fn text(out: &Output) -> String {
 #[cfg(unix)]
 #[test]
 fn hooks_check_commit_and_push_quietly() {
+    if !hex_git::git::has_config_hooks() {
+        eprintln!("skipped: git is older than 2.54");
+        return;
+    }
     let env = Env::new(None);
     env.settings(
         r#"
@@ -294,6 +300,10 @@ fn hooks_check_commit_and_push_quietly() {
 #[cfg(unix)]
 #[test]
 fn push_checks_stop_a_push_and_say_so() {
+    if !hex_git::git::has_config_hooks() {
+        eprintln!("skipped: git is older than 2.54");
+        return;
+    }
     let env = Env::new(None);
     env.settings(
         r#"
@@ -319,6 +329,10 @@ const GH_PR: &str = "https://github.com/acme/app/pull/7";
 #[cfg(unix)]
 #[test]
 fn hex_git_pr_opens_one_draft_then_updates_it() {
+    if !hex_git::git::has_config_hooks() {
+        eprintln!("skipped: git is older than 2.54");
+        return;
+    }
     let env = Env::new(Some("https://github.com/acme/app.git"));
     env.hex_git(&["enable"], "");
     // The repo's template, on the target branch.
@@ -379,6 +393,10 @@ fn hex_git_pr_opens_one_draft_then_updates_it() {
 #[cfg(unix)]
 #[test]
 fn azure_devops_prs_name_everything_and_link_work_items() {
+    if !hex_git::git::has_config_hooks() {
+        eprintln!("skipped: git is older than 2.54");
+        return;
+    }
     let url = "https://acme@dev.azure.com/acme/Infra%20Team/_git/network";
     let env = Env::new(Some(url));
     env.settings(

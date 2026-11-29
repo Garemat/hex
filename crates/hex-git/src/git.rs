@@ -235,6 +235,29 @@ impl Git {
     }
 }
 
+/// Hooks set in git config arrived in git 2.54.
+pub const CONFIG_HOOKS: (u32, u32) = (2, 54);
+
+/// The installed git's (major, minor) version.
+pub fn version() -> Option<(u32, u32)> {
+    let out = Command::new("git").arg("--version").output().ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let v = text.split_whitespace().nth(2)?;
+    let mut parts = v.split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts
+        .next()?
+        .trim_end_matches(|c: char| !c.is_ascii_digit())
+        .parse()
+        .ok()?;
+    Some((major, minor))
+}
+
+/// Whether this git runs hooks set in config.
+pub fn has_config_hooks() -> bool {
+    version().is_some_and(|v| v >= CONFIG_HOOKS)
+}
+
 pub fn first_line(s: &str) -> &str {
     s.lines()
         .map(str::trim)
