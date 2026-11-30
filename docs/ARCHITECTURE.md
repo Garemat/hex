@@ -185,8 +185,15 @@ back to `last_activity_ms` and 5 minutes.
   removes them from the sidebar and the restore manifest. The menu item
   says how many sessions it will end, and a second click confirms (the
   app can't show confirm dialogs). Sessions that are working or waiting
-  on you are named in the confirmation. The project itself, its
-  worktrees and its work cards stay.
+  on you are named in the confirmation. The project itself and its
+  worktrees stay.
+- Remove a piece of work: plan rows under a project have no right-click
+  menu, and hexd has no message to drop a work, so plans pile up in the
+  sidebar. Add "Remove plan" (two clicks to confirm) that ends the work's
+  sessions (planner, reviewer, builder, verifier), forgets it in
+  `works.json` and tells every app. PLAN.md, its revisions and the
+  ledger stay in the folder: they're the user's files. The project
+  menu's "end all sessions" offers to remove its finished work too.
 - A ledger view: the `ledger.jsonl` history per project (who planned,
   reviewed, built and verified what), with the sessions to reopen.
 - Plugins: user-added pane-header / terminal buttons and actions (e.g. a
