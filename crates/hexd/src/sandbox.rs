@@ -29,6 +29,8 @@ pub const ENV_KEY: &str = "HEX_SANDBOX_KEY";
 /// Set inside a sandbox, for hex's programs there (hex-git leaves pushing
 /// to the host).
 pub const ENV_SANDBOX: &str = "HEX_SANDBOX";
+/// The host as a sandbox reaches it.
+const GUEST_HOST: &str = "host.docker.internal";
 /// Stands in for the endpoint key while working out where a tool wants it.
 const KEY_STAND_IN: &str = "hex-sandbox-key-stand-in";
 /// `sbx`'s own install folder, when it isn't on PATH.
@@ -148,6 +150,9 @@ pub struct Plan {
 pub struct Secret {
     pub host: String,
     pub env: String,
+    /// What the agent sees in `env`; sbx swaps it for the key in request
+    /// headers to `host`. Not secret.
+    pub placeholder: String,
 }
 
 /// A session ready to start in its sandbox.
@@ -217,13 +222,20 @@ pub fn prepare(spell: &Spell, req: Request) -> anyhow::Result<Prepared> {
         .filter(|(_, v)| v.contains(KEY_STAND_IN))
         .map(|(k, _)| k.clone())
         .collect();
+    // sbx puts the key into requests that leave through its proxy, which
+    // an endpoint on this machine (plain HTTP to the host) doesn't: those
+    // get no key in a sandbox (they're for testing, and rarely need one).
     let secret = match (&key, secret_env.as_slice(), &spell.def.endpoint) {
-        (Some(_), [one], Some(ep)) => Some(Secret {
-            host: host_port(&guest_url(&ep.url).0)
+        (Some(_), [one], Some(ep)) => {
+            let host = host_port(&guest_url(&ep.url).0)
                 .map(|(h, _)| h)
-                .ok_or_else(|| anyhow::anyhow!("the endpoint's URL has no host"))?,
-            env: one.clone(),
-        }),
+                .ok_or_else(|| anyhow::anyhow!("the endpoint's URL has no host"))?;
+            (host != GUEST_HOST).then(|| Secret {
+                host,
+                env: one.clone(),
+                placeholder: format!("hex-key-{}", name.trim_start_matches("hex-")),
+            })
+        }
         (Some(_), [], _) => None,
         (Some(_), _, _) => anyhow::bail!("the endpoint key goes in more than one variable"),
         (None, _, _) => None,
@@ -301,6 +313,12 @@ pub fn prepare(spell: &Spell, req: Request) -> anyhow::Result<Prepared> {
     ] {
         env.push((k.into(), v.into()));
     }
+    // What the kit set that the tool mustn't use, but not what hex sets.
+    let unset = spec
+        .clear
+        .into_iter()
+        .filter(|k| !env.iter().any(|(e, _)| e == k) && !secret_env.contains(k))
+        .collect();
     let plan = Plan {
         name: name.clone(),
         kit,
@@ -309,7 +327,7 @@ pub fn prepare(spell: &Spell, req: Request) -> anyhow::Result<Prepared> {
         secret,
         cwd,
         env,
-        unset: spec.clear,
+        unset,
         argv,
         cols: req.size.0.max(1),
         rows: req.size.1.max(1),
@@ -455,11 +473,8 @@ fn guest_url(url: &str) -> (String, Vec<String>) {
     let (scheme, rest) = url.split_once("://").unwrap_or(("http", url));
     let after = rest.find('/').map_or("", |i| &rest[i..]);
     (
-        format!("{scheme}://host.docker.internal:{port}{after}"),
-        vec![
-            format!("localhost:{port}"),
-            format!("host.docker.internal:{port}"),
-        ],
+        format!("{scheme}://{GUEST_HOST}:{port}{after}"),
+        vec![format!("localhost:{port}"), format!("{GUEST_HOST}:{port}")],
     )
 }
 
@@ -658,6 +673,15 @@ pub fn run() -> i32 {
     }
     if let (Some(s), Some(key)) = (&plan.secret, key) {
         use std::io::Write;
+        // Coming back: sbx keeps one secret per variable, so replace it
+        // (the key may have changed).
+        let _ = Command::new(&sbx)
+            .args(["secret", "rm", "--sandbox", &plan.name])
+            .args(["--placeholder", &s.placeholder, "-f"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
         let child = Command::new(&sbx)
             .args([
                 "secret",
@@ -668,6 +692,8 @@ pub fn run() -> i32 {
                 &s.host,
                 "--env",
                 &s.env,
+                "--placeholder",
+                &s.placeholder,
                 "--value-stdin",
             ])
             .stdin(Stdio::piped())
@@ -696,6 +722,10 @@ pub fn run() -> i32 {
     cmd.args(["exec", "-it", "-w"]).arg(&plan.cwd);
     for (k, v) in &plan.env {
         cmd.arg("-e").arg(format!("{k}={v}"));
+    }
+    // sbx doesn't set the placeholder in a sandbox that already exists.
+    if let Some(s) = &plan.secret {
+        cmd.arg("-e").arg(format!("{}={}", s.env, s.placeholder));
     }
     cmd.arg("-e")
         .arg(format!("HEX_UNSET={}", plan.unset.join(" ")));

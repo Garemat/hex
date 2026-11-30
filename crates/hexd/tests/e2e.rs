@@ -49,7 +49,12 @@ resume = "none"
 [spells.boxed]
 cmd = "/bin/sh"
 args = ["-c", "echo in:$HEX_SANDBOX:${HEX_SOCKET:-nosock}:${GH_TOKEN:-nogh}:$(stty size):${OPENAI_API_KEY:-nokey}:${OPENAI_BASE_URL:-nourl}; exec cat"]
-endpoint = { url = "http://localhost:9999/v1", key_cmd = "printf sk-boxed; printf -- -test" }
+endpoint = { url = "https://agent.example.test/v1", key_cmd = "printf sk-boxed; printf -- -test" }
+
+# Live in a real sandbox: what git lets it do there.
+[spells.livebox]
+cmd = "/bin/sh"
+args = ["-c", "echo x >> .git/config 2>/dev/null && echo config:written || echo config:readonly; ls -A \"$(git rev-parse --git-common-dir)/hooks\" | wc -l | sed 's/^/hooks:/'; echo boxed > boxed.txt; git add boxed.txt; git -c user.email=b@b -c user.name=b commit -qm boxed && echo commit:ok; echo done:boxed; exec cat"]
 
 # Stands in for Claude Code: shows the conversation args hexd passes.
 [spells.argv]
@@ -192,7 +197,10 @@ echo \"$@\" >> \"$d/sbx-calls\"
         std::fs::set_permissions(&sbx, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
     let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_hexd"));
-    cmd.env("HEX_SBX", &sbx);
+    // HEX_LIVE_SBX: the real one (live tests).
+    if std::env::var_os("HEX_LIVE_SBX").is_none() {
+        cmd.env("HEX_SBX", &sbx);
+    }
     cmd.env("HEX_GIT_BIN", &stub).env(
         "PATH",
         format!(
@@ -2754,10 +2762,14 @@ async fn a_session_runs_in_its_own_sandbox() {
     let name = info.sandbox.clone().expect("it says which sandbox");
     assert!(name.starts_with("hex-repo-"), "{name}");
     send(&mut w, ClientMsg::Attach { session: info.id }).await;
+    // The agent sees a placeholder, which sbx swaps for the key.
     expect_output(
         &mut r,
         info.id,
-        "in:1:nosock:nogh:30 100:nokey:http://host.docker.internal:9999/v1",
+        &format!(
+            "in:1:nosock:nogh:30 100:hex-key-{}:https://agent.example.test/v1",
+            name.trim_start_matches("hex-")
+        ),
     )
     .await;
 
@@ -2782,10 +2794,11 @@ async fn a_session_runs_in_its_own_sandbox() {
         );
     }
     assert!(calls.contains(&format!(
-        "secret set-custom --sandbox {name} --host host.docker.internal --env OPENAI_API_KEY --value-stdin"
+        "secret set-custom --sandbox {name} --host agent.example.test --env OPENAI_API_KEY --placeholder hex-key-{} --value-stdin",
+        name.trim_start_matches("hex-")
     )));
     assert!(calls.contains(&format!(
-        "policy allow network --sandbox {name} localhost:9999"
+        "policy allow network --sandbox {name} agent.example.test:443"
     )));
     // The key reached sbx's store, and nothing else.
     assert_eq!(
@@ -2865,4 +2878,165 @@ async fn a_session_runs_in_its_own_sandbox() {
         _ => None,
     })
     .await;
+}
+
+/// Live, with Docker Sandboxes installed and signed in
+/// (`HEX_LIVE_SBX=1 cargo test -p hexd --test e2e -- --ignored live_sandbox`):
+/// in a worktree, the agent commits but can't change git's config; the
+/// sandbox stops when the session ends and goes when it's removed.
+#[tokio::test]
+#[ignore]
+async fn live_sandbox_commits_in_a_worktree_and_is_cleaned_up() {
+    assert!(
+        std::env::var_os("HEX_LIVE_SBX").is_some(),
+        "set HEX_LIVE_SBX=1"
+    );
+    // Not under the temp folder's root-owned parents in the VM: a folder of
+    // the test's own under the target dir.
+    let base = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("live-sbx");
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let d = start_in(tempfile::tempdir_in(&base).unwrap()).await;
+    let (mut r, mut w) = transport::connect_to(&d.addr).await.unwrap();
+    let root = d.dir.as_ref().unwrap().path().to_path_buf();
+    let main = root.join("main");
+    std::fs::create_dir_all(&main).unwrap();
+    let git = |dir: &std::path::Path, args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .args(["-c", "core.hooksPath=/dev/null"])
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    git(&main, &["init", "-q", "-b", "base"]);
+    std::fs::write(main.join("a"), "a").unwrap();
+    git(&main, &["add", "a"]);
+    git(
+        &main,
+        &[
+            "-c",
+            "user.email=t@t",
+            "-c",
+            "user.name=t",
+            "commit",
+            "-qm",
+            "a",
+        ],
+    );
+    git(
+        &main,
+        &["worktree", "add", "-q", "../wt", "-b", "feat/boxed"],
+    );
+    std::fs::write(
+        main.join(".git/hooks/post-commit"),
+        "#!/bin/sh\necho HOST-HOOK-RAN\n",
+    )
+    .unwrap();
+    let config_before = std::fs::read_to_string(main.join(".git/config")).unwrap();
+
+    send(
+        &mut w,
+        ClientMsg::Spawn {
+            req: 1,
+            spawn: SpawnRequest {
+                spell: "livebox".into(),
+                cwd: Some(root.join("wt")),
+                cols: 100,
+                rows: 30,
+                runtime: hex_protocol::Runtime::Sandbox,
+                ..SpawnRequest::default()
+            },
+        },
+    )
+    .await;
+    let info = expect(&mut r, |m| match m {
+        DaemonMsg::Spawned { req: 1, session } => Some(session),
+        DaemonMsg::Error {
+            req: Some(1),
+            message,
+        } => panic!("{message}"),
+        _ => None,
+    })
+    .await;
+    let name = info.sandbox.clone().unwrap();
+    send(&mut w, ClientMsg::Attach { session: info.id }).await;
+    let mut seen = Vec::new();
+    timeout(Duration::from_secs(180), async {
+        loop {
+            let frame = r.next().await.unwrap().unwrap();
+            if let DaemonMsg::Output { session, data } = transport::decode(&frame).unwrap()
+                && session == info.id
+            {
+                seen.extend(data);
+                if String::from_utf8_lossy(&seen).contains("done:boxed") {
+                    break;
+                }
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("no output: {}", String::from_utf8_lossy(&seen)));
+    let out = String::from_utf8_lossy(&seen).into_owned();
+    assert!(out.contains("config:readonly"), "{out}");
+    assert!(out.contains("hooks:0"), "{out}");
+    assert!(out.contains("commit:ok"), "{out}");
+    assert!(!out.contains("HOST-HOOK-RAN"), "{out}");
+    assert_eq!(
+        std::fs::read_to_string(main.join(".git/config")).unwrap(),
+        config_before
+    );
+    // The commit made inside is on the branch here.
+    let log = git(&main, &["log", "--format=%s", "feat/boxed"]);
+    assert!(log.starts_with("boxed"), "{log}");
+
+    let sbx_state = |name: String| {
+        let out = std::process::Command::new(
+            std::env::var_os("HEX_SBX")
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|| dirs::home_dir().unwrap().join(".docker/sbx/bin/sbx")),
+        )
+        .args(["ls", "--json"])
+        .output()
+        .unwrap();
+        let all: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        all.as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["name"] == name.as_str())
+            .map(|s| s["status"].as_str().unwrap_or_default().to_owned())
+    };
+    send(&mut w, ClientMsg::Kill { session: info.id }).await;
+    let mut stopped = false;
+    for _ in 0..60 {
+        if sbx_state(name.clone()).as_deref() == Some("stopped") {
+            stopped = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    assert!(stopped, "{name} didn't stop: {:?}", sbx_state(name.clone()));
+    send(
+        &mut w,
+        ClientMsg::EndSessions {
+            req: 2,
+            sessions: vec![info.id],
+        },
+    )
+    .await;
+    let mut gone = false;
+    for _ in 0..60 {
+        if sbx_state(name.clone()).is_none() {
+            gone = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    assert!(gone, "{name} wasn't removed");
 }
