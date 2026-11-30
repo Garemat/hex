@@ -1869,30 +1869,33 @@ async fn work_goes_from_planning_to_building() {
         },
     )
     .await;
-    let builder = expect(&mut r, |m| match m {
-        DaemonMsg::Spawned { req: 3, session } => Some(session),
-        DaemonMsg::Error { message, .. } => panic!("{message}"),
-        _ => None,
+    // The builder starts, the work is building, and the planner is ended:
+    // in whatever order they arrive (the planner can exit first).
+    let (mut builder, mut building, mut ended) = (None, None, false);
+    expect(&mut r, |m| {
+        match m {
+            DaemonMsg::Spawned { req: 3, session } => builder = Some(session),
+            DaemonMsg::Error { message, .. } => panic!("{message}"),
+            DaemonMsg::WorkUpdated { work } if work.stage == Stage::Building => {
+                building = Some(work)
+            }
+            DaemonMsg::SessionUpdated { session }
+                if session.id == planner && matches!(session.state, AgentState::Exited { .. }) =>
+            {
+                ended = true
+            }
+            DaemonMsg::SessionRemoved { session } if session == planner => ended = true,
+            _ => {}
+        }
+        (builder.is_some() && building.is_some() && ended).then_some(())
     })
     .await;
+    let (builder, building) = (builder.unwrap(), building.unwrap());
     assert_eq!(
         builder.work.as_ref().map(|t| t.role.as_str()),
         Some("builder")
     );
-    let building = stage_of(&mut r, Stage::Building).await;
     assert_eq!(building.builder, Some(builder.id));
-
-    // The planner was ended.
-    expect(&mut r, |m| match m {
-        DaemonMsg::SessionUpdated { session }
-            if session.id == planner && matches!(session.state, AgentState::Exited { .. }) =>
-        {
-            Some(())
-        }
-        DaemonMsg::SessionRemoved { session } if session == planner => Some(()),
-        _ => None,
-    })
-    .await;
 
     // The ledger tells the story, with the ids to find it all again.
     let plans = root.join("state/plans");
