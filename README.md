@@ -365,9 +365,32 @@ A session that ends on its own (you typed `exit`) isn't brought back.
   in a folder next to the main clone (`~/hex/hex` + `feat/cast` →
   `~/hex/feat-cast`); an *existing branch* opens its worktree, or creates
   one; *no worktree* runs in the main clone or the chosen folder.
-- **Spell** and **runtime** (Docker sandboxes come later).
+- **Spell** and **runtime**: your machine, or a Docker sandbox.
 
 The new session opens in the focused pane if it's empty, otherwise beside it.
+
+### Docker sandboxes
+
+On Linux, with [Docker Sandboxes](https://docs.docker.com/ai/sandboxes/)
+installed (`sbx`, signed in), a session can run in a microVM of its own
+that sees only its project: pick **Docker sandbox** as the runtime. The
+pane header says **sandbox**. Design and reasons: docs/SANDBOX.md.
+
+- It shares the project's repo (and, for a worktree, the main clone's
+  `.git`), with git's config and hooks covered by read-only copies, so
+  nothing inside can make git on your machine run a program.
+- The agent commits inside; hex pushes the commit from your machine (with
+  hex's git workflow on). Opening a PR happens on your machine too.
+- An endpoint key stays in sbx's store: the agent sees a placeholder that
+  sbx swaps for the key on its way out. An endpoint on your machine
+  (`localhost`) is reached as `host.docker.internal`, without a key.
+- A host the sandbox's policy doesn't cover shows as a card on the
+  session: allow it for this session, or not.
+- Its conversation stays on your machine, in hex's state folder, so a
+  restart resumes it; the sandbox stops when the session ends and goes
+  when you remove the session.
+- Teams stay on your machine for now: they call hex's own tools, which a
+  sandbox can't reach yet.
 
 ## Tabs and the grid
 

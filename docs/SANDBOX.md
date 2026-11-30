@@ -1,8 +1,9 @@
 # Sandboxes: running a session in a Docker sandbox
 
-Status: design, 2026-11-30. From tests with `sbx` v0.54.1 on Linux
-(Bazzite, KVM), revised after a Codex second opinion (changes listed at
-the end). Nothing built yet.
+Status: built 2026-11-30 on `release/v0.2` (Linux), from tests with
+`sbx` v0.54.1 on Linux (Bazzite, KVM), revised after a Codex second
+opinion (changes listed at the end). What the build changed or left out
+is in "As built" at the end.
 
 ## The goal
 
@@ -368,3 +369,42 @@ What changed from the first draft:
 - **No `.env` covering.** It was creation-time only, so it gave false
   assurance. A secret in a writable share is visible to the agent.
 - **Linux first.**
+
+## As built (2026-11-30)
+
+Built: steps 1–7 and the cast dialog's choice and the pane's tag from
+step 8. Tested by an end-to-end test with a stand-in `sbx` (shares, the
+guest environment, the key, host push, network cards, stop and remove,
+teams refused) and two opt-in live tests against real `sbx`
+(`HEX_LIVE_SBX=1 cargo test -p hexd --test e2e -- --ignored live_sandbox`):
+a commit in a worktree with git's config unwritable, and Claude Code
+starting from its kit.
+
+Differences from the design, found while building:
+
+- **The launcher is a shell line, not a binary.** `sh -c` inside unsets
+  what the kit set that the tool mustn't use, sets the terminal's size
+  (`stty`) and execs the agent. hexd's side runs as `hexd sandbox-run`
+  in the session's terminal, so creating the sandbox shows there.
+- **Keys.** Real `sbx` doesn't put the placeholder into a sandbox that
+  already exists, and keeps one secret per variable. hex picks the
+  placeholder (`hex-key-<name>`), passes it with `-e`, and replaces its
+  secret on each launch. sbx only swaps keys on requests through its
+  proxy (tested: HTTPS to a public host is swapped, plain HTTP to
+  `host.docker.internal` isn't), so an endpoint on this machine gets no
+  key in a sandbox.
+- **localhost rules** are added without asking: the endpoint is the
+  spell's own, which the user set up.
+- **Pushing after a commit** happens only where hex's git workflow is on
+  for the repo (it's hex-git's step, run from the host without the
+  repo's hooks). A repo that relies on its own post-commit hook to push
+  gets no push from a sandbox.
+- **Publishing** from inside a sandbox (`hex-git pr`) says to publish
+  from the host. Host-side publishing of a sandbox's branch still runs
+  the push checks on the host; running them through `sbx exec` is left
+  for later.
+- **Not built yet:** Settings → Sandboxes (a list with sizes), the pane
+  menu (shell in the sandbox, stop, remove), and a sidebar marker.
+- **Transcript reads** check for links on each path part before reading;
+  a link swapped in between the check and the read isn't caught. Codex's
+  folder walk no longer follows links anywhere.

@@ -159,6 +159,10 @@ back to `last_activity_ms` and 5 minutes.
 - [x] Clearing up: a project heading's menu ends all its sessions (and
       removes its finished plans); a plan's menu removes that piece of
       work and ends its sessions. Its files stay
+- [x] Docker sandboxes (Linux): a session can run in a Docker Sandbox
+      (`sbx`) of its own, sharing only its repo, with git's configuration
+      covered, keys kept in sbx's store, commits pushed from the host and
+      network requests asked about on the session (docs/SANDBOX.md)
 
 **Later**
 
@@ -193,6 +197,7 @@ back to `last_activity_ms` and 5 minutes.
   reviewed, built and verified what), with the sessions to reopen.
 - Plugins: user-added pane-header / terminal buttons and actions (e.g. a
   copy-last-output or paste-snippet button)
-- Docker sandbox runtime (mount worktree + socket)
+- Sandboxes: teams and hex's tools inside them (a narrow broker, not
+  hexd's socket), macOS and Windows, cloud sandboxes (docs/SANDBOX.md)
 - Cross-device manifest sync (folder-based, e.g. OneDrive)
 - SSH runtime
