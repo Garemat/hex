@@ -47,6 +47,26 @@ impl Tool for Claude {
         Adapter::ClaudeHooks
     }
 
+    /// An Anthropic-compatible endpoint (a gateway such as LiteLLM, or a
+    /// local server). The key goes as a bearer token; without one a
+    /// placeholder stands in, so the claude.ai login is never sent to the
+    /// endpoint.
+    fn endpoint(&self, ep: &super::Endpoint<'_>) -> super::Wiring {
+        let mut w = super::Wiring {
+            clear: vec!["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"],
+            ..Default::default()
+        };
+        w.env.push(("ANTHROPIC_BASE_URL".into(), ep.url.into()));
+        w.env.push((
+            "ANTHROPIC_AUTH_TOKEN".into(),
+            ep.key.unwrap_or("hex-no-key").into(),
+        ));
+        if let Some(m) = ep.model {
+            w.env.push(("ANTHROPIC_MODEL".into(), m.into()));
+        }
+        w
+    }
+
     fn resume(&self) -> Resume {
         Resume::Native
     }

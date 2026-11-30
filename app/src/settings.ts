@@ -8,8 +8,9 @@ import { allEfforts, loadProviders, modelSelect, onProviders, provider as provid
 import { ACTIONS, type Action, comboOf, conflicts, defaults, pretty } from "./keys";
 import { h, tilde, toast } from "./ui";
 import { limitsOf } from "./limitsfoot";
+import { customTools } from "./endpoints";
 
-export type Section = "appearance" | "keys" | "gestures" | "layouts" | "usage" | "assistant" | "agents" | "startup";
+export type Section = "appearance" | "keys" | "gestures" | "layouts" | "usage" | "assistant" | "agents" | "tools" | "startup";
 let section: Section = "appearance";
 /** The action waiting for a key press, if any. */
 let capturing: Action | null = null;
@@ -52,6 +53,7 @@ export function openSettings(start?: Section) {
           ["usage", "Usage"],
           ["assistant", "Assistant"],
           ["agents", "Agents"],
+          ["tools", "Custom tools"],
           ["startup", "Startup"],
         ] as [Section, string][]
       ).map(([id, label]) => {
@@ -67,7 +69,7 @@ export function openSettings(start?: Section) {
     const problems = config.problems.length
       ? h("div.problems", { role: "alert" }, h("b", {}, "Problems in your config files"), ...config.problems.map((p) => h("div", {}, p)))
       : null;
-    body.replaceChildren(...[problems, ...(section === "appearance" ? appearance() : section === "keys" ? keyboard() : section === "layouts" ? layouts() : section === "usage" ? usage() : section === "assistant" ? assistant() : section === "agents" ? agentsSection() : section === "startup" ? startup() : gestures())].filter((x): x is HTMLElement => !!x));
+    body.replaceChildren(...[problems, ...(section === "appearance" ? appearance() : section === "keys" ? keyboard() : section === "layouts" ? layouts() : section === "usage" ? usage() : section === "assistant" ? assistant() : section === "agents" ? agentsSection() : section === "tools" ? customTools(() => rerender?.()) : section === "startup" ? startup() : gestures())].filter((x): x is HTMLElement => !!x));
   };
   rerender = render;
 

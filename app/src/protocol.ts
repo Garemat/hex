@@ -172,6 +172,30 @@ export interface SpellInfo {
   installed?: boolean;
   /** The tool it runs ("claude", "codex"), when hex has an adapter for it. */
   tool?: string | null;
+  /** Its program (none: your shell). */
+  cmd?: string | null;
+  /** The custom API it talks to. */
+  endpoint?: Endpoint | null;
+  /** Yours, from spells.toml (not a built-in). */
+  custom?: boolean;
+}
+
+/** A spell's custom endpoint. hex never stores the key, only where to find it. */
+export interface Endpoint {
+  url: string;
+  key_env?: string | null;
+  key_cmd?: string | null;
+  model?: string | null;
+  /** Codex: "responses" (default) or "chat". */
+  wire_api?: string | null;
+}
+
+/** A spell as Settings → Custom tools edits it. */
+export interface SpellEdit {
+  description: string | null;
+  tool: string | null;
+  cmd: string | null;
+  endpoint: Endpoint | null;
 }
 
 /** A team a session can start as: a lead with agents on their own models. */

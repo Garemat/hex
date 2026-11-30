@@ -373,6 +373,50 @@ pub trait Tool: Send + Sync {
     }
     /// Add `text` to its instructions in `args` (a launch's arguments).
     fn add_instructions(&self, _args: &mut Vec<String>, _text: &str) {}
+    /// How to point it at a custom endpoint (a spell's `[endpoint]`). By
+    /// default, the variables OpenAI-compatible CLIs read.
+    fn endpoint(&self, ep: &Endpoint<'_>) -> Wiring {
+        openai_wiring(ep)
+    }
+}
+
+/// A spell's custom endpoint, its key already looked up.
+#[derive(Debug, Clone, Copy)]
+pub struct Endpoint<'a> {
+    pub url: &'a str,
+    pub key: Option<&'a str>,
+    pub model: Option<&'a str>,
+    /// Codex's `wire_api` ("responses", "chat").
+    pub wire_api: Option<&'a str>,
+}
+
+/// What a launch adds to reach an endpoint.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Wiring {
+    pub args: Vec<String>,
+    pub env: Vec<(String, String)>,
+    /// Inherited variables to drop, so a key meant for the vendor's own
+    /// service never goes to the endpoint.
+    pub clear: Vec<&'static str>,
+}
+
+/// The variables OpenAI-compatible CLIs read (the official SDKs, aider,
+/// llm, …); for a shell, every tool started in it.
+pub fn openai_wiring(ep: &Endpoint<'_>) -> Wiring {
+    let mut w = Wiring {
+        clear: vec!["OPENAI_API_KEY"],
+        ..Wiring::default()
+    };
+    for k in ["OPENAI_BASE_URL", "OPENAI_API_BASE"] {
+        w.env.push((k.into(), ep.url.into()));
+    }
+    if let Some(key) = ep.key {
+        w.env.push(("OPENAI_API_KEY".into(), key.into()));
+    }
+    if let Some(m) = ep.model {
+        w.env.push(("OPENAI_MODEL".into(), m.into()));
+    }
+    w
 }
 
 /// How the project's AGENTS.md reaches a tool started in a folder.

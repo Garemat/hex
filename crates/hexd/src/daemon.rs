@@ -19,7 +19,7 @@ use tokio::{
 };
 
 pub struct Daemon {
-    pub(crate) spells: Spells,
+    spells: parking_lot::RwLock<Arc<Spells>>,
     /// Pieces of work (plan, review, build) and their stages.
     pub(crate) works: works::Works,
     /// Agents and teams; reloaded when Settings changes an agent.
@@ -96,13 +96,18 @@ fn unknown_request(frame: &[u8], error: &str) -> DaemonMsg {
 }
 
 impl Daemon {
+    /// The spells as loaded now (Settings can change them).
+    pub(crate) fn spells(&self) -> Arc<Spells> {
+        self.spells.read().clone()
+    }
+
     /// Start the daemon, bringing back the previous hexd's sessions. Must run
     /// inside the tokio runtime.
     pub fn new(spells: Spells, socket_addr: String) -> Arc<Self> {
         let (events, _) = broadcast::channel(256);
         let (manifest, saved) = restore::Manifest::load();
         let daemon = Arc::new(Self {
-            spells,
+            spells: parking_lot::RwLock::new(Arc::new(spells)),
             works: works::Works::load(),
             teams: parking_lot::RwLock::new(teams::Teams::load()),
             assistant: crate::assistant::Assistant::new(socket_addr.clone()),
@@ -137,7 +142,8 @@ impl Daemon {
     /// Respawn saved sessions under their old ids.
     fn restore(&self, saved: &[Saved]) {
         for s in saved {
-            let Some(spell) = self.spells.get(&s.spell) else {
+            let spells = self.spells();
+            let Some(spell) = spells.get(&s.spell) else {
                 tracing::warn!(id = %s.id, spell = %s.spell, "not restoring: spell is gone");
                 continue;
             };
@@ -358,7 +364,7 @@ impl Daemon {
             let sessions = self.all_sessions();
             let mut changed = false;
             for tool in crate::adapters::all() {
-                if tool.limits().is_none() || !self.spells.has_tool(tool.id()) {
+                if tool.limits().is_none() || !self.spells().has_tool(tool.id()) {
                     continue;
                 }
                 let last = self.limits.checked_ms(tool.id());
@@ -398,7 +404,7 @@ impl Daemon {
                     continue;
                 }
                 let cmd = self
-                    .spells
+                    .spells()
                     .for_tool(tool.id())
                     .and_then(|s| s.def.cmd.clone())
                     .unwrap_or_else(|| tool.program().to_owned());
@@ -450,7 +456,7 @@ impl Daemon {
         let Some(team) = spawn.team.clone() else {
             return Ok(Vec::new());
         };
-        let tool = self.spells.get(&spawn.spell).and_then(|s| s.tool());
+        let tool = self.spells().get(&spawn.spell).and_then(|s| s.tool());
         let folder = spawn
             .cwd
             .clone()
@@ -515,7 +521,7 @@ impl Daemon {
             }
         };
         let cmd = self
-            .spells
+            .spells()
             .for_tool(tool.id())
             .and_then(|s| s.def.cmd.clone())
             .unwrap_or_else(|| tool.program().to_owned());
@@ -565,8 +571,8 @@ impl Daemon {
         if spawn.spell.trim().is_empty() {
             spawn.spell = self.default_spell_name(spawn.team.is_some())?;
         }
-        let spell = self
-            .spells
+        let spells = self.spells();
+        let spell = spells
             .get(&spawn.spell)
             .ok_or_else(|| format!("unknown spell '{}'", spawn.spell))?;
         let plan_team = new_work && spawn.team.as_deref() == Some("plan");
@@ -743,13 +749,32 @@ impl Daemon {
                 sessions: self.list(),
             }),
             ClientMsg::ListSpells => reply(DaemonMsg::Spells {
-                spells: self.spells.infos(),
+                req: None,
+                spells: self.spells().infos(),
                 teams: self.teams.read().infos(),
             }),
+            ClientMsg::SaveSpell { req, name, spell } => {
+                let saved =
+                    crate::spells::save(&name, spell.as_ref()).and_then(|()| crate::spells::load());
+                reply(match saved {
+                    Ok(loaded) => {
+                        *self.spells.write() = Arc::new(loaded);
+                        DaemonMsg::Spells {
+                            req: Some(req),
+                            spells: self.spells().infos(),
+                            teams: self.teams.read().infos(),
+                        }
+                    }
+                    Err(e) => DaemonMsg::Error {
+                        req: Some(req),
+                        message: format!("couldn't save the spell: {e:#}"),
+                    },
+                })
+            }
             ClientMsg::RefreshLimits => self.read_limits.notify_one(),
             ClientMsg::ListProviders { req } => reply(DaemonMsg::Providers {
                 req,
-                providers: crate::adapters::providers(&self.spells),
+                providers: crate::adapters::providers(&self.spells()),
             }),
             ClientMsg::ListAgents { req } => reply(DaemonMsg::Agents {
                 req,

@@ -507,6 +507,53 @@ pub struct SpellInfo {
     /// The tool it runs ("claude", "codex"), when hex has an adapter for it.
     #[serde(default)]
     pub tool: Option<String>,
+    /// Its program (`None`: the user's shell).
+    #[serde(default)]
+    pub cmd: Option<String>,
+    /// The custom endpoint it talks to.
+    #[serde(default)]
+    pub endpoint: Option<Endpoint>,
+    /// It's one of the user's, in spells.toml (not a built-in).
+    #[serde(default)]
+    pub custom: bool,
+}
+
+/// A spell's custom endpoint (`[spells.<name>.endpoint]`): an Anthropic- or
+/// OpenAI-compatible API the tool is pointed at. hex never stores the key:
+/// it's read at each launch from a variable or a command's output, and
+/// goes only to that session.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Endpoint {
+    /// Base URL ("https://llm.example.com/v1", "http://localhost:11434").
+    pub url: String,
+    /// The environment variable (where hexd runs) holding the key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_env: Option<String>,
+    /// A command printing the key (`secret-tool lookup …`, `op read …`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_cmd: Option<String>,
+    /// The model to use unless one is picked at launch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Codex only: the API it speaks, "responses" (default) or "chat".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wire_api: Option<String>,
+}
+
+/// A spell as Settings edits it; keys it doesn't cover (args, env, …) are
+/// kept as they are in spells.toml.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpellEdit {
+    #[serde(default)]
+    pub description: Option<String>,
+    /// "claude", "codex", or `None` for another program (`cmd`) or the
+    /// shell (no `cmd`).
+    #[serde(default)]
+    pub tool: Option<String>,
+    #[serde(default)]
+    pub cmd: Option<String>,
+    #[serde(default)]
+    pub endpoint: Option<Endpoint>,
 }
 
 fn yes() -> bool {
@@ -977,6 +1024,13 @@ pub enum ClientMsg {
     ListAgents {
         req: u64,
     },
+    /// Add or change the user's spell `name` in spells.toml, or with `None`
+    /// remove it. Answered with `Spells`.
+    SaveSpell {
+        req: u64,
+        name: String,
+        spell: Option<SpellEdit>,
+    },
     /// Change agent `name` in agents.toml, or with `None` reset it to hex's
     /// own (removing one of the user's). Answered with `Agents`.
     SaveAgent {
@@ -1049,6 +1103,9 @@ pub enum DaemonMsg {
         sessions: Vec<SessionInfo>,
     },
     Spells {
+        /// Set when answering `SaveSpell`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        req: Option<u64>,
         spells: Vec<SpellInfo>,
         #[serde(default)]
         teams: Vec<TeamInfo>,
@@ -1213,6 +1270,7 @@ impl DaemonMsg {
             | DaemonMsg::Created { req, .. }
             | DaemonMsg::WorktreeReady { req, .. } => Some(*req),
             DaemonMsg::Error { req, .. } => *req,
+            DaemonMsg::Spells { req, .. } => *req,
             _ => None,
         }
     }

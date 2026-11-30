@@ -1031,7 +1031,7 @@ async fn teams_launch_and_save_plans() {
 
     send(&mut w, ClientMsg::ListSpells).await;
     let (spells, teams) = expect(&mut r, |m| match m {
-        DaemonMsg::Spells { spells, teams } => Some((spells, teams)),
+        DaemonMsg::Spells { spells, teams, .. } => Some((spells, teams)),
         _ => None,
     })
     .await;
@@ -2484,4 +2484,76 @@ async fn built_work_is_published_as_a_draft_pr() {
         "{body}"
     );
     drop(d);
+}
+
+/// Settings saves a custom tool to spells.toml, hexd picks it up straight
+/// away, and its session gets the endpoint and the key (looked up at
+/// launch, never stored).
+#[tokio::test]
+async fn custom_endpoints_are_saved_and_reach_the_session() {
+    let d = start().await;
+    let (mut r, mut w) = transport::connect_to(&d.addr).await.unwrap();
+    let root = d.dir.as_ref().unwrap().path().to_path_buf();
+
+    let edit = hex_protocol::SpellEdit {
+        description: Some("env against a local server".into()),
+        tool: None,
+        cmd: Some("env".into()),
+        endpoint: Some(hex_protocol::Endpoint {
+            url: "http://localhost:9/v1".into(),
+            key_cmd: Some("printf sk-e2e; printf -- -key".into()),
+            model: Some("local-model".into()),
+            ..Default::default()
+        }),
+    };
+    send(
+        &mut w,
+        ClientMsg::SaveSpell {
+            req: 7,
+            name: "local".into(),
+            spell: Some(edit.clone()),
+        },
+    )
+    .await;
+    let spells = expect(&mut r, |m| match m {
+        DaemonMsg::Spells {
+            req: Some(7),
+            spells,
+            ..
+        } => Some(spells),
+        DaemonMsg::Error { message, .. } => panic!("{message}"),
+        _ => None,
+    })
+    .await;
+    let local = spells.iter().find(|s| s.name == "local").expect("saved");
+    assert!(local.custom);
+    assert_eq!(local.endpoint, edit.endpoint);
+    let file = std::fs::read_to_string(root.join("hex/spells.toml")).unwrap();
+    assert!(!file.contains("sk-e2e-key"), "the key is never written");
+
+    let id = spawn(&mut r, &mut w, 8, "local", &root).await;
+    send(
+        &mut w,
+        ClientMsg::Attach {
+            session: id,
+        },
+    )
+    .await;
+    expect_output(&mut r, id, "OPENAI_BASE_URL=http://localhost:9/v1").await;
+    send(
+        &mut w,
+        ClientMsg::Attach {
+            session: id,
+        },
+    )
+    .await;
+    expect_output(&mut r, id, "OPENAI_API_KEY=sk-e2e-key").await;
+    send(
+        &mut w,
+        ClientMsg::Attach {
+            session: id,
+        },
+    )
+    .await;
+    expect_output(&mut r, id, "OPENAI_MODEL=local-model").await;
 }

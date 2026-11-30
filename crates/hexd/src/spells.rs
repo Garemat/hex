@@ -8,7 +8,15 @@
 //! adapter = "claude-hooks"
 //! env = { ANTHROPIC_BASE_URL = "http://localhost:11434" }
 //! resume = "claude"   # how it comes back after a restart (see `Resume`)
+//!
+//! [spells.work-gpt]       # Codex against a company endpoint
+//! cmd = "codex"
+//! endpoint = { url = "https://llm.example.com/v1", key_cmd = "secret-tool lookup hex work-gpt", model = "gpt-5" }
 //! ```
+//!
+//! An `endpoint` points the tool at another API (see
+//! [`crate::adapters::Tool::endpoint`]); its key is looked up at each launch
+//! and given only to that session.
 
 use anyhow::Context;
 use hex_protocol::SpellInfo;
@@ -87,6 +95,9 @@ pub struct SpellDef {
     pub model_args: Option<Vec<String>>,
     pub effort_args: Option<Vec<String>>,
     pub prompt_args: Option<Vec<String>>,
+    /// A custom API for the tool to talk to.
+    #[serde(default)]
+    pub endpoint: Option<hex_protocol::Endpoint>,
 }
 
 /// What to start a session with, beyond the spell itself.
@@ -261,6 +272,19 @@ impl Spell {
     }
 
     pub fn command(&self, launch: Launch, options: &Options) -> anyhow::Result<CommandBuilder> {
+        let wiring = self.endpoint_wiring()?;
+        // The endpoint's model, unless one was picked.
+        let defaulted;
+        let options = match self.def.endpoint.as_ref().and_then(|e| e.model.as_ref()) {
+            Some(m) if options.model.is_none() && self.option_template("model").is_some() => {
+                defaulted = Options {
+                    model: Some(m.clone()),
+                    ..options.clone()
+                };
+                &defaulted
+            }
+            _ => options,
+        };
         let extra = self.option_args(options).map_err(anyhow::Error::msg)?;
         let mut cmd = match &self.def.cmd {
             Some(program) => {
@@ -271,6 +295,9 @@ impl Spell {
                     cmd.args(&pick);
                 }
                 cmd.args(&self.def.args);
+                if let Some(w) = &wiring {
+                    cmd.args(&w.args);
+                }
                 if !first {
                     cmd.args(&pick);
                 }
@@ -286,8 +313,199 @@ impl Spell {
         for (k, v) in &self.def.env {
             cmd.env(k, v);
         }
+        if let Some(w) = wiring {
+            for k in w.clear {
+                cmd.env_remove(k);
+            }
+            for (k, v) in w.env {
+                cmd.env(k, v);
+            }
+        }
         Ok(cmd)
     }
+
+    /// What reaching its endpoint takes, the key looked up now.
+    fn endpoint_wiring(&self) -> anyhow::Result<Option<crate::adapters::Wiring>> {
+        let Some(ep) = &self.def.endpoint else {
+            return Ok(None);
+        };
+        let key = endpoint_key(ep)?;
+        let e = crate::adapters::Endpoint {
+            url: &ep.url,
+            key: key.as_deref(),
+            model: ep.model.as_deref(),
+            wire_api: ep.wire_api.as_deref(),
+        };
+        Ok(Some(match self.tool() {
+            Some(tool) => tool.endpoint(&e),
+            None => crate::adapters::openai_wiring(&e),
+        }))
+    }
+}
+
+/// An endpoint's key, from its variable or command. It's never written
+/// anywhere or put in an error message.
+fn endpoint_key(ep: &hex_protocol::Endpoint) -> anyhow::Result<Option<String>> {
+    let set = |v: &Option<String>| {
+        v.as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+    };
+    if let Some(name) = set(&ep.key_env) {
+        return match std::env::var(&name) {
+            Ok(key) if !key.trim().is_empty() => Ok(Some(key.trim().to_owned())),
+            _ => anyhow::bail!(
+                "the endpoint's key variable {name} isn't set for hexd (it takes your login shell's variables when it starts, so restart hexd after setting it, or use a key command)"
+            ),
+        };
+    }
+    if let Some(line) = set(&ep.key_cmd) {
+        let mut cmd = if cfg!(windows) {
+            let mut c = std::process::Command::new("cmd");
+            c.args(["/C", &line]);
+            c
+        } else {
+            let mut c = std::process::Command::new("sh");
+            c.args(["-c", &line]);
+            c
+        };
+        let out = cmd
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output()
+            .with_context(|| format!("running the endpoint's key command `{line}`"))?;
+        anyhow::ensure!(
+            out.status.success(),
+            "the endpoint's key command `{line}` failed ({})",
+            out.status
+        );
+        let key = String::from_utf8(out.stdout)
+            .unwrap_or_default()
+            .trim()
+            .to_owned();
+        anyhow::ensure!(
+            !key.is_empty(),
+            "the endpoint's key command `{line}` printed nothing"
+        );
+        return Ok(Some(key));
+    }
+    Ok(None)
+}
+
+/// hex's own spells, which Settings doesn't replace or remove.
+const BUILT_IN: &[&str] = &["claude", "codex", "shell"];
+
+/// Add or change the user's spell `name` in spells.toml (keeping the keys
+/// Settings doesn't edit, and the file's comments), or remove it.
+pub fn save(name: &str, edit: Option<&hex_protocol::SpellEdit>) -> anyhow::Result<()> {
+    let path = config_path().ok_or_else(|| anyhow::anyhow!("no config folder"))?;
+    save_to(&path, name, edit)
+}
+
+fn save_to(
+    path: &std::path::Path,
+    name: &str,
+    edit: Option<&hex_protocol::SpellEdit>,
+) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        !name.is_empty()
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'),
+        "spell names are letters, digits, - and _"
+    );
+    anyhow::ensure!(
+        !BUILT_IN.contains(&name),
+        "{name} is one of hex's own; pick another name"
+    );
+    let text = std::fs::read_to_string(path).unwrap_or_default();
+    let mut doc: toml_edit::DocumentMut = text
+        .parse()
+        .with_context(|| format!("parsing {}", path.display()))?;
+    if !doc.contains_key("spells") {
+        let mut t = toml_edit::Table::new();
+        t.set_implicit(true);
+        doc.insert("spells", toml_edit::Item::Table(t));
+    }
+    let spells = doc["spells"]
+        .as_table_mut()
+        .ok_or_else(|| anyhow::anyhow!("[spells] in {} isn't a table", path.display()))?;
+    match edit {
+        None => {
+            spells.remove(name);
+        }
+        Some(edit) => {
+            let ep = edit.endpoint.as_ref();
+            if let Some(ep) = ep {
+                let url = ep.url.trim();
+                anyhow::ensure!(
+                    url.starts_with("http://") || url.starts_with("https://"),
+                    "the endpoint's URL starts with http:// or https://"
+                );
+                anyhow::ensure!(
+                    ep.key_env.is_none() || ep.key_cmd.is_none(),
+                    "give the key as a variable or a command, not both"
+                );
+            }
+            let cmd = match edit.tool.as_deref() {
+                Some(t @ ("claude" | "codex")) => Some(
+                    edit.cmd
+                        .clone()
+                        .filter(|c| !c.trim().is_empty())
+                        .unwrap_or_else(|| t.to_owned()),
+                ),
+                Some(t) => anyhow::bail!("hex doesn't know the tool {t}"),
+                None => edit.cmd.clone().filter(|c| !c.trim().is_empty()),
+            };
+            if !spells.contains_key(name) {
+                spells.insert(name, toml_edit::Item::Table(toml_edit::Table::new()));
+            }
+            let t = spells[name]
+                .as_table_like_mut()
+                .ok_or_else(|| anyhow::anyhow!("spells.{name} isn't a table"))?;
+            let mut put = |k: &str, v: Option<String>| match v.filter(|v| !v.trim().is_empty()) {
+                Some(v) => {
+                    t.insert(k, toml_edit::value(v.trim()));
+                }
+                None => {
+                    t.remove(k);
+                }
+            };
+            put("description", edit.description.clone());
+            put("cmd", cmd);
+            // A wrapper named something else still says which tool it runs.
+            put("tool", edit.tool.clone());
+            match ep {
+                Some(ep) => {
+                    let mut it = toml_edit::InlineTable::new();
+                    it.insert("url", ep.url.trim().into());
+                    for (k, v) in [
+                        ("key_env", &ep.key_env),
+                        ("key_cmd", &ep.key_cmd),
+                        ("model", &ep.model),
+                        ("wire_api", &ep.wire_api),
+                    ] {
+                        if let Some(v) = v.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+                            it.insert(k, v.into());
+                        }
+                    }
+                    t.insert("endpoint", toml_edit::Item::Value(it.into()));
+                }
+                None => {
+                    t.remove("endpoint");
+                }
+            }
+        }
+    }
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let out = doc.to_string();
+    // Check it still loads before replacing the file.
+    toml::from_str::<SpellsFile>(&out).context("the result wouldn't load")?;
+    std::fs::write(path, out)?;
+    Ok(())
 }
 
 pub struct Spells(Vec<Spell>);
@@ -340,6 +558,9 @@ impl Spells {
                 teams: crate::teams::supports(s.tool_id()),
                 tool: s.tool_id().map(str::to_owned),
                 installed: s.installed(),
+                cmd: s.def.cmd.clone(),
+                endpoint: s.def.endpoint.clone(),
+                custom: !BUILT_IN.contains(&s.name.as_str()),
             })
             .collect()
     }
@@ -368,6 +589,7 @@ fn defaults() -> Vec<Spell> {
                 model_args: None,
                 effort_args: None,
                 prompt_args: None,
+                endpoint: None,
             },
         },
         Spell {
@@ -385,6 +607,7 @@ fn defaults() -> Vec<Spell> {
                 model_args: None,
                 effort_args: None,
                 prompt_args: None,
+                endpoint: None,
             },
         },
         Spell {
@@ -402,6 +625,7 @@ fn defaults() -> Vec<Spell> {
                 model_args: None,
                 effort_args: None,
                 prompt_args: None,
+                endpoint: None,
             },
         },
     ]
@@ -625,5 +849,162 @@ mod tests {
         assert!(args("shell", new).is_empty());
         assert_eq!(spells.get("shell").unwrap().resume(), Resume::Rerun);
         assert_eq!(spells.get("wrapped").unwrap().tool_id(), Some("claude"));
+    }
+
+    fn ep_spells(toml: &str) -> Spells {
+        merge(defaults(), toml::from_str(toml).unwrap())
+    }
+
+    fn env_of(cmd: &CommandBuilder, k: &str) -> Option<String> {
+        cmd.get_env(k).map(|v| v.to_string_lossy().into_owned())
+    }
+
+    fn argv_of(cmd: &CommandBuilder) -> Vec<String> {
+        cmd.get_argv()
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    #[test]
+    fn endpoints_are_wired_per_tool() {
+        let spells = ep_spells(
+            r#"
+            [spells.gw]
+            cmd = "claude"
+            endpoint = { url = "https://gw.example/anthropic", model = "big" }
+            [spells.gpt]
+            cmd = "codex"
+            endpoint = { url = "https://llm.example/v1", key_cmd = "echo sk-test", wire_api = "chat" }
+            [spells.term]
+            endpoint = { url = "http://localhost:8080/v1", key_cmd = "printf ' sk-shell\n'" }
+            "#,
+        );
+        let new = Launch::New { id: "u1" };
+        let none = Options::default();
+
+        let c = spells.get("gw").unwrap().command(new, &none).unwrap();
+        assert_eq!(
+            env_of(&c, "ANTHROPIC_BASE_URL").as_deref(),
+            Some("https://gw.example/anthropic")
+        );
+        // No key: a placeholder, so the claude.ai login never goes there.
+        assert_eq!(
+            env_of(&c, "ANTHROPIC_AUTH_TOKEN").as_deref(),
+            Some("hex-no-key")
+        );
+        assert_eq!(env_of(&c, "ANTHROPIC_MODEL").as_deref(), Some("big"));
+        assert_eq!(env_of(&c, "ANTHROPIC_API_KEY"), None);
+        // The endpoint's model unless one is picked.
+        assert_eq!(
+            argv_of(&c),
+            ["claude", "--session-id", "u1", "--model", "big"]
+        );
+        let picked = Options {
+            model: Some("small".into()),
+            ..Options::default()
+        };
+        let c = spells.get("gw").unwrap().command(new, &picked).unwrap();
+        assert!(argv_of(&c).ends_with(&["--model".into(), "small".into()]));
+
+        if cfg!(unix) {
+            let c = spells.get("gpt").unwrap().command(new, &none).unwrap();
+            assert_eq!(
+                argv_of(&c),
+                [
+                    "codex",
+                    "-c",
+                    r#"model_providers.hex-endpoint={ name = "hex endpoint", base_url = "https://llm.example/v1", wire_api = "chat", env_key = "HEX_ENDPOINT_KEY" }"#,
+                    "-c",
+                    r#"model_provider="hex-endpoint""#,
+                ]
+            );
+            // The key travels in the environment, never the arguments.
+            assert_eq!(env_of(&c, "HEX_ENDPOINT_KEY").as_deref(), Some("sk-test"));
+            assert_eq!(env_of(&c, "OPENAI_API_KEY"), None);
+
+            let c = spells.get("term").unwrap().command(new, &none).unwrap();
+            assert_eq!(
+                env_of(&c, "OPENAI_BASE_URL").as_deref(),
+                Some("http://localhost:8080/v1")
+            );
+            assert_eq!(env_of(&c, "OPENAI_API_KEY").as_deref(), Some("sk-shell"));
+        }
+    }
+
+    #[test]
+    fn a_missing_key_stops_the_launch_without_showing_it() {
+        let spells = ep_spells(
+            r#"
+            [spells.a]
+            cmd = "codex"
+            endpoint = { url = "https://x.example", key_env = "HEX_TEST_SURELY_UNSET_KEY" }
+            [spells.b]
+            cmd = "codex"
+            endpoint = { url = "https://x.example", key_cmd = "exit 3" }
+            "#,
+        );
+        let new = Launch::New { id: "u1" };
+        let e = spells
+            .get("a")
+            .unwrap()
+            .command(new, &Options::default())
+            .unwrap_err();
+        assert!(e.to_string().contains("HEX_TEST_SURELY_UNSET_KEY"), "{e}");
+        if cfg!(unix) {
+            let e = spells
+                .get("b")
+                .unwrap()
+                .command(new, &Options::default())
+                .unwrap_err();
+            assert!(e.to_string().contains("failed"), "{e}");
+        }
+    }
+
+    #[test]
+    fn settings_edits_a_spell_and_keeps_the_rest_of_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("spells.toml");
+        std::fs::write(
+            &path,
+            "# mine\n[spells.gpt]\ncmd = \"codex\"\nargs = [\"--full-auto\"] # keep\n",
+        )
+        .unwrap();
+        let edit = hex_protocol::SpellEdit {
+            description: Some("Work GPT".into()),
+            tool: Some("codex".into()),
+            cmd: None,
+            endpoint: Some(hex_protocol::Endpoint {
+                url: "https://llm.example/v1".into(),
+                key_cmd: Some("secret-tool lookup hex gpt".into()),
+                model: Some("gpt-5".into()),
+                ..Default::default()
+            }),
+        };
+        save_to(&path, "gpt", Some(&edit)).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.starts_with("# mine"), "{text}");
+        assert!(text.contains("# keep"), "{text}");
+        let loaded = ep_spells(&text);
+        let s = loaded.get("gpt").unwrap();
+        assert_eq!(s.def.args, ["--full-auto"]);
+        assert_eq!(s.tool_id(), Some("codex"));
+        assert_eq!(s.def.endpoint, edit.endpoint);
+        assert_eq!(s.def.description.as_deref(), Some("Work GPT"));
+
+        assert!(
+            save_to(&path, "claude", Some(&edit)).is_err(),
+            "built-ins stay"
+        );
+        let mut bad = edit.clone();
+        bad.endpoint.as_mut().unwrap().url = "llm.example".into();
+        assert!(save_to(&path, "gpt", Some(&bad)).is_err());
+
+        save_to(&path, "gpt", None).unwrap();
+        assert!(
+            ep_spells(&std::fs::read_to_string(&path).unwrap())
+                .get("gpt")
+                .is_none()
+        );
     }
 }

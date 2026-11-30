@@ -23,6 +23,7 @@ serde.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["process", "io-std"] }
 toml.workspace = true
+toml_edit = "0.25"
 regex = "1"
 jiff = "0.2"
 tracing.workspace = true

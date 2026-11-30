@@ -352,6 +352,24 @@ impl DaemonClient {
         }
     }
 
+    pub async fn save_spell(
+        &self,
+        name: String,
+        spell: Option<hex_protocol::SpellEdit>,
+    ) -> Result<Vec<hex_protocol::SpellInfo>, String> {
+        match self
+            .request(Duration::from_secs(10), |req| ClientMsg::SaveSpell {
+                req,
+                name,
+                spell,
+            })
+            .await?
+        {
+            DaemonMsg::Spells { spells, .. } => Ok(spells),
+            other => Err(unexpected(&other)),
+        }
+    }
+
     pub async fn read_plan(&self, folder: PathBuf, revision: u32) -> Result<String, String> {
         match self
             .request(Duration::from_secs(10), |req| ClientMsg::ReadPlan {

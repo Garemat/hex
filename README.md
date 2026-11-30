@@ -97,10 +97,14 @@ to turn this off. Daemon logs go to
 cd app && npm run bundle
 ```
 
-builds `hexd` and `hex-hook` in release mode, bundles them inside the app,
-and writes installers for the current platform to `target/release/bundle/`.
-Pushing a `v*` tag does the same for every platform in GitHub Actions and
-attaches the results to a draft release.
+builds `hexd`, `hex-hook` and `hex-git` in release mode, bundles them inside
+the app, and writes installers for the current platform to
+`target/release/bundle/`. Pushing a `v*` tag does the same for every platform
+in GitHub Actions (`.github/workflows/release.yml`: Linux AppImage, deb and
+rpm; macOS on Apple silicon; Windows msi and exe) and attaches the results to
+a draft release. Running the workflow by hand (Actions → Release → Run
+workflow) makes a draft named after the version and run number. The builds
+aren't code-signed yet.
 
 ## Tracking agent state
 
@@ -246,7 +250,7 @@ globally. It never prints, never fails and gives up after 500ms.
 
 ## Spells
 
-Built-in spells are `claude` and `shell`. Add or override spells in
+Built-in spells are `claude`, `codex` and `shell`. Add or override spells in
 `~/.config/hex/spells.toml` (`%APPDATA%\hex\spells.toml` on Windows,
 `~/Library/Application Support/hex/spells.toml` on macOS):
 
@@ -260,8 +264,7 @@ adapter = "claude-hooks"
 [spells.local]
 description = "Claude Code against a local model server"
 cmd = "claude"
-adapter = "claude-hooks"
-env = { ANTHROPIC_BASE_URL = "http://localhost:11434" }
+endpoint = { url = "http://localhost:11434" }
 
 [spells.aider]
 cmd = "aider"
@@ -277,6 +280,35 @@ prints, then, once it has been quiet for `idle_after_ms`, **Needs you** if one
 of the last lines on screen looks like a question (y/n prompts, "Allow …?",
 "Do you want to …?" by default, or your own `attention` patterns), else
 **Idle**. Set `adapter = "none"` to turn tracking off for a spell.
+
+### Custom endpoints
+
+Settings → Custom tools (or an `endpoint` in spells.toml) points a tool at
+another API: a company gateway, a local model server, any OpenAI- or
+Anthropic-compatible endpoint.
+
+```toml
+[spells.work-gpt]
+cmd = "codex"
+endpoint = { url = "https://llm.example.com/v1", key_cmd = "secret-tool lookup hex work-gpt", model = "gpt-5" }
+
+[spells.llm-shell]            # no cmd: your shell
+endpoint = { url = "http://localhost:8080/v1", key_env = "LOCAL_LLM_KEY" }
+```
+
+| Runs | What hex sets |
+| --- | --- |
+| Claude Code | `ANTHROPIC_BASE_URL`, the key as `ANTHROPIC_AUTH_TOKEN` (a placeholder when there's none, so your claude.ai login never goes to the endpoint), `ANTHROPIC_MODEL` |
+| Codex | A provider of its own (`-c model_providers.hex-endpoint={…}`, `model_provider`), `wire_api = "responses"` unless you say `"chat"`; the key in `HEX_ENDPOINT_KEY`, which the provider names |
+| Your shell, or any other program | `OPENAI_BASE_URL`, `OPENAI_API_BASE`, `OPENAI_API_KEY`, `OPENAI_MODEL`, which the OpenAI SDKs, aider, llm and most other CLIs read |
+
+The vendor's own key variables (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`) are
+dropped from such a session so they never reach the endpoint. hex doesn't
+store the key: `key_env` names a variable (hexd takes your login shell's
+variables when it starts) and `key_cmd` a command that prints it (a keyring,
+a password manager). It's looked up at each launch, given only to that
+session's environment, and never written to a file or an error message. The
+endpoint's `model` is used unless you pick one when you start the session.
 
 ### Restarts and reboots
 

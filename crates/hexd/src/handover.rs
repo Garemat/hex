@@ -187,13 +187,13 @@ impl Daemon {
         team: bool,
         to: Option<&str>,
     ) -> Result<&'static dyn Tool, String> {
-        let current = self.spells.get(&info.spell).and_then(|s| s.tool_id());
+        let current = self.spells().get(&info.spell).and_then(|s| s.tool_id());
         if let Some(id) = to.filter(|t| !t.is_empty()) {
             let tool = crate::adapters::get(id).ok_or_else(|| format!("hex doesn't know {id}"))?;
             if Some(tool.id()) == current {
                 return Err(format!("It's already on {}.", tool.name()));
             }
-            if !self.spells.has_tool(id) {
+            if !self.spells().has_tool(id) {
                 return Err(format!(
                     "{} isn't installed where hex can find it.",
                     tool.name()
@@ -400,7 +400,8 @@ impl Daemon {
         info: &SessionInfo,
         options: &crate::spells::Options,
     ) -> Result<(), String> {
-        let spell = self.spells.get(&info.spell).ok_or("its spell is gone")?;
+        let spells = self.spells();
+        let spell = spells.get(&info.spell).ok_or("its spell is gone")?;
         let resume = match spell.resume() {
             crate::spells::Resume::Native => spell
                 .tool()

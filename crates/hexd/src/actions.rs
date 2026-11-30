@@ -109,13 +109,13 @@ impl Daemon {
     pub(crate) fn route(&self, need: &routing::Need) -> Option<routing::Route> {
         self.router
             .route(&routing::Settings::load(), &self.limits, need, |t| {
-                self.spells.has_tool(t)
+                self.spells().has_tool(t)
             })
     }
 
     /// The installed spell that runs `tool`.
     pub(crate) fn spell_of(&self, tool: &dyn crate::adapters::Tool) -> Option<String> {
-        self.spells
+        self.spells()
             .for_tool(tool.id())
             .filter(|s| s.installed())
             .map(|s| s.name.clone())
@@ -123,7 +123,7 @@ impl Daemon {
 
     /// The first spell in the order that can do it, limits aside.
     fn first_spell_name(&self, teams: bool) -> Result<String, String> {
-        self.spells
+        self.spells()
             .default_spell(teams)
             .map(|s| s.name.clone())
             .ok_or_else(|| {
@@ -221,7 +221,7 @@ impl Daemon {
     /// For a spell that was named (so not routed): its tool is near its
     /// limit.
     fn limit_warning(&self, spell: &str) -> Option<String> {
-        let tool = self.spells.get(spell)?.tool()?;
+        let tool = self.spells().get(spell)?.tool()?;
         self.router.warning(
             &routing::Settings::load(),
             &self.limits,
@@ -265,7 +265,7 @@ impl Daemon {
             return spell;
         };
         let tool = r.answered(&self.router, picked);
-        let current = self.spells.get(&spell).and_then(|s| s.tool_id());
+        let current = self.spells().get(&spell).and_then(|s| s.tool_id());
         if current == Some(tool.id()) {
             return spell;
         }
@@ -274,10 +274,10 @@ impl Daemon {
 
     /// The second pass on a plan made by a session of `spell`.
     fn second_policy(&self, spell: &str) -> second::Policy {
-        let program = self.spells.get(spell).and_then(|s| s.tool_id());
+        let program = self.spells().get(spell).and_then(|s| s.tool_id());
         second::Policy::load(
             &self.teams.read(),
-            &self.spells,
+            &self.spells(),
             program,
             Some(&|need| self.route(need)),
         )
@@ -656,7 +656,7 @@ impl Daemon {
                 };
                 let team_for = |spell: &str| {
                     text("team").map(str::to_owned).or_else(|| {
-                        let program = self.spells.get(spell).and_then(|s| s.tool_id());
+                        let program = self.spells().get(spell).and_then(|s| s.tool_id());
                         crate::teams::supports(program).then(|| "build".to_owned())
                     })
                 };
@@ -754,9 +754,9 @@ impl Daemon {
         } else {
             crate::adapters::Role::Reviewer
         };
-        let Some(r) = second::reviewer(&self.spells, policy, as_role, prompt, description, &ctx)
+        let Some(r) = second::reviewer(&self.spells(), policy, as_role, prompt, description, &ctx)
         else {
-            return second::run(&self.spells, policy, folder, prompt).await;
+            return second::run(&self.spells(), policy, folder, prompt).await;
         };
         if let Err(e) = crate::adapters::trust(r.spell.tool_id(), folder) {
             tracing::warn!(
@@ -931,7 +931,7 @@ impl Daemon {
         let verify =
             policy.missing.is_none() && verify.unwrap_or(policy.when == second::When::Always);
         let team = team.or_else(|| {
-            let program = self.spells.get(&spell).and_then(|s| s.tool_id());
+            let program = self.spells().get(&spell).and_then(|s| s.tool_id());
             crate::teams::supports(program).then(|| "build".to_owned())
         });
         let builder = self.spawn_session(SpawnRequest {
@@ -992,10 +992,10 @@ impl Daemon {
 
     /// The verifier for a build by a session of `spell`.
     fn verify_policy(&self, spell: &str) -> second::Policy {
-        let program = self.spells.get(spell).and_then(|s| s.tool_id());
+        let program = self.spells().get(spell).and_then(|s| s.tool_id());
         second::Policy::for_agent(
             &self.teams.read(),
-            &self.spells,
+            &self.spells(),
             program,
             "verifier",
             second::When::load(&["build", "verify"]),
@@ -1292,8 +1292,9 @@ impl Daemon {
             (None, Some(_)) => (self.first_spell_name(text("team").is_some())?, None),
             (None, None) => self.routed_spell(text("team").is_some())?,
         };
-        let spell = self.spells.get(&spell_name).ok_or_else(|| {
-            let names: Vec<String> = self.spells.infos().into_iter().map(|s| s.name).collect();
+        let spells = self.spells();
+        let spell = spells.get(&spell_name).ok_or_else(|| {
+            let names: Vec<String> = self.spells().infos().into_iter().map(|s| s.name).collect();
             format!(
                 "there's no spell called {spell_name}; there are: {}",
                 names.join(", ")
@@ -1383,7 +1384,8 @@ impl Daemon {
     }
 
     fn describe_cast(&self, cast: &Cast) -> (String, Vec<(String, String)>) {
-        let spell = self.spells.get(&cast.spell);
+        let spells = self.spells();
+        let spell = spells.get(&cast.spell);
         let what = spell
             .and_then(|s| s.def.description.clone())
             .unwrap_or_else(|| cast.spell.clone());
@@ -1459,7 +1461,7 @@ impl Daemon {
             route: _,
         } = cast;
         let program = self
-            .spells
+            .spells()
             .get(&spell)
             .and_then(|s| s.tool_id())
             .map(str::to_owned);

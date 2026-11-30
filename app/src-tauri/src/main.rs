@@ -222,6 +222,15 @@ async fn list_agents(client: State<'_, DaemonClient>) -> CmdResult<Vec<hex_proto
 
 /// Change an agent, or reset it (`def` left out).
 #[tauri::command]
+async fn save_spell(
+    client: State<'_, DaemonClient>,
+    name: String,
+    spell: Option<hex_protocol::SpellEdit>,
+) -> CmdResult<Vec<hex_protocol::SpellInfo>> {
+    client.save_spell(name, spell).await
+}
+
+#[tauri::command]
 async fn save_agent(
     client: State<'_, DaemonClient>,
     name: String,
@@ -372,6 +381,7 @@ fn main() {
             route,
             handover,
             save_agent,
+            save_spell,
             read_plan,
             build_from_plan,
             build_work,

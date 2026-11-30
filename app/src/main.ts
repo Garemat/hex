@@ -33,6 +33,7 @@ import { openSettings } from "./settings";
 import { renderUsageFoot } from "./usagefoot";
 import { renderLimitsFoot, setLimits } from "./limitsfoot";
 import { noteResets } from "./handover";
+import { onSpellsSaved, spellsChanged } from "./endpoints";
 import { cacheOf, fmtDuration, h, hexmark, sessionLabel, setHome, stateText, toast, updateCache } from "./ui";
 
 /** Identifies this window's workspace writes so it can ignore their echo. */
@@ -229,6 +230,10 @@ const app: App = {
     invoke("kill_session", { session }).catch((e) => status(String(e)));
   },
 };
+onSpellsSaved((list) => {
+  app.spells = list;
+  void loadProviders(true);
+});
 
 /* ---------- navigation ---------- */
 
@@ -336,6 +341,7 @@ function onDaemon(ev: DaemonEvent) {
   switch (ev.type) {
     case "spells":
       app.spells = ev.spells;
+      spellsChanged(ev.spells);
       app.teams = ev.teams ?? [];
       // Connected (again): the agents, for cards that name who runs them.
       void loadAgents().catch(() => {});

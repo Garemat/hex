@@ -32,6 +32,33 @@ impl Tool for Codex {
     fn add_instructions(&self, args: &mut Vec<String>, text: &str) {
         add_developer_instructions(args, text);
     }
+    /// A provider of its own, given inline: `model_provider` plus its
+    /// `model_providers.hex-endpoint` table. The key travels in an
+    /// environment variable the table names, never on the command line.
+    fn endpoint(&self, ep: &super::Endpoint<'_>) -> super::Wiring {
+        let q = |s: &str| toml::Value::String(s.to_owned()).to_string();
+        let mut table = format!(
+            "name = {}, base_url = {}, wire_api = {}",
+            q("hex endpoint"),
+            q(ep.url),
+            q(ep.wire_api.unwrap_or("responses"))
+        );
+        let mut w = super::Wiring {
+            clear: vec!["OPENAI_API_KEY", "CODEX_API_KEY"],
+            ..Default::default()
+        };
+        if let Some(key) = ep.key {
+            table.push_str(&format!(", env_key = {}", q(ENDPOINT_KEY)));
+            w.env.push((ENDPOINT_KEY.into(), key.into()));
+        }
+        w.args = vec![
+            "-c".into(),
+            format!("model_providers.hex-endpoint={{ {table} }}"),
+            "-c".into(),
+            "model_provider=\"hex-endpoint\"".into(),
+        ];
+        w
+    }
     fn vendor(&self) -> &'static str {
         "OpenAI"
     }
@@ -339,6 +366,9 @@ fn codex_usage(events: &str) -> Option<String> {
         usage["output_tokens"].as_u64().unwrap_or(0),
     ))
 }
+
+/// Where a custom endpoint's key reaches Codex (its provider's `env_key`).
+const ENDPOINT_KEY: &str = "HEX_ENDPOINT_KEY";
 
 /// Codex reads custom agents only from files: write `.codex/agents/hex-*.toml`
 /// in the folder and keep them out of commits.

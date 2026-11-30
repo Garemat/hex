@@ -59,6 +59,9 @@ pub trait Tool: Send + Sync {
     fn teams(&self) -> Option<&dyn Teams> { None }
     fn instructions(&self) -> Instructions;    // native file(s), how to inject text
     fn headless(&self) -> Option<&dyn Headless> { None }
+    /// A spell's custom endpoint: arguments, environment, and the vendor's
+    /// own key variables to drop. Default: the OPENAI_* variables.
+    fn endpoint(&self, ep: &Endpoint) -> Wiring { openai_wiring(ep) }
 }
 
 /// Resume and transcripts (Claude today; Codex can follow: `codex resume`,
