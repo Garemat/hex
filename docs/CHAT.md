@@ -67,7 +67,19 @@ run them.
   shows as needing you while it waits (OSC 7501).
 - Results are capped (head and tail kept, with a note of what was cut)
   and secrets are redacted (hex-git's redaction) before they leave the
-  machine. Commands time out (default 10 minutes, Ctrl-C stops one).
+  machine. Commands run in a process group of their own and time out
+  after 10 minutes.
+
+## Stopping the agent
+
+Esc stops it at any point, as in Claude Code (Ctrl-C too, and on Windows
+only Ctrl-C for now): mid-reply, at an approval, or while a command runs
+(the command's whole process group is stopped). The turn ends there:
+calls not yet run are answered "cancelled" (the API needs an answer for
+each), a note says the developer stopped it, and the prompt comes back.
+While the agent works, hex-chat reads keys one at a time to catch Esc;
+arrow and function keys, which also start with Esc, don't stop it, and
+other typing is dropped rather than sent later unseen.
 
 ## In hex
 

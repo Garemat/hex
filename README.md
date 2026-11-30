@@ -325,8 +325,11 @@ Settings → Custom tools ("hex chat"), or run it in any terminal with
   yes, no (with a reason for the agent), or always for that kind of
   action this session.
 - Output going back is capped and has secrets redacted.
-- `/file <path>` attaches a file, `/new` starts over, Ctrl-C stops a reply
-  or a command. Piped input works too: `git diff | hex-chat "review this"`.
+- Esc (or Ctrl-C) stops the agent: its reply, a command it's running
+  (and whatever that started), and the rest of its steps; it's told what
+  was cancelled. On Windows it's Ctrl-C for now.
+- `/file <path>` attaches a file and `/new` starts over. Piped input works
+  too: `git diff | hex-chat "review this"`.
 - Conversations are saved, so a hex session comes back in the same one
   after a restart.
 

@@ -5,16 +5,21 @@
 //! The endpoint comes from `OPENAI_BASE_URL`, `OPENAI_API_KEY` and
 //! `OPENAI_MODEL`, which hex sets for a spell's `endpoint`.
 
+mod input;
 mod store;
 mod tools;
 
 use hex_llm::{Api, Client, Stop};
+use input::Input;
 use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::io::{IsTerminal, Read, Write};
 use tokio::io::AsyncBufReadExt;
 use tokio::sync::mpsc;
 use tools::{Call, Kind, Project};
+
+/// The developer stopped the agent (Esc or Ctrl-C): the whole turn ends.
+struct Stopped;
 
 const DEFAULT_SYSTEM: &str = "You're talking with a developer in a terminal, through hex-chat. \
 Answer conversationally and keep replies readable in a terminal (short paragraphs, plain Markdown). \
@@ -31,7 +36,8 @@ Commands:
   /new           start a new conversation
   /help          this list
   /quit          leave (or Ctrl-D)
-End a line with \\ to keep typing on the next one. Ctrl-C stops a reply or a command.";
+End a line with \\ to keep typing on the next one.
+Esc or Ctrl-C stops the agent: its reply, a command it's running, or the rest of its steps.";
 
 struct Args {
     session: Option<String>,
@@ -120,21 +126,6 @@ fn system_prompt(project: &Project) -> String {
     )
 }
 
-/// Lines typed at the terminal, read on their own thread so Ctrl-C and
-/// replies can run alongside.
-fn lines() -> mpsc::UnboundedReceiver<String> {
-    let (tx, rx) = mpsc::unbounded_channel();
-    tokio::spawn(async move {
-        let mut input = tokio::io::BufReader::new(tokio::io::stdin()).lines();
-        while let Ok(Some(line)) = input.next_line().await {
-            if tx.send(line).is_err() {
-                break;
-            }
-        }
-    });
-    rx
-}
-
 struct Chat {
     client: Client,
     project: Project,
@@ -143,7 +134,7 @@ struct Chat {
     store: store::Store,
     /// Kinds of action approved for the rest of the session.
     always: HashSet<Kind>,
-    input: mpsc::UnboundedReceiver<String>,
+    input: Input,
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -210,7 +201,7 @@ async fn run() -> Result<(), String> {
         history,
         store,
         always: HashSet::new(),
-        input: lines(),
+        input: Input::start(),
     };
     if one_shot {
         return chat.send(first).await;
@@ -224,7 +215,12 @@ async fn run() -> Result<(), String> {
             format!(" · continuing ({} messages)", chat.history.len())
         }
     );
-    println!("{DIM}/help for commands{RESET}");
+    let stop = if chat.input.esc_works() {
+        "Esc"
+    } else {
+        "Ctrl-C"
+    };
+    println!("{DIM}/help for commands · {stop} stops the agent{RESET}");
     if !first.trim().is_empty() {
         chat.send(first).await?;
     }
@@ -241,7 +237,7 @@ impl Chat {
             let mut text = String::new();
             loop {
                 let line = tokio::select! {
-                    line = self.input.recv() => line,
+                    line = self.input.line() => line,
                     _ = tokio::signal::ctrl_c() => {
                         println!("\n{DIM}(Ctrl-D or /quit to leave){RESET}");
                         text.clear();
@@ -336,14 +332,16 @@ impl Chat {
                 printed = true;
             });
             let reply = tokio::select! {
-                r = turn => r?,
-                _ = tokio::signal::ctrl_c() => {
+                r = turn => r,
+                _ = self.input.stop() => {
                     println!("\n{DIM}(stopped){RESET}");
                     // The model's half-finished turn isn't kept; say so.
-                    self.push(json!({"role": "user", "content": "(I stopped your reply.)"}))?;
+                    self.push(json!({"role": "user", "content": "(I stopped you before you finished replying.)"}))?;
                     return Ok(());
                 }
             };
+            self.input.busy(false);
+            let reply = reply?;
             if printed {
                 println!();
             }
@@ -354,13 +352,28 @@ impl Chat {
                 Stop::Refused => return Err("The model declined to answer.".into()),
                 Stop::Tools => {}
             }
+            let mut stopped = false;
             for call in &reply.calls {
-                let out = self.call(&call.name, &call.input).await;
-                let (text, _failed) = match out {
-                    Ok(t) => (tools::for_agent(&t), false),
-                    Err(e) => (format!("Error: {e}"), true),
+                // Every call gets an answer, or the endpoint rejects the
+                // next request; after a stop they're all cancelled.
+                let text = if stopped {
+                    "Cancelled: the developer stopped you.".to_owned()
+                } else {
+                    match self.call(&call.name, &call.input).await {
+                        Ok(Ok(t)) => tools::for_agent(&t),
+                        Ok(Err(e)) => format!("Error: {e}"),
+                        Err(Stopped) => {
+                            stopped = true;
+                            "Cancelled: the developer stopped you.".to_owned()
+                        }
+                    }
                 };
                 self.push(json!({"role": "tool", "tool_call_id": call.id, "content": text}))?;
+            }
+            if stopped {
+                println!("{DIM}(stopped){RESET}");
+                self.push(json!({"role": "user", "content": "(I stopped you. Wait for what I say next.)"}))?;
+                return Ok(());
             }
         }
         Err(format!(
@@ -368,13 +381,19 @@ impl Chat {
         ))
     }
 
-    /// Check, approve and run one tool call.
-    async fn call(&mut self, name: &str, input: &Value) -> Result<String, String> {
-        let plan = self.project.plan(name, input)?;
+    /// Check, approve and run one tool call: its output or why it failed,
+    /// unless the developer stopped everything.
+    async fn call(&mut self, name: &str, input: &Value) -> Result<Result<String, String>, Stopped> {
+        let plan = match self.project.plan(name, input) {
+            Ok(p) => p,
+            Err(e) => return Ok(Err(e)),
+        };
         if let Some(kind) = plan.ask
             && !self.always.contains(&kind)
         {
-            self.approve(kind, &plan.summary).await?;
+            if let Err(refused) = self.approve(kind, &plan.summary).await? {
+                return Ok(Err(refused));
+            }
         } else {
             println!(
                 "{DIM}· {}{RESET}",
@@ -383,12 +402,13 @@ impl Chat {
         }
         match &plan.call {
             Call::Run { command } => self.command(command).await,
-            call => self.project.run(call),
+            call => Ok(self.project.run(call)),
         }
     }
 
-    /// Ask the developer; `Err` carries the refusal for the agent.
-    async fn approve(&mut self, kind: Kind, summary: &str) -> Result<(), String> {
+    /// Ask the developer; the inner `Err` carries a refusal for the agent.
+    /// Esc (or Ctrl-C) at the question stops everything.
+    async fn approve(&mut self, kind: Kind, summary: &str) -> Result<Result<(), String>, Stopped> {
         status(
             "blocked",
             Some(summary.lines().next().unwrap_or("Approve an action")),
@@ -401,9 +421,22 @@ impl Chat {
             );
             let _ = std::io::stdout().flush();
             let answer = tokio::select! {
-                l = self.input.recv() => l.unwrap_or_default(),
-                _ = tokio::signal::ctrl_c() => "n".into(),
+                l = self.input.line() => match l {
+                    Some(l) => l,
+                    // Nobody to ask (piped input): no.
+                    None => {
+                        status("working", None);
+                        return Ok(Err("The developer declined this (hex-chat couldn't ask them).".into()));
+                    }
+                },
+                _ = tokio::signal::ctrl_c() => {
+                    println!();
+                    return Err(Stopped);
+                }
             };
+            if answer.contains('\x1b') {
+                return Err(Stopped);
+            }
             match answer.trim().to_lowercase().as_str() {
                 "y" | "yes" => break,
                 "a" | "always" => {
@@ -413,24 +446,27 @@ impl Chat {
                 "n" | "no" | "" => {
                     print!("Why not? (optional, goes to the agent): ");
                     let _ = std::io::stdout().flush();
-                    let why = self.input.recv().await.unwrap_or_default();
+                    let why = tokio::select! {
+                        l = self.input.line() => l.unwrap_or_default(),
+                        _ = tokio::signal::ctrl_c() => return Err(Stopped),
+                    };
                     status("working", None);
-                    return Err(if why.trim().is_empty() {
+                    return Ok(Err(if why.trim().is_empty() {
                         "The developer declined this.".into()
                     } else {
                         format!("The developer declined this: {}", why.trim())
-                    });
+                    }));
                 }
                 _ => continue,
             }
         }
         status("working", None);
-        Ok(())
+        Ok(Ok(()))
     }
 
     /// Run an approved command, its output shown as it comes and kept for
     /// the agent.
-    async fn command(&mut self, line: &str) -> Result<String, String> {
+    async fn command(&mut self, line: &str) -> Result<Result<String, String>, Stopped> {
         let mut cmd = if cfg!(windows) {
             let mut c = tokio::process::Command::new("cmd");
             c.args(["/C", line]);
@@ -440,6 +476,10 @@ impl Chat {
             c.args(["-c", line]);
             c
         };
+        // Its own process group, so stopping it stops what it started too
+        // (and Ctrl-C at the terminal reaches hex-chat, not the command).
+        #[cfg(unix)]
+        cmd.process_group(0);
         cmd.current_dir(&self.project.root)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
@@ -449,7 +489,11 @@ impl Chat {
         for k in ["OPENAI_API_KEY", "HEX_ENDPOINT_KEY", "ANTHROPIC_AUTH_TOKEN"] {
             cmd.env_remove(k);
         }
-        let mut child = cmd.spawn().map_err(|e| format!("couldn't start it: {e}"))?;
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(e) => return Ok(Err(format!("couldn't start it: {e}"))),
+        };
+        let tree = Tree(child.id());
         let (tx, mut rx) = mpsc::unbounded_channel::<String>();
         for pipe in [
             child
@@ -489,19 +533,49 @@ impl Chat {
             }
             child.wait().await
         };
+        let stop = self.input.stop();
         let status = tokio::select! {
-            s = wait => s.map_err(|e| e.to_string())?,
+            s = wait => s,
             _ = tokio::time::sleep(tools::COMMAND_TIMEOUT) => {
-                return Err(format!("it ran past {} minutes and was stopped", tools::COMMAND_TIMEOUT.as_secs() / 60));
+                tree.kill();
+                return Ok(Err(format!("it ran past {} minutes and was stopped", tools::COMMAND_TIMEOUT.as_secs() / 60)));
             }
-            _ = tokio::signal::ctrl_c() => {
-                println!("{DIM}(stopped){RESET}");
-                return Err("The developer stopped the command.".into());
+            _ = stop => {
+                tree.kill();
+                return Err(Stopped);
             }
+        };
+        self.input.busy(false);
+        let status = match status {
+            Ok(s) => s,
+            Err(e) => return Ok(Err(e.to_string())),
         };
         let code = status
             .code()
             .map_or("killed by a signal".into(), |c| format!("exit code {c}"));
-        Ok(format!("{output}\n({code})"))
+        Ok(Ok(format!("{output}\n({code})")))
+    }
+}
+
+/// A command and everything it started.
+struct Tree(Option<u32>);
+
+impl Tree {
+    fn kill(&self) {
+        let Some(pid) = self.0 else { return };
+        #[cfg(unix)]
+        unsafe {
+            // The group: the shell and its children. TERM first, then KILL
+            // for whatever ignores it.
+            libc::killpg(pid as i32, libc::SIGTERM);
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            libc::killpg(pid as i32, libc::SIGKILL);
+        }
+        #[cfg(windows)]
+        {
+            let _ = std::process::Command::new("taskkill")
+                .args(["/PID", &pid.to_string(), "/T", "/F"])
+                .output();
+        }
     }
 }
