@@ -2532,28 +2532,10 @@ async fn custom_endpoints_are_saved_and_reach_the_session() {
     assert!(!file.contains("sk-e2e-key"), "the key is never written");
 
     let id = spawn(&mut r, &mut w, 8, "local", &root).await;
-    send(
-        &mut w,
-        ClientMsg::Attach {
-            session: id,
-        },
-    )
-    .await;
+    send(&mut w, ClientMsg::Attach { session: id }).await;
     expect_output(&mut r, id, "OPENAI_BASE_URL=http://localhost:9/v1").await;
-    send(
-        &mut w,
-        ClientMsg::Attach {
-            session: id,
-        },
-    )
-    .await;
+    send(&mut w, ClientMsg::Attach { session: id }).await;
     expect_output(&mut r, id, "OPENAI_API_KEY=sk-e2e-key").await;
-    send(
-        &mut w,
-        ClientMsg::Attach {
-            session: id,
-        },
-    )
-    .await;
+    send(&mut w, ClientMsg::Attach { session: id }).await;
     expect_output(&mut r, id, "OPENAI_MODEL=local-model").await;
 }
