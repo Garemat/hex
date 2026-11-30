@@ -202,17 +202,39 @@ async fn send(w: &mut transport::Writer, msg: ClientMsg) {
 }
 
 /// Read messages until `pred` matches one, or fail after 5s.
-async fn expect<T>(r: &mut transport::Reader, mut pred: impl FnMut(DaemonMsg) -> Option<T>) -> T {
-    timeout(Duration::from_secs(5), async {
-        loop {
-            let frame = r.next().await.expect("daemon closed").unwrap();
-            if let Some(t) = pred(transport::decode(&frame).unwrap()) {
-                return t;
+#[track_caller]
+fn expect<'a, T: 'a>(
+    r: &'a mut transport::Reader,
+    mut pred: impl FnMut(DaemonMsg) -> Option<T> + 'a,
+) -> impl std::future::Future<Output = T> + 'a {
+    // Where it was called from, and what arrived instead, for a timeout.
+    let caller = std::panic::Location::caller();
+    async move {
+        let mut seen: Vec<String> = Vec::new();
+        let got = timeout(Duration::from_secs(5), async {
+            loop {
+                let frame = r.next().await.expect("daemon closed").unwrap();
+                let msg: DaemonMsg = transport::decode(&frame).unwrap();
+                let text = format!("{msg:?}");
+                if let Some(t) = pred(msg) {
+                    return t;
+                }
+                seen.push(text.chars().take(240).collect());
+            }
+        })
+        .await;
+        match got {
+            Ok(t) => t,
+            Err(_) => {
+                let last = seen.len().saturating_sub(12);
+                panic!(
+                    "timed out waiting for a daemon message (expect at {caller}); the last of {} that came instead:\n{}",
+                    seen.len(),
+                    seen[last..].join("\n")
+                )
             }
         }
-    })
-    .await
-    .expect("timed out waiting for daemon message")
+    }
 }
 
 /// Wait until the accumulated output of `session` contains `needle`.
@@ -1734,12 +1756,15 @@ async fn builds_from_a_chosen_plan_revision() {
     assert!(folder.join(".claude/agents/hex-planner.md").exists());
 }
 
-async fn stage_of(r: &mut transport::Reader, want: hex_protocol::Stage) -> hex_protocol::WorkInfo {
-    expect(r, |m| match m {
+#[track_caller]
+fn stage_of(
+    r: &mut transport::Reader,
+    want: hex_protocol::Stage,
+) -> impl std::future::Future<Output = hex_protocol::WorkInfo> + '_ {
+    expect(r, move |m| match m {
         DaemonMsg::WorkUpdated { work } if work.stage == want => Some(work),
         _ => None,
     })
-    .await
 }
 
 /// A piece of work, end to end: a plan team starts it, the plan is saved,
