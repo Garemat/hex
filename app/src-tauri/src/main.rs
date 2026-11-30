@@ -31,6 +31,7 @@ fn is_connected(client: State<'_, DaemonClient>) -> bool {
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)] // a Tauri command takes its arguments one by one
 async fn spawn_session(
     client: State<'_, DaemonClient>,
     spell: String,
@@ -39,6 +40,7 @@ async fn spawn_session(
     rows: u16,
     team: Option<String>,
     second_opinion: Option<bool>,
+    runtime: Option<String>,
 ) -> CmdResult<SessionInfo> {
     client
         .spawn(SpawnRequest {
@@ -48,6 +50,10 @@ async fn spawn_session(
             rows,
             team: team.filter(|t| !t.is_empty()),
             second_opinion,
+            runtime: match runtime.as_deref() {
+                Some("sandbox") => hex_protocol::Runtime::Sandbox,
+                _ => hex_protocol::Runtime::Host,
+            },
             ..SpawnRequest::default()
         })
         .await
@@ -153,6 +159,19 @@ async fn create_instructions(
     name: Option<String>,
 ) -> CmdResult<PathBuf> {
     client.create_instructions(dir, name).await
+}
+
+/// Whether sessions can run in Docker sandboxes here, or why not.
+#[derive(serde::Serialize)]
+struct SandboxStatus {
+    ready: bool,
+    note: Option<String>,
+}
+
+#[tauri::command]
+async fn sandbox_status(client: State<'_, DaemonClient>) -> CmdResult<SandboxStatus> {
+    let (ready, note) = client.sandbox_status().await?;
+    Ok(SandboxStatus { ready, note })
 }
 
 /// Create (or find) the worktree for `branch`; returns its folder.
@@ -411,6 +430,7 @@ fn main() {
             autostart::set_autostart,
             create_instructions,
             create_worktree,
+            sandbox_status,
             system::open_url,
             system::open_path,
             system::reveal_path,

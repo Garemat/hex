@@ -573,6 +573,19 @@ impl DaemonClient {
         }
     }
 
+    /// Whether sessions can run in Docker sandboxes, or why not.
+    pub async fn sandbox_status(&self) -> Result<(bool, Option<String>), String> {
+        match self
+            .request(Duration::from_secs(15), |req| ClientMsg::SandboxStatus {
+                req,
+            })
+            .await?
+        {
+            DaemonMsg::SandboxStatus { ready, note, .. } => Ok((ready, note)),
+            other => Err(unexpected(&other)),
+        }
+    }
+
     pub async fn create_worktree(
         &self,
         repo: PathBuf,

@@ -68,6 +68,10 @@ export function openCast(app: App, onCast: (s: SessionInfo) => void) {
     team: "",
     /** For a team: a second opinion on its plan (null: ask when it's ready). */
     second: null as boolean | null,
+    /** Where it runs: this machine, or a Docker sandbox of its own. */
+    runtime: "host" as "host" | "sandbox",
+    /** Whether sandboxes work here (null: still asking hexd). */
+    sandbox: null as { ready: boolean; note: string | null } | null,
     busy: "",
     error: "",
   };
@@ -284,10 +288,35 @@ export function openCast(app: App, onCast: (s: SessionInfo) => void) {
       ),
     );
 
+    // A sandbox needs sbx, a project folder, and no team (teams call
+    // hexd's tools, which a sandbox can't reach yet).
+    const why = !state.sandbox
+      ? "Checking…"
+      : !state.sandbox.ready
+        ? (state.sandbox.note ?? "Not available")
+        : state.team
+          ? "Teams run on your machine for now"
+          : state.folder === null
+            ? "Pick a project folder"
+            : "";
+    if (why) state.runtime = "host";
+    const boxed = pick("Docker sandbox", why || "A VM of its own; sees only this project", state.runtime === "sandbox", () => {
+      state.runtime = "sandbox";
+      render();
+    }, why || undefined);
+    boxed.disabled = !!why;
+    runtime.replaceChildren(
+      pick("Host", "Your machine", state.runtime === "host", () => {
+        state.runtime = "host";
+        render();
+      }),
+      boxed,
+    );
+
     error.textContent = state.error;
     error.hidden = !state.error;
     const label = repo?.name ?? (state.folder ? basename(state.folder) : "~");
-    go.textContent = state.busy || `Cast ${state.spell}${state.team ? ` (${state.team} team)` : ""} into ${label}`;
+    go.textContent = state.busy || `Cast ${state.spell}${state.team ? ` (${state.team} team)` : ""} into ${label}${state.runtime === "sandbox" ? " (sandbox)" : ""}`;
     go.disabled = !ready || !!state.busy;
   }
 
@@ -318,7 +347,7 @@ export function openCast(app: App, onCast: (s: SessionInfo) => void) {
       }
       state.busy = "Casting…";
       render();
-      const session = await invoke<SessionInfo>("spawn_session", { spell: state.spell, cwd, cols: 80, rows: 24, team: state.team || null, secondOpinion: state.team ? state.second : null });
+      const session = await invoke<SessionInfo>("spawn_session", { spell: state.spell, cwd, cols: 80, rows: 24, team: state.team || null, secondOpinion: state.team ? state.second : null, runtime: state.runtime });
       remember(repo?.root ?? state.folder ?? "");
       dlg.close();
       onCast(session);
@@ -347,16 +376,11 @@ export function openCast(app: App, onCast: (s: SessionInfo) => void) {
 
   const close = h("button.icon-btn", { type: "button", "aria-label": "Close" }, "×");
   close.addEventListener("click", () => dlg.close());
-  const runtime = h(
-    "div.chips",
-    { role: "radiogroup", "aria-label": "Runtime" },
-    pick("Host", "your machine", true, () => {}),
-    (() => {
-      const b = pick("Docker sandbox", "later", false, () => {});
-      b.disabled = true;
-      return b;
-    })(),
-  );
+  const runtime = h("div.chips", { role: "radiogroup", "aria-label": "Runtime" });
+  invoke<{ ready: boolean; note: string | null }>("sandbox_status")
+    .then((s) => (state.sandbox = s))
+    .catch((e) => (state.sandbox = { ready: false, note: String(e) }))
+    .finally(render);
   const form = h("form", { method: "dialog" });
   form.append(
     h("div.cast-head", {}, h("h2", { id: "castTitle" }, "Cast a spell"), close),

@@ -277,6 +277,7 @@ body.resizing-y, body.resizing-y * { cursor: row-resize !important; user-select:
 @container pane-head (max-width: 470px) { .ctx { display: none; } }
 @container pane-head (max-width: 300px) { .pane-head .cache .t { display: none; } }
 .pane-head .proj { font-weight: 600; }
+.pane-head .boxed { flex: none; padding: 1px 6px; border: 1px solid var(--line); border-radius: 5px; font: 500 11px var(--mono); color: var(--muted); }
 .pane-head .br { font: 500 12px var(--mono); color: var(--muted); overflow: hidden; text-overflow: ellipsis; }
 .chip {
   display: inline-flex; align-items: center; gap: 6px; flex: none;

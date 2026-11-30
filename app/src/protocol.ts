@@ -37,6 +37,8 @@ export interface SessionInfo {
   work?: WorkTag | null;
   /** The agent stopped at a plan limit, as its own screen says. */
   limit?: LimitStop | null;
+  /** The Docker sandbox it runs in, if it does. */
+  sandbox?: string | null;
 }
 
 /** A session stopped at a plan limit. */

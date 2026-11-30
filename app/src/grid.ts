@@ -108,6 +108,9 @@ export function paneHeader(app: App, node: PaneNode, s: SessionInfo): HTMLElemen
     { "data-drag-session": s.id, title: `${s.spell} · ${s.cwd ?? ""}\nDrag to move` },
     h("div.title", {}, h("span.proj", {}, projectName(s)), h("span.br", {}, sessionLabel(s))),
     h("div.spacer"),
+    s.sandbox
+      ? h("span.boxed", { title: `Runs in Docker sandbox ${s.sandbox}: a VM of its own that sees only this project` }, "sandbox")
+      : null,
     chip,
     modelChip(s),
     contextChip(s),
