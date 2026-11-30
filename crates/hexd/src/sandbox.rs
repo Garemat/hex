@@ -617,6 +617,68 @@ pub fn reconcile(live: &[SessionId]) {
     }
 }
 
+/// A host a sandbox tried to reach that its policy doesn't cover, waiting
+/// for an answer in sbx.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pending {
+    pub id: String,
+    pub sandbox: String,
+    /// `host:port`.
+    pub title: String,
+    pub detail: String,
+}
+
+/// What's waiting, in hex's sandboxes only. Blocks.
+pub fn pending() -> Vec<Pending> {
+    let Some(sbx) = sbx() else { return Vec::new() };
+    let Ok(out) = Command::new(sbx)
+        .args(["policy", "approval", "ls", "--json", "--no-input"])
+        .stdin(Stdio::null())
+        .output()
+    else {
+        return Vec::new();
+    };
+    parse_pending(&out.stdout)
+}
+
+fn parse_pending(json: &[u8]) -> Vec<Pending> {
+    let Ok(serde_json::Value::Array(all)) = serde_json::from_slice(json) else {
+        return Vec::new();
+    };
+    all.iter()
+        .filter_map(|a| {
+            let id = a["id"].as_str()?;
+            let sandbox = a["sandbox_name"].as_str()?;
+            // Network only, with the plain allow/dismiss answers.
+            let options: Vec<&str> = a["options"]
+                .as_array()?
+                .iter()
+                .filter_map(|o| o["id"].as_str())
+                .collect();
+            (id.starts_with("network:")
+                && sandbox.starts_with("hex-")
+                && options.contains(&"allow")
+                && options.contains(&"dismiss"))
+            .then(|| Pending {
+                id: id.to_owned(),
+                sandbox: sandbox.to_owned(),
+                title: a["title"].as_str().unwrap_or("a host").to_owned(),
+                detail: a["detail"].as_str().unwrap_or_default().to_owned(),
+            })
+        })
+        .collect()
+}
+
+/// Answer one. Blocks.
+pub fn respond(id: &str, allow: bool) {
+    let option = if allow { "allow" } else { "dismiss" };
+    if let Err(e) = sbx_quiet(&["policy", "approval", "respond", id, "--option", option])
+        && !e.contains("no longer pending")
+    {
+        tracing::warn!(approval = id, "answering it: {e}");
+    }
+}
+
 /// `hexd sandbox-run`: in the session's terminal on this machine. Get the
 /// sandbox ready where the user can see it, then become `sbx exec`.
 pub fn run() -> i32 {
@@ -783,6 +845,24 @@ mod tests {
         );
         assert_eq!(host_port("http://[::1]:9/x"), Some(("[::1]".into(), 9)));
         assert_eq!(host_port("not a url"), None);
+    }
+
+    #[test]
+    fn network_approvals_for_hex_sandboxes_are_read() {
+        let json = br#"[
+          {"id":"network:abc","sandbox_name":"hex-app-1234","title":"pypi.org:443",
+           "detail":"Protocol: TCP\nno matching allow rule (default deny)",
+           "options":[{"id":"allow","label":"Allow"},{"id":"dismiss","label":"Dismiss"}]},
+          {"id":"network:def","sandbox_name":"someone-elses","title":"x:1",
+           "options":[{"id":"allow"},{"id":"dismiss"}]},
+          {"id":"mcp:ghi","sandbox_name":"hex-app-1234","title":"y",
+           "options":[{"id":"allow"},{"id":"dismiss"}]}
+        ]"#;
+        let got = parse_pending(json);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].id, "network:abc");
+        assert_eq!(got[0].title, "pypi.org:443");
+        assert!(parse_pending(b"not json").is_empty());
     }
 
     #[test]

@@ -50,6 +50,8 @@ pub struct Daemon {
     /// When the assistant last asked each tool (ms), so its limits are
     /// read while it's in use.
     assistant_used: Mutex<HashMap<&'static str, u64>>,
+    /// sbx network approvals shown as cards (docs/SANDBOX.md).
+    net_asked: Mutex<std::collections::HashSet<String>>,
 }
 
 type Outbox = mpsc::UnboundedSender<DaemonMsg>;
@@ -142,6 +144,7 @@ impl Daemon {
             router: Default::default(),
             read_limits: tokio::sync::Notify::new(),
             assistant_used: Mutex::default(),
+            net_asked: Mutex::default(),
         });
         daemon.restore(&saved);
         daemon.save_manifest();
@@ -150,6 +153,7 @@ impl Daemon {
         std::thread::spawn(move || crate::sandbox::reconcile(&live));
         tokio::spawn(daemon.clone().keep_manifest());
         tokio::spawn(daemon.clone().track_usage());
+        tokio::spawn(daemon.clone().ask_network());
         tokio::spawn(daemon.clone().keep_limits());
         tokio::spawn(daemon.clone().settle_activity());
         daemon.retag_works();
@@ -337,6 +341,95 @@ impl Daemon {
                 if s.settle() {
                     self.publish(DaemonMsg::SessionUpdated { session: s.info() });
                 }
+            }
+        }
+    }
+
+    /// While sessions run in sandboxes: a host one of them tries to reach
+    /// that its policy doesn't cover waits in sbx for an answer; show it as
+    /// a card on the session, and pass the answer back.
+    async fn ask_network(self: Arc<Self>) {
+        loop {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            let boxed: Vec<Arc<Session>> = self
+                .sessions
+                .lock()
+                .values()
+                .filter(|s| s.info().sandbox.is_some() && !s.is_exited())
+                .cloned()
+                .collect();
+            if boxed.is_empty() {
+                continue;
+            }
+            let Ok(pending) = tokio::task::spawn_blocking(crate::sandbox::pending).await else {
+                continue;
+            };
+            let waiting: std::collections::HashSet<String> =
+                pending.iter().map(|p| p.id.clone()).collect();
+            // Answered elsewhere (or gone): forget it, so it isn't kept.
+            self.net_asked.lock().retain(|id| waiting.contains(id));
+            for p in pending {
+                let Some(session) = boxed
+                    .iter()
+                    .find(|s| s.info().sandbox.as_deref() == Some(p.sandbox.as_str()))
+                    .cloned()
+                else {
+                    continue;
+                };
+                if !self.net_asked.lock().insert(p.id.clone()) {
+                    continue;
+                }
+                let info = session.info();
+                let title = format!("Let {} reach {}?", info.title, p.title);
+                let details = vec![
+                    ("Sandbox".to_owned(), p.sandbox.clone()),
+                    (
+                        "Folder".to_owned(),
+                        info.cwd
+                            .as_ref()
+                            .map(|c| c.display().to_string())
+                            .unwrap_or_default(),
+                    ),
+                    (
+                        "Why".to_owned(),
+                        p.detail.lines().last().unwrap_or("").to_owned(),
+                    ),
+                ];
+                let labels = hex_protocol::CardLabels {
+                    allow: "Allow for this session".into(),
+                    reject: "Don't allow".into(),
+                };
+                // Withdrawn once it's no longer waiting in sbx, or the
+                // session ends.
+                let (gone_tx, gone) = tokio::sync::watch::channel(false);
+                let daemon = self.clone();
+                let id = p.id.clone();
+                let watched = session.clone();
+                tokio::spawn(async move {
+                    loop {
+                        tokio::time::sleep(Duration::from_millis(500)).await;
+                        if watched.is_exited()
+                            || !daemon.net_asked.lock().contains(&id)
+                            || gone_tx.is_closed()
+                        {
+                            let _ = gone_tx.send(true);
+                            return;
+                        }
+                    }
+                });
+                let daemon = self.clone();
+                let id = p.id.clone();
+                tokio::spawn(async move {
+                    let allow = daemon
+                        .approvals
+                        .ask_labeled(&daemon.events, "a sandbox", title, details, labels, gone)
+                        .await
+                        .is_ok();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        crate::sandbox::respond(&id, allow);
+                    })
+                    .await;
+                });
             }
         }
     }

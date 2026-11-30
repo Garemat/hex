@@ -177,23 +177,23 @@ async fn start_with(dir: tempfile::TempDir, real_claude: bool) -> Daemon {
     let sbx = bin.join("sbx");
     std::fs::write(
         &sbx,
-        concat!(
-            "#!/bin/sh
-d=$(dirname \"$0\")
-echo \"$@\" >> \"$d/sbx-calls\"
-",
-            "case \"$1\" in
-",
-            "  ls) echo '[]';;
-",
-            "  secret) cat > \"$d/sbx-secret\";;
-",
-            "  exec) for v in $(env | cut -d= -f1); do case \"$v\" in PATH|HOME) ;; *) unset \"$v\" 2>/dev/null;; esac; done\n",
-            "    shift; while [ $# -gt 0 ]; do case \"$1\" in -it) shift;; -w) shift 2;; -e) export \"$2\"; shift 2;; *) break;; esac; done; shift; exec \"$@\";;
-",
-            "esac
-",
-        ),
+        r#"#!/bin/sh
+d=$(dirname "$0")
+echo "$@" >> "$d/sbx-calls"
+case "$1" in
+  ls) echo '[]';;
+  secret) cat > "$d/sbx-secret";;
+  policy)
+    if [ "$2" = approval ] && [ "$3" = ls ]; then cat "$d/sbx-approvals" 2>/dev/null || echo '[]'; fi
+    if [ "$2" = approval ] && [ "$3" = respond ]; then rm -f "$d/sbx-approvals"; fi;;
+  exec)
+    # A VM: none of this machine's variables.
+    for v in $(env | cut -d= -f1); do case "$v" in PATH|HOME) ;; *) unset "$v" 2>/dev/null;; esac; done
+    shift
+    while [ $# -gt 0 ]; do case "$1" in -it) shift;; -w) shift 2;; -e) export "$2"; shift 2;; *) break;; esac; done
+    shift; exec "$@";;
+esac
+"#,
     )
     .unwrap();
     {
@@ -2836,6 +2836,46 @@ async fn a_session_runs_in_its_own_sandbox() {
         std::fs::read_to_string(root.join(format!("state/sandbox/{name}/launch.json"))).unwrap();
     assert!(!plan.contains("sk-boxed-test"));
 
+    let called = |what: String| {
+        let root = root.clone();
+        async move {
+            for _ in 0..50 {
+                let calls = std::fs::read_to_string(root.join("bin/sbx-calls")).unwrap();
+                if calls.lines().any(|l| l.starts_with(&what)) {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            panic!("sbx wasn't asked to {what}");
+        }
+    };
+    // It tries a host its policy doesn't cover: a card on the session, and
+    // the answer goes back to sbx.
+    std::fs::write(
+        root.join("bin/sbx-approvals"),
+        format!(
+            r#"[{{"id":"network:t1","sandbox_name":"{name}","title":"pypi.org:443","detail":"no matching allow rule","options":[{{"id":"allow"}},{{"id":"dismiss"}}]}}]"#
+        ),
+    )
+    .unwrap();
+    let card = expect(&mut r, |m| match m {
+        DaemonMsg::ApprovalRequest { approval } => Some(approval),
+        _ => None,
+    })
+    .await;
+    assert!(card.title.contains("pypi.org:443"), "{}", card.title);
+    send(
+        &mut w,
+        ClientMsg::Approve {
+            id: card.id,
+            allow: true,
+            choices: Default::default(),
+            reason: None,
+        },
+    )
+    .await;
+    called("policy approval respond network:t1 --option allow".into()).await;
+
     // It commits (inside, where it can't push): hexd pushes from here.
     tokio::time::sleep(Duration::from_millis(2500)).await;
     git(&[
@@ -2875,19 +2915,6 @@ async fn a_session_runs_in_its_own_sandbox() {
         _ => None,
     })
     .await;
-    let called = |what: String| {
-        let root = root.clone();
-        async move {
-            for _ in 0..50 {
-                let calls = std::fs::read_to_string(root.join("bin/sbx-calls")).unwrap();
-                if calls.lines().any(|l| l.starts_with(&what)) {
-                    return;
-                }
-                tokio::time::sleep(Duration::from_millis(100)).await;
-            }
-            panic!("sbx wasn't asked to {what}");
-        }
-    };
     called(format!("stop {name}")).await;
     send(
         &mut w,
