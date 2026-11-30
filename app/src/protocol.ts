@@ -312,6 +312,7 @@ export type DaemonEvent =
   | { type: "doc_updated"; path: string; session: string | null; kind: "plan" | "review" | "edit" }
   | { type: "task"; task: TaskInfo }
   | { type: "works"; works: WorkInfo[] }
+  | { type: "work_removed"; work: string }
   | { type: "work_updated"; work: WorkInfo }
   | { type: "limits"; limits: PlanLimits[] }
   | { type: "connected" }

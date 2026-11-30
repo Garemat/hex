@@ -150,6 +150,12 @@ back to `last_activity_ms` and 5 minutes.
 - [x] Assistant ("Ask hex"): ask about running sessions with a model you
       choose (Claude API, or any OpenAI-compatible server, local or not),
       from the hex logo; reads conversations, terminals and search
+- [x] Custom endpoints for spells (Settings → Custom tools): Claude Code,
+      Codex, a shell or any CLI against another API; keys looked up at
+      launch, never stored
+- [x] Clearing up: a project heading's menu ends all its sessions (and
+      removes its finished plans); a plan's menu removes that piece of
+      work and ends its sessions. Its files stay
 
 **Later**
 
@@ -180,20 +186,6 @@ back to `last_activity_ms` and 5 minutes.
   under a word cap. The planner folds both into the next revision in
   the same Reconciling step. Optional per plan (a checkbox on the work
   pane, and set per team), and runs on the routed tool.
-- End a project's sessions in one go: an item on the project heading's
-  right-click menu that kills every session under that project and
-  removes them from the sidebar and the restore manifest. The menu item
-  says how many sessions it will end, and a second click confirms (the
-  app can't show confirm dialogs). Sessions that are working or waiting
-  on you are named in the confirmation. The project itself and its
-  worktrees stay.
-- Remove a piece of work: plan rows under a project have no right-click
-  menu, and hexd has no message to drop a work, so plans pile up in the
-  sidebar. Add "Remove plan" (two clicks to confirm) that ends the work's
-  sessions (planner, reviewer, builder, verifier), forgets it in
-  `works.json` and tells every app. PLAN.md, its revisions and the
-  ledger stay in the folder: they're the user's files. The project
-  menu's "end all sessions" offers to remove its finished work too.
 - A ledger view: the `ledger.jsonl` history per project (who planned,
   reviewed, built and verified what), with the sessions to reopen.
 - Plugins: user-added pane-header / terminal buttons and actions (e.g. a

@@ -229,6 +229,14 @@ const app: App = {
   kill(session) {
     invoke("kill_session", { session }).catch((e) => status(String(e)));
   },
+
+  endSessions(ids) {
+    invoke("end_sessions", { sessions: ids }).catch((e) => status(String(e)));
+  },
+
+  removeWork(work) {
+    invoke("remove_work", { work }).catch((e) => status(String(e)));
+  },
 };
 onSpellsSaved((list) => {
   app.spells = list;
@@ -410,6 +418,12 @@ function onDaemon(ev: DaemonEvent) {
     case "limits":
       setLimits(ev.limits);
       renderLimitsFoot($<HTMLElement>("#limitsFoot"));
+      break;
+    case "work_removed":
+      app.works.delete(ev.work);
+      L.forgetWork(app.ws, ev.work);
+      persist();
+      renderAll();
       break;
     case "work_updated":
       app.works.set(ev.work.id, ev.work);

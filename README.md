@@ -358,6 +358,9 @@ changes the grid.
   clicking it, then a session, or with **Cast here**.
 - Double-click a tab (or right-click → Rename) to rename it. Closing a pane
   or a tab never stops its sessions; right-click a session to kill it.
+  Right-click a project heading to end all its sessions (or remove its
+  finished plans), or a plan to remove that piece of work. These ask for a
+  second click, and plan files stay in the folder.
 
 Tabs and layouts are stored by `hexd` (in `~/.local/share/hex/workspace.json`
 or the platform equivalent; `HEX_STATE_DIR` overrides the folder), so they

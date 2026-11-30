@@ -32,4 +32,8 @@ export interface App {
   layoutChanged(): void;
   openCast(slot?: string | null): void;
   kill(session: string): void;
+  /** End these sessions (running or not) and remove them. */
+  endSessions(ids: string[]): void;
+  /** Remove a piece of work: its sessions end; its files stay. */
+  removeWork(work: string): void;
 }

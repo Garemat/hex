@@ -352,6 +352,32 @@ impl DaemonClient {
         }
     }
 
+    pub async fn end_sessions(&self, sessions: Vec<hex_protocol::SessionId>) -> Result<(), String> {
+        match self
+            .request(Duration::from_secs(10), |req| ClientMsg::EndSessions {
+                req,
+                sessions,
+            })
+            .await?
+        {
+            DaemonMsg::Done { .. } => Ok(()),
+            other => Err(unexpected(&other)),
+        }
+    }
+
+    pub async fn remove_work(&self, work: String) -> Result<(), String> {
+        match self
+            .request(Duration::from_secs(10), |req| ClientMsg::RemoveWork {
+                req,
+                work,
+            })
+            .await?
+        {
+            DaemonMsg::Done { .. } => Ok(()),
+            other => Err(unexpected(&other)),
+        }
+    }
+
     pub async fn save_spell(
         &self,
         name: String,

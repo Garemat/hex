@@ -6,7 +6,7 @@ import { activeTab, paneShowing, tabShowing } from "./layout";
 import type { SessionInfo, WorkInfo } from "./protocol";
 import { planPath, reviewPath, verifyPath } from "./workpane";
 import { handoverItems } from "./handover";
-import { basename, cacheRing, fmtDuration, h, hexmark, limitTitle, openMenu, sessionLabel, sessionPlace, stateKey, stateText, tilde, worst } from "./ui";
+import { type MenuItem, basename, cacheRing, fmtDuration, h, hexmark, limitTitle, openMenu, sessionLabel, sessionPlace, stateKey, stateText, tilde, worst } from "./ui";
 import { gitBadge, gitMenu, onGitStatus } from "./gitflow";
 
 const COLLAPSED_KEY = "hex.collapsedGroups";
@@ -96,7 +96,7 @@ export function renderSidebar(el: HTMLElement, app: App) {
       h("span.chev", {}, "▾"),
     );
     head.addEventListener("contextmenu", (e) => {
-      const items = gitMenu(g.key);
+      const items = [...projectItems(app, g), ...gitMenu(g.key)];
       if (!items.length) return;
       e.preventDefault();
       openMenu({ x: e.clientX, y: e.clientY }, items);
@@ -184,8 +184,38 @@ function docIcon(): SVGSVGElement {
   return svg;
 }
 
+const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
+
+/** A project heading's own menu items: end its sessions, clear finished plans. */
+function projectItems(app: App, g: Group): MenuItem[] {
+  const items: MenuItem[] = [];
+  if (g.sessions.length) {
+    const busy = g.sessions.filter((s) => s.state.kind === "working" || s.state.kind === "needs_attention");
+    const names = busy.slice(0, 3).map(sessionLabel).join(", ") + (busy.length > 3 ? ", …" : "");
+    items.push({
+      label: `End all sessions (${g.sessions.length})`,
+      confirm: busy.length ? `Click again: ${busy.length} still busy (${names})` : `Click again to end ${plural(g.sessions.length, "session")}`,
+      danger: true,
+      run: () => app.endSessions(g.sessions.map((s) => s.id)),
+    });
+  }
+  const done = g.works.filter((w) => w.stage === "done");
+  if (done.length) {
+    items.push({
+      label: `Remove finished plans (${done.length})`,
+      confirm: `Click again to remove ${plural(done.length, "plan")} (files stay)`,
+      danger: true,
+      run: () => done.forEach((w) => app.removeWork(w.id)),
+    });
+  }
+  return items;
+}
+
 /** A piece of work's plan (and review) as document rows under its project. */
 function docRows(app: App, w: WorkInfo): HTMLElement[] {
+  const live = [w.planner, w.reviewer, w.builder, w.verifier].filter(
+    (id): id is string => !!id && !!app.sessions.get(id) && app.sessions.get(id)!.state.kind !== "exited",
+  );
   const item = (label: string, sub: string, path: string) => {
     const el = h(
       "div.row.doc-row",
@@ -193,6 +223,18 @@ function docRows(app: App, w: WorkInfo): HTMLElement[] {
       h("div.main", {}, h("div.branch", {}, docIcon(), label), h("div.state", {}, h("span.label", {}, sub))),
     );
     activate(el, () => app.openDocument(path, null));
+    el.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      openMenu({ x: e.clientX, y: e.clientY }, [
+        { label: "Open", run: () => app.openDocument(path, null) },
+        {
+          label: "Remove plan",
+          confirm: live.length ? `Click again: also ends ${plural(live.length, "session")}` : "Click again to remove (files stay)",
+          danger: true,
+          run: () => app.removeWork(w.id),
+        },
+      ]);
+    });
     return el;
   };
   const title = w.title || "Plan";

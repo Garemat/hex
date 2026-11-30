@@ -53,6 +53,9 @@ pub struct Session {
     options: crate::spells::Options,
     output: broadcast::Sender<Bytes>,
     events: broadcast::Sender<DaemonMsg>,
+    /// Removed by the user: its exit isn't announced (it's already gone
+    /// from every client).
+    forgotten: std::sync::atomic::AtomicBool,
 }
 
 /// Which session a spawn creates: a new one, or one coming back after a
@@ -185,6 +188,7 @@ impl Session {
             transcript: Mutex::default(),
             output,
             events,
+            forgotten: Default::default(),
         });
 
         let s = session.clone();
@@ -199,9 +203,11 @@ impl Session {
                 let code = child.wait().ok().map(|st| st.exit_code() as i32);
                 tracing::info!(%id, ?code, "session exited");
                 s.set_state(AgentState::Exited { code });
-                let _ = s
-                    .events
-                    .send(DaemonMsg::SessionUpdated { session: s.info() });
+                if !s.forgotten.load(std::sync::atomic::Ordering::SeqCst) {
+                    let _ = s
+                        .events
+                        .send(DaemonMsg::SessionUpdated { session: s.info() });
+                }
             })?;
 
         Ok(session)
@@ -476,6 +482,17 @@ impl Session {
 
     pub fn kill(&self) -> io::Result<()> {
         self.killer.lock().kill()
+    }
+
+    /// End it if it's running and stop announcing it (it's being removed).
+    pub fn end_quietly(&self) {
+        self.forgotten
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        if !self.is_exited()
+            && let Err(e) = self.kill()
+        {
+            tracing::warn!(id = %self.info().id, "kill failed: {e}");
+        }
     }
 
     /// Apply a hook payload.

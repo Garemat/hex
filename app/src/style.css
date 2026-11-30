@@ -823,3 +823,6 @@ fieldset .appr-choice { margin-top: 8px; }
 .model-select { max-width: 260px; }
 .agent-models-note { padding-block: 2px; }
 .ins-handoff { margin: 0 0 8px; font-size: 12px; color: var(--muted); }
+
+/* A menu item waiting for its confirming second click. */
+.menu-item.armed { font-weight: 600; }

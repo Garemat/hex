@@ -262,6 +262,8 @@ export interface MenuItem {
   run: () => void;
   danger?: boolean;
   disabled?: boolean;
+  /** Ask first: the first click shows this instead and keeps the menu open; a second click runs it. */
+  confirm?: string;
 }
 
 let openMenuEl: HTMLElement | null = null;
@@ -291,7 +293,14 @@ export function openMenu(at: { x: number; y: number } | HTMLElement, items: (Men
       h("span", {}, item.label),
       item.hint ? h("kbd", {}, item.hint) : null,
     );
+    let armed = false;
     b.addEventListener("click", () => {
+      if (item.confirm && !armed) {
+        armed = true;
+        b.classList.add("armed");
+        b.querySelector("span")!.textContent = item.confirm;
+        return;
+      }
       closeMenu();
       item.run();
     });

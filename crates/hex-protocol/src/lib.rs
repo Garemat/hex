@@ -849,6 +849,19 @@ pub enum ClientMsg {
     Kill {
         session: SessionId,
     },
+    /// End `sessions` (killing any still running) and forget them: they
+    /// leave the sidebar and aren't restored. Replies `Done`.
+    EndSessions {
+        req: u64,
+        sessions: Vec<SessionId>,
+    },
+    /// Forget a piece of work: end its sessions and drop it from hex's
+    /// list. Its PLAN.md, revisions and ledger stay in the folder. Replies
+    /// `Done`; every client gets `WorkRemoved`.
+    RemoveWork {
+        req: u64,
+        work: String,
+    },
     /// A raw hook payload (JSON) from an agent running in `session`.
     Hook {
         session: SessionId,
@@ -1209,6 +1222,10 @@ pub enum DaemonMsg {
     },
     WorkUpdated {
         work: WorkInfo,
+    },
+    /// A piece of work was removed (`RemoveWork`).
+    WorkRemoved {
+        work: String,
     },
     /// A document changed: a plan saved, a review written, an edit.
     /// `kind` is "plan", "review" or "edit".

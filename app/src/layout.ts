@@ -273,6 +273,13 @@ export function forgetSession(ws: Workspace, session: string): void {
   detach(ws, session, null);
 }
 
+/** Close the panes following piece of work `work` (it was removed). */
+export function forgetWork(ws: Workspace, work: string): void {
+  for (const t of ws.tabs) {
+    for (const p of panes(t.layout).filter((q) => q.work === work)) setLayout(t, removePane(t.layout, p.id));
+  }
+}
+
 export function closePane(ws: Workspace, id: string): void {
   const tab = activeTab(ws);
   setLayout(tab, removePane(tab.layout, id));

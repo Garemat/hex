@@ -222,6 +222,19 @@ async fn list_agents(client: State<'_, DaemonClient>) -> CmdResult<Vec<hex_proto
 
 /// Change an agent, or reset it (`def` left out).
 #[tauri::command]
+async fn end_sessions(
+    client: State<'_, DaemonClient>,
+    sessions: Vec<hex_protocol::SessionId>,
+) -> CmdResult<()> {
+    client.end_sessions(sessions).await
+}
+
+#[tauri::command]
+async fn remove_work(client: State<'_, DaemonClient>, work: String) -> CmdResult<()> {
+    client.remove_work(work).await
+}
+
+#[tauri::command]
 async fn save_spell(
     client: State<'_, DaemonClient>,
     name: String,
@@ -382,6 +395,8 @@ fn main() {
             handover,
             save_agent,
             save_spell,
+            end_sessions,
+            remove_work,
             read_plan,
             build_from_plan,
             build_work,

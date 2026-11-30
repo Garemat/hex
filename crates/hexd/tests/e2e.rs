@@ -2540,3 +2540,113 @@ async fn custom_endpoints_are_saved_and_reach_the_session() {
     send(&mut w, ClientMsg::Attach { session: id }).await;
     expect_output(&mut r, id, "OPENAI_MODEL=local-model").await;
 }
+
+/// Removing a piece of work ends its sessions and forgets it; ending
+/// sessions removes them (running or not) without their exit coming back.
+#[tokio::test]
+async fn work_and_sessions_can_be_removed() {
+    use hex_protocol::Stage;
+    let d = start().await;
+    let (mut r, mut w) = transport::connect_to(&d.addr).await.unwrap();
+    let root = d.dir.as_ref().unwrap().path().to_path_buf();
+    let folder = root.join("work");
+    std::fs::create_dir_all(&folder).unwrap();
+    send(
+        &mut w,
+        ClientMsg::Spawn {
+            req: 1,
+            spawn: SpawnRequest {
+                spell: "fakeclaude".into(),
+                cwd: Some(folder.clone()),
+                cols: 120,
+                rows: 30,
+                team: Some("plan".into()),
+                ..SpawnRequest::default()
+            },
+        },
+    )
+    .await;
+    let work = stage_of(&mut r, Stage::Planning).await;
+    let planner = work.planner.unwrap();
+
+    send(
+        &mut w,
+        ClientMsg::RemoveWork {
+            req: 2,
+            work: work.id.clone(),
+        },
+    )
+    .await;
+    let mut removed = (false, false, false);
+    expect(&mut r, |m| {
+        match m {
+            DaemonMsg::SessionRemoved { session } if session == planner => removed.0 = true,
+            DaemonMsg::WorkRemoved { work: id } if id == work.id => removed.1 = true,
+            DaemonMsg::Done { req: 2 } => removed.2 = true,
+            DaemonMsg::Error { message, .. } => panic!("{message}"),
+            _ => {}
+        }
+        (removed == (true, true, true)).then_some(())
+    })
+    .await;
+    send(
+        &mut w,
+        ClientMsg::RemoveWork {
+            req: 3,
+            work: work.id.clone(),
+        },
+    )
+    .await;
+    expect(&mut r, |m| match m {
+        DaemonMsg::Error { req: Some(3), .. } => Some(()),
+        _ => None,
+    })
+    .await;
+
+    // A running session and an exited one, ended together.
+    let running = spawn(&mut r, &mut w, 4, "echo", &root).await;
+    let done = spawn(&mut r, &mut w, 5, "ask", &root).await;
+    send(&mut w, ClientMsg::Kill { session: done }).await;
+    expect(&mut r, |m| match m {
+        DaemonMsg::SessionUpdated { session }
+            if session.id == done && matches!(session.state, AgentState::Exited { .. }) =>
+        {
+            Some(())
+        }
+        _ => None,
+    })
+    .await;
+    send(
+        &mut w,
+        ClientMsg::EndSessions {
+            req: 6,
+            sessions: vec![running, done],
+        },
+    )
+    .await;
+    expect(&mut r, |m| match m {
+        DaemonMsg::Done { req: 6 } => Some(()),
+        _ => None,
+    })
+    .await;
+    // Nothing about them after that: no exit notice brings one back.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    send(&mut w, ClientMsg::ListSessions).await;
+    let (list, late) = {
+        let mut late = Vec::new();
+        let list = expect(&mut r, |m| match m {
+            DaemonMsg::Sessions { sessions } => Some(sessions),
+            DaemonMsg::SessionUpdated { session } => {
+                late.push(session.id);
+                None
+            }
+            _ => None,
+        })
+        .await;
+        (list, late)
+    };
+    for id in [planner, running, done] {
+        assert!(!list.iter().any(|s| s.id == id), "{id} is still listed");
+        assert!(!late.contains(&id), "{id} was announced after removal");
+    }
+}

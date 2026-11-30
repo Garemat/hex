@@ -96,6 +96,24 @@ fn unknown_request(frame: &[u8], error: &str) -> DaemonMsg {
 }
 
 impl Daemon {
+    /// End `ids` (killing any still running) and forget them: every client
+    /// is told they're gone, and the manifest no longer restores them.
+    pub(crate) fn end_sessions(&self, ids: &[SessionId]) {
+        let gone: Vec<_> = {
+            let mut map = self.sessions.lock();
+            ids.iter().filter_map(|id| map.remove(id)).collect()
+        };
+        for s in &gone {
+            s.end_quietly();
+            self.publish(DaemonMsg::SessionRemoved {
+                session: s.info().id,
+            });
+        }
+        if !gone.is_empty() {
+            self.save_manifest();
+        }
+    }
+
     /// The spells as loaded now (Settings can change them).
     pub(crate) fn spells(&self) -> Arc<Spells> {
         self.spells.read().clone()
@@ -872,6 +890,26 @@ impl Daemon {
                 } else if let Err(e) = s.kill() {
                     tracing::warn!(%id, "kill failed: {e}");
                 }
+            }
+            ClientMsg::EndSessions { req, sessions } => {
+                self.end_sessions(&sessions);
+                reply(DaemonMsg::Done { req });
+            }
+            ClientMsg::RemoveWork { req, work } => {
+                let Some(w) = self.works.remove(&work) else {
+                    return reply(DaemonMsg::Error {
+                        req: Some(req),
+                        message: format!("there's no piece of work {work}"),
+                    });
+                };
+                let ids: Vec<_> = [w.planner, w.reviewer, w.builder, w.verifier]
+                    .into_iter()
+                    .flatten()
+                    .collect();
+                self.end_sessions(&ids);
+                crate::works::record(&w, "removed", None, serde_json::json!({}));
+                self.publish(DaemonMsg::WorkRemoved { work });
+                reply(DaemonMsg::Done { req });
             }
             ClientMsg::Hook {
                 session: id,

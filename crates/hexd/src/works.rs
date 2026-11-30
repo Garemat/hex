@@ -117,6 +117,15 @@ impl Works {
         work
     }
 
+    /// Drop work `id`; returns it if there was one.
+    pub fn remove(&self, id: &str) -> Option<WorkInfo> {
+        let mut list = self.list.lock();
+        let i = list.iter().position(|w| w.id == id)?;
+        let work = list.remove(i);
+        self.persist(&list);
+        Some(work)
+    }
+
     /// Change work `id`; returns it as changed (None if there's no such work
     /// or nothing changed).
     pub fn update(&self, id: &str, change: impl FnOnce(&mut WorkInfo)) -> Option<WorkInfo> {
