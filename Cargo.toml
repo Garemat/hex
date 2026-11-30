@@ -5,6 +5,7 @@ members = [
   "crates/hexd",
   "crates/hex-hook",
   "crates/hex-git",
+  "crates/hex-llm",
   "app/src-tauri",
 ]
 
@@ -17,6 +18,7 @@ repository = "https://github.com/Garemat/hex"
 [workspace.dependencies]
 hex-protocol = { path = "crates/hex-protocol" }
 hex-git = { path = "crates/hex-git" }
+hex-llm = { path = "crates/hex-llm" }
 
 anyhow = "1"
 base64 = "0.22"

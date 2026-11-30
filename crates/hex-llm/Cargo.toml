@@ -1,0 +1,17 @@
+[package]
+name = "hex-llm"
+description = "A streaming client for the Claude API and OpenAI-compatible servers, with tool calls"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+futures.workspace = true
+hex-protocol.workspace = true
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "stream", "json", "http2", "charset", "system-proxy"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+serde_json.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true

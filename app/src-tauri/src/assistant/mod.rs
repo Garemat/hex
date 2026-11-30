@@ -182,7 +182,7 @@ pub async fn assistant_ask(
             )
             .await;
     }
-    let llm = llm::Client::new(&settings, key(&settings).await)?;
+    let llm = llm::client(&settings, key(&settings).await)?;
     let mut chat = assistant
         .chat
         .try_lock()
@@ -291,7 +291,7 @@ pub async fn assistant_test(
             .agent_test(settings.tool.clone(), settings.model.clone())
             .await;
     }
-    let llm = llm::Client::new(&settings, key(&settings).await)?;
+    let llm = llm::client(&settings, key(&settings).await)?;
     let mut text = String::new();
     let history = [llm.user_message(&["Reply with the single word: ready".into()])];
     llm.turn(
