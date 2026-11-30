@@ -17,6 +17,14 @@ use std::path::{Path, PathBuf};
 pub const ENV_SESSION: &str = "HEX_SESSION_ID";
 /// `Name <email>` for the agent working in a session.
 pub const ENV_COAUTHOR: &str = "HEX_COAUTHOR";
+/// Set in a Docker sandbox: there's no way to push from there, and hex
+/// pushes from the host instead (docs/SANDBOX.md).
+pub const ENV_SANDBOX: &str = "HEX_SANDBOX";
+
+/// Whether this runs in one of hex's Docker sandboxes.
+pub fn in_sandbox() -> bool {
+    std::env::var_os(ENV_SANDBOX).is_some_and(|v| !v.is_empty())
+}
 
 pub struct Ctx {
     pub git: Git,
@@ -248,24 +256,51 @@ fn prepare(ctx: &Ctx, args: &[String]) -> i32 {
 }
 
 fn post_commit(ctx: &Ctx) -> i32 {
+    if in_sandbox() {
+        // hexd sees the new commit and pushes it from the host.
+        return 0;
+    }
+    push_after_commit(ctx, true);
+    // The commit is made whatever happened to the push.
+    0
+}
+
+/// From the host, for a Docker sandbox's commit in `dir`: push it as the
+/// post-commit step would, without running the repo's hooks (the sandbox
+/// could have changed what they run). Quiet; failures go to hex's events.
+pub fn push_for_sandbox(dir: &Path) {
+    let git = Git::at(dir);
+    if git.config_bool("hex.workflow") != Some(true) {
+        return;
+    }
+    let Some(root) = git.root() else { return };
+    let ctx = Ctx {
+        git: Git::at(&root),
+        root,
+        settings: Settings::load(),
+    };
+    push_after_commit(&ctx, false);
+}
+
+fn push_after_commit(ctx: &Ctx, verify: bool) {
     let on = ctx
         .git
         .config_bool("hex.push")
         .or(ctx.settings.push_after_commit)
         .unwrap_or(true);
     if !on {
-        return 0;
+        return;
     }
     let Some(branch) = ctx.git.branch() else {
-        return 0;
+        return;
     };
     if ctx.is_protected(&branch) || ctx.git.in_progress().is_some() {
-        return 0;
+        return;
     }
     let Some(commit) = ctx.git.head() else {
-        return 0;
+        return;
     };
-    match push::push(&ctx.git, &branch, &commit, true, &[]) {
+    match push::push_as(&ctx.git, &branch, &commit, true, &[], verify) {
         Ok(Pushed::Done { branch, .. }) => {
             println!("hex: pushed {branch}");
         }
@@ -281,8 +316,6 @@ fn post_commit(ctx: &Ctx) -> i32 {
             ctx.event("push", false, format!("push failed: {one}"), Some(why));
         }
     }
-    // The commit is made whatever happened to the push.
-    0
 }
 
 /// The base to diff a pushed commit against: what the remote had, or

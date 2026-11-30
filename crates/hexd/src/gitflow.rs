@@ -458,6 +458,11 @@ fn label_of(work: &WorkInfo) -> String {
     }
 }
 
+/// The commit `dir`'s checkout is on.
+pub fn head(dir: &Path) -> Option<String> {
+    Git::at(dir).head()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -70,6 +70,20 @@ pub fn push(
     newest: bool,
     env: &[(&str, &str)],
 ) -> Result<Pushed, String> {
+    push_as(git, branch, commit, newest, env, true)
+}
+
+/// [`push`], with the repo's hooks run (`verify`) or not: hex pushes for
+/// a Docker sandbox from the host, where the hooks would run code the
+/// sandbox could have changed (docs/SANDBOX.md).
+pub fn push_as(
+    git: &Git,
+    branch: &str,
+    commit: &str,
+    newest: bool,
+    env: &[(&str, &str)],
+    verify: bool,
+) -> Result<Pushed, String> {
     let Some(remote) = git.push_remote(branch) else {
         return Ok(Pushed::Skipped("no remote".into()));
     };
@@ -94,7 +108,12 @@ pub fn push(
     // Always ask the remote: a tracking ref can be stale. A push of what's
     // already there costs one round trip.
     let refspec = format!("{tip}:refs/heads/{branch}");
-    let mut cmd = git.cmd(&["push", "--quiet", "--porcelain", &remote, &refspec]);
+    let mut args = vec!["push", "--quiet", "--porcelain"];
+    if !verify {
+        args.push("--no-verify");
+    }
+    args.extend([remote.as_str(), refspec.as_str()]);
+    let mut cmd = git.cmd(&args);
     for (k, v) in env {
         cmd.env(k, v);
     }

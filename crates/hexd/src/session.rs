@@ -60,6 +60,8 @@ pub struct Session {
     /// Its Docker sandbox, and where its conversation folders are on this
     /// machine (docs/SANDBOX.md).
     sandbox: Option<(String, std::path::PathBuf)>,
+    /// For a sandbox: the commit its checkout was on when last looked at.
+    head: Mutex<Option<String>>,
 }
 
 /// Which session a spawn creates: a new one, or one coming back after a
@@ -231,6 +233,7 @@ impl Session {
             events,
             forgotten: Default::default(),
             sandbox,
+            head: Mutex::default(),
         });
 
         let s = session.clone();
@@ -547,6 +550,26 @@ impl Session {
         } else if let Some((name, _)) = self.sandbox.clone() {
             // Already ended (its sandbox stopped): remove it now.
             std::thread::spawn(move || crate::sandbox::remove(&name));
+        }
+    }
+
+    /// For a session in a sandbox: push a commit it made, from here (it has
+    /// no way to push; docs/SANDBOX.md). Runs git: call it off the async
+    /// runtime.
+    pub fn push_from_sandbox(&self) {
+        if self.sandbox.is_none() {
+            return;
+        }
+        let Some(cwd) = self.info.lock().cwd.clone() else {
+            return;
+        };
+        let Some(head) = crate::gitflow::head(&cwd) else {
+            return;
+        };
+        let before = self.head.lock().replace(head.clone());
+        // The first look only notes where it started.
+        if before.is_some_and(|b| b != head) {
+            hex_git::hook::push_for_sandbox(&cwd);
         }
     }
 

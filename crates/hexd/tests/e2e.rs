@@ -2720,6 +2720,28 @@ async fn a_session_runs_in_its_own_sandbox() {
         );
     };
     git(&["init", "-q", "-b", "base"]);
+    git(&[
+        "-c",
+        "user.email=t@t",
+        "-c",
+        "user.name=t",
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "a",
+    ]);
+    git(&["switch", "-q", "-c", "feat/boxed"]);
+    // hex's workflow on, with a remote: the host pushes what it commits.
+    let remote = root.join("remote.git");
+    let out = std::process::Command::new("git")
+        .args(["init", "-q", "--bare"])
+        .arg(&remote)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    git(&["remote", "add", "origin", remote.to_str().unwrap()]);
+    git(&["config", "hex.workflow", "true"]);
 
     send(&mut w, ClientMsg::SandboxStatus { req: 1 }).await;
     expect(&mut r, |m| match m {
@@ -2809,6 +2831,34 @@ async fn a_session_runs_in_its_own_sandbox() {
     let plan =
         std::fs::read_to_string(root.join(format!("state/sandbox/{name}/launch.json"))).unwrap();
     assert!(!plan.contains("sk-boxed-test"));
+
+    // It commits (inside, where it can't push): hexd pushes from here.
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    git(&[
+        "-c",
+        "user.email=t@t",
+        "-c",
+        "user.name=t",
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "boxed",
+    ]);
+    let mut pushed = String::new();
+    for _ in 0..60 {
+        let out = std::process::Command::new("git")
+            .args(["log", "-1", "--format=%s", "feat/boxed"])
+            .current_dir(&remote)
+            .output()
+            .unwrap();
+        pushed = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+        if pushed == "boxed" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(pushed, "boxed", "the host didn't push the sandbox's commit");
 
     // Ended: its sandbox stops. Removed: its sandbox goes.
     send(&mut w, ClientMsg::Kill { session: info.id }).await;

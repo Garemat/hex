@@ -39,6 +39,12 @@ fn main() {
 }
 
 fn pr(args: &[String]) -> i32 {
+    if hook::in_sandbox() {
+        eprintln!(
+            "hex: publishing runs on the host, not in a sandbox: ask the developer to open the PR from hex"
+        );
+        return 1;
+    }
     let mut req = publish::Request {
         dir: std::env::current_dir().unwrap_or_default(),
         draft: true,

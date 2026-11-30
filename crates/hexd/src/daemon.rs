@@ -358,6 +358,7 @@ impl Daemon {
                     .collect();
                 let now = session::now_ms();
                 for s in sessions {
+                    s.push_from_sandbox();
                     let usage = s.refresh_usage(&taken);
                     let limit = s.check_limit(&daemon.limits);
                     if limit {
