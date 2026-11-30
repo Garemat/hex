@@ -21,9 +21,10 @@ cmd = "/bin/sh"
 args = ["-c", "stty raw -echo; printf '\\033]7501;?\\007'; head -c 10 >/dev/null; printf '\\033]7501;state=blocked:app=t:kind=permission:msg=QmFzaA==\\033\\\\'; exec cat"]
 
 # An agent with no state reporting: works, then asks and waits.
+# Waits a moment first, so its Working update can't arrive before Spawned.
 [spells.ask]
 cmd = "/bin/sh"
-args = ["-c", "for i in 1 2 3 4 5 6 7 8 9 10; do echo thinking $i; sleep 0.1; done; printf 'Apply these changes? (y/n) '; exec cat"]
+args = ["-c", "sleep 0.5; for i in 1 2 3 4 5 6 7 8 9 10; do echo thinking $i; sleep 0.1; done; printf 'Apply these changes? (y/n) '; exec cat"]
 idle_after_ms = 400
 
 # A quiet Claude Code stand-in that goes idle (for handovers).
