@@ -1,0 +1,370 @@
+# Sandboxes: running a session in a Docker sandbox
+
+Status: design, 2026-11-30. From tests with `sbx` v0.54.1 on Linux
+(Bazzite, KVM), revised after a Codex second opinion (changes listed at
+the end). Nothing built yet.
+
+## The goal
+
+When casting a spell, the Runtime choice (today "Host", with "Docker
+sandbox" greyed out) runs the session inside a Docker Sandbox: a microVM
+with its own kernel, Docker and network, which sees only what hex shares
+with it. A mistake or a prompt injection inside it can't reach the rest
+of the machine.
+
+As on the host, these keep working:
+
+- worktrees, including several pieces of work in one area at once;
+- resume after a restart;
+- transcripts, usage and search;
+- state through OSC 7501;
+- custom endpoints;
+- hex's git workflow.
+
+Cloud sandboxes (`sbx --cloud`) come later. Nothing here should rule them
+out.
+
+It's agent-agnostic: what's tool-specific goes through the tool adapters
+(docs/ADAPTERS.md).
+
+**Linux first.** `sbx` also runs on Windows 11 and Apple-silicon macOS.
+Before offering it there, check on each one:
+
+- path mapping;
+- the launcher;
+- finding transcripts;
+- terminal size;
+- stopping.
+
+## What the tests showed
+
+| Question | Finding |
+| --- | --- |
+| Sharing folders | `sbx create AGENT PATH [PATH[:TARGET][:ro]]...` shares the host files themselves (no sync), at the same path by default. Fixed when the sandbox is created. |
+| Worktrees | Share the worktree and the main clone's `.git`: git works inside, and a commit made in the sandbox shows on the branch on the host. |
+| Covering a path | A file or folder shared over a path inside another share replaces it (`empty:/path/.env:ro` reads as empty). `:ro` alone only stops writes. |
+| Isolation | Nothing outside the shares exists inside (not even `/home/<user>`). |
+| Transcripts | Claude Code with a host folder shared at `~/.claude/projects/<key>` wrote its transcript straight to the host, owned by the user. |
+| OSC 7501 | Passes through `sbx exec -it` both ways. |
+| Terminal size | Starts at 0×0 under `sbx exec -it`. The first resize fixes it. |
+| Killing | Killing the `sbx exec` client leaves the process inside running. `sbx stop` ends everything inside. |
+| hexd's socket | A host Unix socket in a share works from inside. |
+| localhost | Blocked by default and queued in `sbx policy approval ls`. With a rule for the sandbox, `host.docker.internal:<port>` reaches the host. |
+| Keys | `sbx secret set-custom --host H --env NAME --value-stdin --sandbox S` gives the sandbox a placeholder. The host proxy puts the real value in request headers only. |
+| Speed | First sandbox about 15s (image download, about 230 MB). Then: create about 6s, restart a stopped one about 3s, `sbx exec` under 1s, stop under 1s. |
+| Machine-readable | `sbx ls --json`. `sbx exec` exits 125 when it couldn't run the command. |
+| Docker's "host sessions" kits | One host folder for every sandbox, so sandboxes see each other's transcripts. Not used. |
+
+## Shape
+
+### One sandbox per session
+
+Each sandboxed session gets its own sandbox, named
+`hex-<project>-<session id>`. Several sessions can still work in one
+worktree, each in its own VM. Why per session:
+
+- **Transcripts stay private.** A session's VM holds only its own
+  history.
+- **Grants stay with one session.** Network rules, endpoint secrets and
+  host access belong to that session only.
+- **Stopping is reliable.** `sbx stop` ends everything inside. No
+  process-group tracking in a VM the agent controls.
+- **No clashes.** Ports, Docker and installs aren't shared, even with a
+  session in the same worktree.
+
+**Lifecycle follows the session.**
+
+| Session | Sandbox |
+| --- | --- |
+| Starts | created, or started if it already exists (resume) |
+| Ends or is killed | `sbx stop` |
+| Forgotten or removed | `sbx rm`, its secrets and rules removed |
+
+A resumed session gets its sandbox back with whatever the agent installed.
+If the sandbox is gone, a new one is created and the conversation still
+resumes, because transcripts live on the host.
+
+**Ownership is recorded first.** Before `sbx create`, hex writes the
+sandbox name, session id and a launch generation to its state folder
+(`<state>/sandbox/<name>/sandbox.json`). On start, hexd reconciles:
+
+- sandboxes it made with no live session are stopped;
+- a create that was cut short is removed;
+- any it made that are gone are dropped from its records.
+
+Create, start, stop and remove for one sandbox are serialized, and a
+launch waits for a stop or remove in progress. hex never touches a
+sandbox it didn't record.
+
+### What's shared
+
+hex states every share explicitly. The paths are canonical, and nothing
+is shared above them.
+
+1. **The session's folder.** Sandboxed sessions must have one: no
+   default to the home folder. hex refuses these, or any folder that
+   contains them:
+   - the home folder;
+   - `/`;
+   - hex's state folder.
+2. **The main clone's `.git`**, when the folder is a worktree (from
+   `git rev-parse --git-common-dir`), writable, with git's configuration
+   covered. See Git.
+3. **The session's own state folder**,
+   `<state>/sandbox/<name>/home/`, shared at the paths its tool keeps
+   conversations. See Transcripts.
+4. **hex's binaries** the session calls: `hex-git` (the repo's hooks name
+   it), `hex-chat`, the launcher. Read-only, at their host paths.
+
+hexd's socket is not shared (see hex's tools).
+
+### Git
+
+The agent commits inside; hex pushes from the host. The sandbox can't
+change how git behaves on the host.
+
+- **git's configuration is covered.** A writable `.git` would let the
+  agent set, for example, `core.fsmonitor` or add a hook in
+  `.git/config` or `.git/hooks`. Git on the host would then run it the
+  next time hex runs `git status`. So hex shares these over the
+  `.git` share, as read-only copies made at creation:
+  - `.git/config`;
+  - `.git/worktrees/<wt>/config.worktree`, when present;
+  - `.git/info`.
+
+  It also shares an empty `.git/hooks`.
+  - hex-git's hooks are defined in that config, so they still run
+    inside.
+  - The user's own `.git/hooks` (for example from `~/.git-templates`)
+    don't run inside. They would fail there anyway, with no credentials.
+  - Commits, refs, the index and objects stay writable.
+- **No git credentials inside.** hex blocks sbx's `GH_TOKEN` placeholder
+  rule for its sandboxes, and passes no git account variables (see
+  Starting a session).
+- **Push after commit, from the host.** hexd already watches each
+  worktree's git state. For a sandboxed session's worktree, when the
+  branch tip moves, hexd runs hex-git's push step on the host. It uses
+  the repo's profile and accounts and the same rules as now (lock per
+  remote/branch, newest tip, never force). The hook's own push step
+  inside sees `HEX_SANDBOX=1` and skips, saying the host pushes.
+- **Publishing is unchanged.** hex already publishes for a PR on the
+  host (docs/GIT.md): it pins the commit, runs the push checks, pushes
+  and opens the PR.
+- **Checks run in the sandbox.** Commit and push checks run repo-defined
+  commands (tests, `npm run lint` …) that the agent can edit. For a
+  sandboxed session's worktree, hex runs them with `sbx exec` against
+  the pinned commit, and reads the results back. Only the push itself
+  runs on the host.
+- **What's still exposed.** Through the shared objects and refs, the
+  agent could:
+  - read other worktrees' committed content in the same repo;
+  - move other branches' refs.
+
+  Neither runs code on the host. Moved refs can be recovered from the
+  reflog, and hex only ever pushes the session's own branch at the commit
+  it checked. If that's too much for a project, sbx's clone mode (the
+  agent works on its own clone, and hex fetches its commits) is the
+  stricter option. It's not planned now, because it hides work in
+  progress until it's committed.
+
+### Starting a session
+
+hexd still owns the PTY, and runs:
+
+```
+sbx exec -it -w <cwd> -e K=V ... <sandbox> <launcher> <program> <args...>
+```
+
+- **A launch spec, not a host command.** `Spell::command` resolves host
+  programs and the host shell, so the sandbox path builds a guest launch
+  spec instead:
+  - the program, cwd, args and env as they'll be inside;
+  - the adapters' argument order kept as now;
+  - the program named as the kit installs it, never a host path.
+- **Kit.** The adapter names one: Claude Code `claude`, Codex `codex`,
+  anything else `shell` (hex-chat runs as the shared binary on it). A
+  spell can set `sandbox_kit`. The kit is recorded with the sandbox, and
+  a different kit on resume means a new sandbox.
+- **Environment from an allow-list.** The guest gets only:
+  - hex's own variables (`HEX_SESSION_ID`, `HEX_COAUTHOR`,
+    `HEX_SANDBOX=1`);
+  - the spell's `env`;
+  - the adapter's endpoint wiring, built with the guest URL (a
+    `localhost` URL rewritten to `host.docker.internal` before wiring,
+    since Codex puts it in argv) and a placeholder in place of the key.
+
+  It doesn't get:
+  - the host environment;
+  - git profile variables;
+  - `HEX_SOCKET`.
+
+  Host secret lookup is separate from adapter wiring.
+- **The launcher** (a small binary, shared read-only) waits for the
+  terminal size hexd passes, so the agent never sees 0×0. It then execs
+  the program. Nothing depends on files the guest could rewrite.
+- **The `sbx` banner** ("✓ sandbox … started") is avoided by starting the
+  sandbox with a separate `sbx` call first. The pane shows creation
+  progress.
+
+### Transcripts and resume
+
+Each adapter names the folders under the agent's home that hold its
+conversations. This is a new optional, location-aware part of
+`Conversations`:
+
+| Tool | Folders (under `/home/agent`) | Host lookup |
+| --- | --- | --- |
+| Claude Code | `.claude/projects/<project key>` | `transcript_in(root, …)` with the session's folder as root |
+| Codex | `.codex/sessions`, `.codex/archived_sessions` | `rollout::find_in` / `discover_in` on the session's folder |
+| hex-chat | `chat/` under `HEX_STATE_DIR`, which points into the session folder | the store, plus a reader if search is offered |
+| no adapter | none | comes back by re-running |
+
+- They're shared from `<state>/sandbox/<name>/home/…`, at creation, so
+  the session sees only its own history. Sign-in and tool settings stay
+  inside, under sbx's control.
+- **The session's runtime and storage are saved with it** (`Saved`). A
+  restart then resumes it in its sandbox, reading from the right place.
+- **The guest writes these files, so hex reads them as untrusted:**
+  - opens refuse symlinks and special files;
+  - lookups stay inside the folder;
+  - sizes are capped.
+
+  This applies to discovery, usage, search and resume. Today's readers
+  follow paths and walk folders with `is_dir()`.
+- **Different inside a sandbox:**
+  - Claude's live "which conversation is this process on" check
+    (`sessions/<pid>.json`) is skipped. hex keeps the id it chose at
+    launch, so a `/clear` inside isn't followed.
+  - Codex discovery matches the guest cwd, which is the same path as on
+    the host.
+- **`sbx rm` loses no conversation.** Forgetting a session deletes its
+  state folder too.
+
+### Endpoints
+
+- **The key never enters the VM.** hex looks the key up at launch as
+  now. It stores it with `sbx secret set-custom --sandbox <name> --host
+  <endpoint host> --env <the tool's key variable> --value-stdin`. The
+  guest gets a placeholder, and the proxy puts the key into headers,
+  which is where Claude, Codex and OpenAI-style tools send it.
+- **sbx's secret store keeps it on the host** until the sandbox is
+  removed. That's sbx storing it, not hexd.
+- **Network rule.** The endpoint host gets a rule for that sandbox only,
+  for exactly that host and port.
+- **localhost.** A `localhost` endpoint is rewritten to
+  `host.docker.internal`. Its rule needs the user's approval the first
+  time, because it opens a host service to the VM.
+
+### Network approvals
+
+Hosts the policy doesn't cover queue in `sbx policy approval ls`. While
+sandboxed sessions run, hex polls it and shows each request as an
+approval card on its session: "Allow `pypi.org:443` for this session? /
+no". The answer goes to `sbx policy approval`.
+
+If the global policy isn't set up, hex asks once, suggesting
+`balanced`.
+
+### hex's tools for agents
+
+Sandboxed sessions start without hex's MCP tools (teams, plans,
+plan/build) and without Claude hooks over the socket. hexd's socket can
+start sessions on the host, and today's MCP scopes trust the session id
+the caller gives and resolve targets against everything.
+
+State comes through OSC 7501 alone, which needs no socket.
+
+Later, a broker would add them back, with:
+
+- a socket per sandbox, with the session identity bound to the
+  connection;
+- server-side checks on every target, path and side effect;
+- anything it starts placed in a sandbox too.
+
+### Settings and UI
+
+- **Cast dialog.** Runtime: Host / Docker sandbox. The option is
+  enabled when `sbx` is found (PATH, `~/.docker/sbx/bin`) and signed in.
+  Otherwise it says what's missing.
+- **Teams and plan/build** stay host-only until the broker exists.
+- **Spell default.** A spell can set `runtime = "sandbox"`, still a
+  choice at cast time.
+- **Pane header.** A sandbox badge. Menu: open a shell in the sandbox,
+  stop, remove.
+- **Settings → Sandboxes.** hex's sandboxes (`sbx ls --json`, only the
+  ones hex recorded), with size and state, and a remove button.
+
+### Cloud later
+
+`sbx --cloud` shares no folders. A cloud session would work on a clone
+in the sandbox, push to a branch, and hex would fetch the results (the
+clone-mode shape). These parts carry over:
+
+- the runtime choice;
+- kits named by the adapter;
+- launch specs;
+- network approvals;
+- secrets by placeholder.
+
+`Runtime` is an enum in the protocol (`Host`, `Sandbox`, later `Cloud`).
+
+## Steps
+
+1. **Protocol and spells.**
+   - `Runtime` on `SpawnRequest` (`Host` default);
+   - spell `runtime` and `sandbox_kit`;
+   - runtime and storage in `Saved`.
+2. **`sandbox.rs` in hexd.**
+   - find `sbx`;
+   - records written before create;
+   - serialized create/start/stop/remove;
+   - reconcile on start;
+   - the shares, git configuration covers and refused folders.
+3. **Launch.** Guest launch spec, environment allow-list, the launcher,
+   first size, stop by `sbx stop`.
+4. **Transcripts.**
+   - the adapter folders;
+   - location-aware lookups;
+   - confined, capped reads.
+5. **Git.** Host-side push after commit for sandboxed worktrees,
+   `HEX_SANDBOX` in hex-git's push step, checks through `sbx exec`.
+6. **Endpoints.** Secrets, the localhost rewrite with approval, network
+   rules.
+7. **Network approvals as cards.**
+8. **UI.** Cast dialog, badge, menus, Settings → Sandboxes.
+9. **Tests.**
+   - With a fake `sbx` on PATH that records argv: shares, environment
+     allow-list, lifecycle and reconcile.
+   - Unit tests for confined transcript reads (symlink, FIFO, oversize).
+   - Live opt-in tests (`--ignored`) against real `sbx`:
+     - a worktree commit pushed by the host;
+     - `.git/config` can't be written from inside;
+     - the transcript on the host;
+     - stop leaves nothing running;
+     - resume after `sbx rm`.
+
+Later: the broker for hex's tools, then teams and plan/build in
+sandboxes; macOS and Windows; cloud.
+
+## After the second opinion (Codex)
+
+What changed from the first draft:
+
+- **Per session, not per worktree.** This gives private transcripts,
+  grants for one session, reliable stops and simpler lifecycle.
+- **git's configuration is covered** and checks run in the sandbox. A
+  writable `.git` let the guest run code on the host through config or
+  hooks, and host-side checks ran guest-edited commands.
+- **No hex tools at first.** The existing MCP scopes aren't safe to
+  expose.
+- **Environment from an allow-list.** `Spell::command` puts real keys and
+  git profile variables in the environment. The URL is rewritten before
+  wiring.
+- **Explicit shares**, with no default to the home folder.
+- **Transcripts read as untrusted.**
+- **Ownership recorded before side effects**, serialized operations,
+  reconcile on start. Removing a work no longer implies removing
+  sandboxes: sessions own them.
+- **No `.env` covering.** It was creation-time only, so it gave false
+  assurance. A secret in a writable share is visible to the agent.
+- **Linux first.**
