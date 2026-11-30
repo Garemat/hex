@@ -24,4 +24,5 @@ tokio = { workspace = true, features = ["process", "signal", "io-std"] }
 uuid.workspace = true
 
 [dev-dependencies]
+portable-pty.workspace = true
 tempfile = "3"

@@ -1893,6 +1893,7 @@ dependencies = [
  "hex-protocol",
  "ignore",
  "libc",
+ "portable-pty",
  "regex",
  "serde_json",
  "tempfile",
