@@ -56,6 +56,10 @@ endpoint = { url = "https://agent.example.test/v1", key_cmd = "printf sk-boxed; 
 cmd = "/bin/sh"
 args = ["-c", "echo x >> .git/config 2>/dev/null && echo config:written || echo config:readonly; ls -A \"$(git rev-parse --git-common-dir)/hooks\" | wc -l | sed 's/^/hooks:/'; echo boxed > boxed.txt; git add boxed.txt; git -c user.email=b@b -c user.name=b commit -qm boxed && echo commit:ok; echo done:boxed; exec cat"]
 
+# Live: the real Claude Code, from its sandbox kit.
+[spells.liveclaude]
+cmd = "claude"
+
 # Stands in for Claude Code: shows the conversation args hexd passes.
 [spells.argv]
 cmd = "/bin/sh"
@@ -3089,4 +3093,102 @@ async fn live_sandbox_commits_in_a_worktree_and_is_cleaned_up() {
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
     assert!(gone, "{name} wasn't removed");
+}
+
+/// Live (`HEX_LIVE_SBX=1`): Claude Code starts from its sandbox kit with the
+/// session's own transcript folder shared at its projects folder. It stops
+/// at its own sign-in or trust screen, which is enough to see it run.
+#[tokio::test]
+#[ignore]
+async fn live_sandbox_starts_claude_from_its_kit() {
+    assert!(
+        std::env::var_os("HEX_LIVE_SBX").is_some(),
+        "set HEX_LIVE_SBX=1"
+    );
+    let base = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("live-sbx-claude");
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let d = start_in(tempfile::tempdir_in(&base).unwrap()).await;
+    let (mut r, mut w) = transport::connect_to(&d.addr).await.unwrap();
+    let root = d.dir.as_ref().unwrap().path().to_path_buf();
+    let project = root.join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    // Its own repo (else it's inside hex's, which holds hex's state).
+    let out = std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&project)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    send(
+        &mut w,
+        ClientMsg::Spawn {
+            req: 1,
+            spawn: SpawnRequest {
+                spell: "liveclaude".into(),
+                cwd: Some(project.clone()),
+                cols: 100,
+                rows: 30,
+                runtime: hex_protocol::Runtime::Sandbox,
+                ..SpawnRequest::default()
+            },
+        },
+    )
+    .await;
+    let info = expect(&mut r, |m| match m {
+        DaemonMsg::Spawned { req: 1, session } => Some(session),
+        DaemonMsg::Error {
+            req: Some(1),
+            message,
+        } => panic!("{message}"),
+        _ => None,
+    })
+    .await;
+    let name = info.sandbox.clone().unwrap();
+    send(&mut w, ClientMsg::Attach { session: info.id }).await;
+    let mut seen = Vec::new();
+    let got = timeout(Duration::from_secs(240), async {
+        loop {
+            let frame = r.next().await.unwrap().unwrap();
+            if let DaemonMsg::Output { session, data } = transport::decode(&frame).unwrap()
+                && session == info.id
+            {
+                seen.extend(data);
+                let text = String::from_utf8_lossy(&seen).to_lowercase();
+                if text.contains("claude")
+                    && (text.contains("trust")
+                        || text.contains("login")
+                        || text.contains("theme")
+                        || text.contains("sign in")
+                        || text.contains("welcome"))
+                {
+                    break;
+                }
+            }
+        }
+    })
+    .await;
+    let text = String::from_utf8_lossy(&seen).into_owned();
+    let plan =
+        std::fs::read_to_string(root.join(format!("state/sandbox/{name}/launch.json"))).unwrap();
+    send(
+        &mut w,
+        ClientMsg::EndSessions {
+            req: 2,
+            sessions: vec![info.id],
+        },
+    )
+    .await;
+    assert!(got.is_ok(), "Claude Code didn't show up:\n{text}");
+    let v: serde_json::Value = serde_json::from_str(&plan).unwrap();
+    assert_eq!(v["kit"], "claude");
+    assert_eq!(v["argv"][0], "claude");
+    assert!(
+        v["shares"].as_array().unwrap().iter().any(|s| s
+            .as_str()
+            .unwrap()
+            .contains(":/home/agent/.claude/projects/")),
+        "{plan}"
+    );
+    tokio::time::sleep(Duration::from_secs(5)).await;
 }
