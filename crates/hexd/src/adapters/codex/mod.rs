@@ -96,6 +96,15 @@ impl Tool for Codex {
         true
     }
 
+    /// Rollouts only: sign-in and settings stay inside, under sbx.
+    fn guest_folders(&self, _cwd: &Path) -> Vec<PathBuf> {
+        vec![".codex/sessions".into(), ".codex/archived_sessions".into()]
+    }
+
+    fn sandbox_kit(&self) -> &'static str {
+        "codex"
+    }
+
     fn conversations(&self) -> Option<&dyn Conversations> {
         Some(self)
     }
@@ -404,17 +413,31 @@ fn write_agents(agents: &[(&str, &AgentDef)], folder: &Path) -> anyhow::Result<(
     Ok(())
 }
 
+/// Codex's rollouts: under the sandbox's `home`, or the user's own.
+fn sessions_in(home: Option<&Path>) -> Option<PathBuf> {
+    match home {
+        Some(h) => Some(h.join(".codex").join("sessions")),
+        None => rollout::sessions_dir(),
+    }
+}
+
 impl Conversations for Codex {
     fn live(&self, _pid: u32) -> Option<String> {
         None
     }
 
-    fn discover(&self, cwd: &Path, since_ms: u64, taken: &[String]) -> Option<String> {
-        rollout::discover_in(&rollout::sessions_dir()?, cwd, since_ms, taken)
+    fn discover(
+        &self,
+        home: Option<&Path>,
+        cwd: &Path,
+        since_ms: u64,
+        taken: &[String],
+    ) -> Option<String> {
+        rollout::discover_in(&sessions_in(home)?, cwd, since_ms, taken)
     }
 
-    fn transcript(&self, _cwd: &Path, id: &str) -> Option<PathBuf> {
-        rollout::find_in(&rollout::sessions_dir()?, id)
+    fn transcript(&self, home: Option<&Path>, _cwd: &Path, id: &str) -> Option<PathBuf> {
+        rollout::find_in(&sessions_in(home)?, id)
     }
 
     fn tracker(&self) -> Box<dyn Tracker> {

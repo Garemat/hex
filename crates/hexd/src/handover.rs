@@ -322,6 +322,7 @@ impl Daemon {
 
         let (cols, rows) = old.size();
         let spawn = SpawnRequest {
+            runtime: old.runtime(),
             spell,
             cwd: info.cwd.clone(),
             cols,
@@ -408,11 +409,23 @@ impl Daemon {
                 .and_then(|t| t.conversations())
                 .zip(info.cwd.as_deref())
                 .and_then(|(c, cwd)| {
-                    crate::adapters::resumable(c, cwd, info.agent_session_id.as_deref(), info.id)
+                    let home = info.sandbox.as_deref().and_then(crate::sandbox::home_for);
+                    crate::adapters::resumable(
+                        c,
+                        home.as_deref(),
+                        cwd,
+                        info.agent_session_id.as_deref(),
+                        info.id,
+                    )
                 }),
             _ => None,
         };
         let spawn = SpawnRequest {
+            runtime: if info.sandbox.is_some() {
+                hex_protocol::Runtime::Sandbox
+            } else {
+                hex_protocol::Runtime::Host
+            },
             spell: info.spell.clone(),
             cwd: info.cwd.clone(),
             cols: 80,

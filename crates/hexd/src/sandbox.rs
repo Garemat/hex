@@ -1,0 +1,833 @@
+//! Sessions in Docker sandboxes (docs/SANDBOX.md): one `sbx` microVM per
+//! session, sharing only the session's repo (with git's configuration
+//! covered), its own conversation folders and hex's programs.
+//!
+//! hexd works out a [`Plan`] and writes it to the sandbox's folder in hex's
+//! state (`sandbox/<name>/`). The session's terminal then runs
+//! `hexd sandbox-run` ([`run`]), which creates or starts the sandbox where
+//! the user can see it, sets its network rules and secret, and becomes
+//! `sbx exec` for the agent. When the session ends hexd stops the sandbox;
+//! when it's forgotten hexd removes it.
+
+use crate::spells::{Launch, Options, Spell};
+use hex_protocol::SessionId;
+use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    sync::{Arc, LazyLock},
+};
+
+/// The agent's home inside Docker's sandbox kits.
+pub const GUEST_HOME: &str = "/home/agent";
+/// For `hexd sandbox-run`: the plan's path, and the endpoint key (only in
+/// that process on this machine; it goes to sbx's secret store).
+pub const ENV_PLAN: &str = "HEX_SANDBOX_PLAN";
+pub const ENV_KEY: &str = "HEX_SANDBOX_KEY";
+/// Set inside a sandbox, for hex's programs there (hex-git leaves pushing
+/// to the host).
+pub const ENV_SANDBOX: &str = "HEX_SANDBOX";
+/// Stands in for the endpoint key while working out where a tool wants it.
+const KEY_STAND_IN: &str = "hex-sandbox-key-stand-in";
+/// `sbx`'s own install folder, when it isn't on PATH.
+const SBX_HOME: &str = ".docker/sbx/bin/sbx";
+
+/// The `sbx` program: `HEX_SBX`, else on PATH, else where its installer
+/// puts it.
+pub fn sbx() -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os("HEX_SBX").filter(|p| !p.is_empty()) {
+        return Some(PathBuf::from(p));
+    }
+    if let Some(dirs) = std::env::var_os("PATH") {
+        for d in std::env::split_paths(&dirs) {
+            let p = d.join("sbx");
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    let p = dirs::home_dir()?.join(SBX_HOME);
+    p.is_file().then_some(p)
+}
+
+/// Whether sessions can run in sandboxes here, or why not.
+pub fn status() -> Result<(), String> {
+    if !cfg!(target_os = "linux") {
+        return Err("Docker sandboxes are Linux-only in hex for now".into());
+    }
+    let sbx = sbx().ok_or(
+        "Docker Sandboxes (sbx) isn't installed: see docs.docker.com/ai/sandboxes/install",
+    )?;
+    let out = Command::new(&sbx)
+        .args(["ls", "--json", "--no-input"])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("couldn't run sbx: {e}"))?;
+    if out.status.success() {
+        return Ok(());
+    }
+    let err = String::from_utf8_lossy(&out.stderr);
+    let first = err.lines().next().unwrap_or("sbx failed").trim();
+    Err(if err.contains("login") || err.contains("sign in") {
+        format!("sbx needs you to sign in: run `{} login`", sbx.display())
+    } else {
+        first.to_owned()
+    })
+}
+
+/// The sandbox a session runs in: readable in `sbx ls`, and unique.
+pub fn name_for(cwd: &Path, id: SessionId) -> String {
+    let project: String = cwd
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("session")
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .take(24)
+        .collect();
+    let project = project.trim_matches('-');
+    let short: String = id
+        .to_string()
+        .chars()
+        .filter(|c| *c != '-')
+        .take(8)
+        .collect();
+    format!("hex-{project}-{short}")
+}
+
+/// Its folder in hex's state.
+pub fn dir_for(name: &str) -> Option<PathBuf> {
+    Some(crate::workspace::state_dir()?.join("sandbox").join(name))
+}
+
+/// Where the session's conversation folders live on this machine (the
+/// agent's home, as far as hex shares it).
+pub fn home_for(name: &str) -> Option<PathBuf> {
+    Some(dir_for(name)?.join("home"))
+}
+
+/// hex made this sandbox, for this session: written before any `sbx` call,
+/// so a restart can tidy up after a launch cut short.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Record {
+    name: String,
+    session: SessionId,
+    kit: String,
+    created_ms: u64,
+}
+
+/// What `hexd sandbox-run` does.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Plan {
+    pub name: String,
+    pub kit: String,
+    /// `sbx create` folders: the repo first (writable), then the rest.
+    pub shares: Vec<String>,
+    /// `host:port` the sandbox may reach (the endpoint).
+    pub rules: Vec<String>,
+    /// The endpoint key, kept by sbx and put into requests to `host`.
+    pub secret: Option<Secret>,
+    pub cwd: PathBuf,
+    pub env: Vec<(String, String)>,
+    /// Variables the kit sets that the tool must not see.
+    pub unset: Vec<String>,
+    pub argv: Vec<String>,
+    pub cols: u16,
+    pub rows: u16,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Secret {
+    pub host: String,
+    pub env: String,
+}
+
+/// A session ready to start in its sandbox.
+pub struct Prepared {
+    pub name: String,
+    pub home: PathBuf,
+    pub plan: PathBuf,
+    /// The endpoint key, for `hexd sandbox-run` only.
+    pub key: Option<String>,
+}
+
+/// What a session needs from hexd besides its spell.
+pub struct Request<'a> {
+    pub id: SessionId,
+    pub cwd: &'a Path,
+    pub launch: Launch<'a>,
+    pub options: &'a Options,
+    /// hex's variables (session id, co-author).
+    pub env: Vec<(String, String)>,
+    pub size: (u16, u16),
+}
+
+/// Work out the session's sandbox and write its plan.
+pub fn prepare(spell: &Spell, req: Request) -> anyhow::Result<Prepared> {
+    status().map_err(anyhow::Error::msg)?;
+    let cwd =
+        dunce::canonicalize(req.cwd).map_err(|e| anyhow::anyhow!("{}: {e}", req.cwd.display()))?;
+    let repo = Repo::of(&cwd);
+    let root = repo.as_ref().map_or(cwd.clone(), |r| r.root.clone());
+    refuse(&root)?;
+    let name = name_for(&root, req.id);
+    let dir = dir_for(&name).ok_or_else(|| anyhow::anyhow!("no state folder"))?;
+    private_dir(&dir)?;
+    let kit = spell.tool().map_or("shell", |t| t.sandbox_kit()).to_owned();
+    write_record(
+        &dir,
+        &Record {
+            name: name.clone(),
+            session: req.id,
+            kit: kit.clone(),
+            created_ms: crate::session::now_ms(),
+        },
+    )?;
+
+    // The endpoint: a stand-in for the key shows where the tool wants it.
+    let key = spell.endpoint_key()?;
+    let rules = spell
+        .def
+        .endpoint
+        .as_ref()
+        .map(|ep| guest_url(&ep.url).1)
+        .unwrap_or_default();
+    let spec = spell.launch_spec(
+        req.launch,
+        req.options,
+        key.as_ref().map(|_| KEY_STAND_IN),
+        |url| guest_url(url).0,
+    )?;
+    if spec.args.iter().any(|a| a.contains(KEY_STAND_IN)) {
+        anyhow::bail!(
+            "this tool takes the endpoint key as an argument, which would put it inside the sandbox"
+        );
+    }
+    let secret_env: Vec<String> = spec
+        .env
+        .iter()
+        .filter(|(_, v)| v.contains(KEY_STAND_IN))
+        .map(|(k, _)| k.clone())
+        .collect();
+    let secret = match (&key, secret_env.as_slice(), &spell.def.endpoint) {
+        (Some(_), [one], Some(ep)) => Some(Secret {
+            host: host_port(&guest_url(&ep.url).0)
+                .map(|(h, _)| h)
+                .ok_or_else(|| anyhow::anyhow!("the endpoint's URL has no host"))?,
+            env: one.clone(),
+        }),
+        (Some(_), [], _) => None,
+        (Some(_), _, _) => anyhow::bail!("the endpoint key goes in more than one variable"),
+        (None, _, _) => None,
+    };
+
+    // Shares: the repo, git's shared folder for a worktree, the covers
+    // over git's configuration, hex's programs, the conversation folders.
+    let mut shares = vec![root.display().to_string()];
+    let mut program_files = Vec::new();
+    if let Some(r) = &repo {
+        if !r.common.starts_with(&r.root) {
+            shares.push(r.common.display().to_string());
+        }
+        shares.extend(git_covers(&dir, r)?);
+        program_files.extend(r.hook_program());
+    }
+    let home = dir.join("home");
+    let mut argv = Vec::new();
+    match &spec.program {
+        None => argv.push("bash".into()),
+        Some(p) => {
+            // A tool the kit installs runs as the kit names it; hex's own
+            // programs are shared from this machine.
+            let program = match spell.tool() {
+                Some(t) if t.sandbox_kit() != "shell" => t.program().to_owned(),
+                _ => match crate::spells::locate(p).and_then(|l| absolute(&l)) {
+                    Some(l) if p.starts_with("hex-") => {
+                        program_files.push(l.clone());
+                        l.display().to_string()
+                    }
+                    _ => p.clone(),
+                },
+            };
+            argv.push(program);
+        }
+    }
+    argv.extend(spec.args.iter().cloned());
+    program_files.sort();
+    program_files.dedup();
+    for f in program_files {
+        shares.push(format!("{}:ro", f.display()));
+    }
+    for rel in spell
+        .tool()
+        .map(|t| t.guest_folders(&cwd))
+        .unwrap_or_default()
+    {
+        if rel.is_absolute() || rel.components().any(|c| c.as_os_str() == "..") {
+            continue;
+        }
+        let host = home.join(&rel);
+        std::fs::create_dir_all(&host)?;
+        shares.push(format!(
+            "{}:{}",
+            host.display(),
+            Path::new(GUEST_HOME).join(&rel).display()
+        ));
+    }
+
+    // Only what it needs: no variables from this machine, no git
+    // accounts, no way back to hexd.
+    let mut env: Vec<(String, String)> = spec
+        .env
+        .into_iter()
+        .filter(|(k, _)| !secret_env.contains(k))
+        .collect();
+    env.extend(req.env);
+    env.push((ENV_SANDBOX.into(), "1".into()));
+    // sbx's own GitHub placeholder: pushing is the host's job.
+    env.push(("GH_TOKEN".into(), String::new()));
+    for (k, v) in [
+        ("TERM", "xterm-256color"),
+        ("COLORTERM", "truecolor"),
+        ("TERM_PROGRAM", "hex"),
+    ] {
+        env.push((k.into(), v.into()));
+    }
+    let plan = Plan {
+        name: name.clone(),
+        kit,
+        shares,
+        rules,
+        secret,
+        cwd,
+        env,
+        unset: spec.clear,
+        argv,
+        cols: req.size.0.max(1),
+        rows: req.size.1.max(1),
+    };
+    let plan_path = dir.join("launch.json");
+    write_private(&plan_path, &serde_json::to_vec_pretty(&plan)?)?;
+    Ok(Prepared {
+        name,
+        home,
+        plan: plan_path,
+        key,
+    })
+}
+
+/// Folders a sandbox may not have: the home folder, the root, hex's state,
+/// or anything holding them.
+fn refuse(folder: &Path) -> anyhow::Result<()> {
+    let mut off: Vec<PathBuf> = vec![PathBuf::from("/")];
+    off.extend(dirs::home_dir().and_then(|h| dunce::canonicalize(h).ok()));
+    off.extend(
+        crate::workspace::state_dir().and_then(|s| dunce::canonicalize(&s).ok().or(Some(s))),
+    );
+    for o in off {
+        if o.starts_with(folder) {
+            anyhow::bail!(
+                "a sandbox can't have {}: pick a project folder",
+                folder.display()
+            );
+        }
+    }
+    Ok(())
+}
+
+/// The repo a folder is in, as git sees it.
+struct Repo {
+    root: PathBuf,
+    /// This checkout's own git folder (`.git/worktrees/<name>` for a
+    /// worktree).
+    git_dir: PathBuf,
+    /// The folder every checkout shares (the main clone's `.git`).
+    common: PathBuf,
+}
+
+impl Repo {
+    fn of(cwd: &Path) -> Option<Self> {
+        let out = Command::new("git")
+            .args([
+                "rev-parse",
+                "--path-format=absolute",
+                "--show-toplevel",
+                "--git-dir",
+                "--git-common-dir",
+            ])
+            .current_dir(cwd)
+            .stdin(Stdio::null())
+            .output()
+            .ok()
+            .filter(|o| o.status.success())?;
+        let text = String::from_utf8(out.stdout).ok()?;
+        let mut lines = text.lines().map(|l| {
+            let p = PathBuf::from(l.trim());
+            dunce::canonicalize(&p).unwrap_or(p)
+        });
+        Some(Self {
+            root: lines.next()?,
+            git_dir: lines.next()?,
+            common: lines.next()?,
+        })
+    }
+
+    /// The program hex-git's hooks run (an absolute path in the repo's
+    /// config), so commits inside still run them.
+    fn hook_program(&self) -> Option<PathBuf> {
+        let out = Command::new("git")
+            .args(["config", "--get", "hook.hex-pre-commit.command"])
+            .current_dir(&self.root)
+            .stdin(Stdio::null())
+            .output()
+            .ok()?;
+        let cmd = String::from_utf8(out.stdout).ok()?;
+        let cmd = cmd.trim();
+        let program = match cmd.strip_prefix('\'') {
+            Some(rest) => rest.split('\'').next()?,
+            None => cmd.split_whitespace().next()?,
+        };
+        let p = PathBuf::from(program);
+        (p.is_absolute() && p.is_file()).then_some(p)
+    }
+}
+
+/// Read-only copies laid over git's configuration, and an empty hooks
+/// folder, so nothing in the sandbox can make git on this machine run a
+/// program (`core.fsmonitor`, a hook). Refreshed at each launch: the
+/// copies keep their files, so a running sandbox sees the update.
+fn git_covers(dir: &Path, repo: &Repo) -> anyhow::Result<Vec<String>> {
+    let covers = dir.join("git");
+    std::fs::create_dir_all(&covers)?;
+    let mut shares = Vec::new();
+    let mut file = |from: PathBuf, as_name: &str| -> anyhow::Result<()> {
+        if !from.is_file() {
+            return Ok(());
+        }
+        let copy = covers.join(as_name);
+        std::fs::write(&copy, std::fs::read(&from)?)?;
+        shares.push(format!("{}:{}:ro", copy.display(), from.display()));
+        Ok(())
+    };
+    file(repo.common.join("config"), "config")?;
+    if repo.git_dir != repo.common {
+        file(repo.git_dir.join("config.worktree"), "config.worktree")?;
+    }
+    for folder in ["info", "hooks"] {
+        let copy = covers.join(folder);
+        if copy.exists() {
+            std::fs::remove_dir_all(&copy)?;
+        }
+        std::fs::create_dir_all(&copy)?;
+        let from = repo.common.join(folder);
+        // `info` keeps its excludes; hooks stay empty.
+        if folder == "info" && from.is_dir() {
+            for e in std::fs::read_dir(&from)?.flatten() {
+                if e.file_type().is_ok_and(|t| t.is_file()) {
+                    std::fs::copy(e.path(), copy.join(e.file_name()))?;
+                }
+            }
+        }
+        shares.push(format!("{}:{}:ro", copy.display(), from.display()));
+    }
+    Ok(shares)
+}
+
+/// The endpoint URL as the sandbox reaches it, and the network rules it
+/// needs. `localhost` inside is the VM itself; the host is
+/// `host.docker.internal`.
+fn guest_url(url: &str) -> (String, Vec<String>) {
+    let Some((host, port)) = host_port(url) else {
+        return (url.to_owned(), Vec::new());
+    };
+    let local = matches!(host.as_str(), "localhost" | "127.0.0.1" | "[::1]" | "::1");
+    if !local {
+        return (url.to_owned(), vec![format!("{host}:{port}")]);
+    }
+    let (scheme, rest) = url.split_once("://").unwrap_or(("http", url));
+    let after = rest.find('/').map_or("", |i| &rest[i..]);
+    (
+        format!("{scheme}://host.docker.internal:{port}{after}"),
+        vec![
+            format!("localhost:{port}"),
+            format!("host.docker.internal:{port}"),
+        ],
+    )
+}
+
+/// `host` and port of a URL (the scheme's port when none is given).
+fn host_port(url: &str) -> Option<(String, u16)> {
+    let (scheme, rest) = url.split_once("://")?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let authority = authority.rsplit('@').next()?;
+    let (host, port) = if let Some(v6) = authority.strip_prefix('[') {
+        let (h, after) = v6.split_once(']')?;
+        (format!("[{h}]"), after.strip_prefix(':'))
+    } else {
+        match authority.rsplit_once(':') {
+            Some((h, p)) => (h.to_owned(), Some(p)),
+            None => (authority.to_owned(), None),
+        }
+    };
+    let port = match port {
+        Some(p) => p.parse().ok()?,
+        None if scheme == "https" => 443,
+        None => 80,
+    };
+    (!host.is_empty()).then(|| (host.to_ascii_lowercase(), port))
+}
+
+fn absolute(p: &Path) -> Option<PathBuf> {
+    if p.is_absolute() {
+        return dunce::canonicalize(p).ok();
+    }
+    let dirs = std::env::var_os("PATH")?;
+    std::env::split_paths(&dirs)
+        .map(|d| d.join(p))
+        .find(|c| c.is_file())
+        .and_then(|c| dunce::canonicalize(c).ok())
+}
+
+fn private_dir(dir: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
+fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, bytes)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
+    }
+    std::fs::rename(tmp, path)
+}
+
+fn write_record(dir: &Path, record: &Record) -> anyhow::Result<()> {
+    write_private(
+        &dir.join("sandbox.json"),
+        &serde_json::to_vec_pretty(record)?,
+    )?;
+    Ok(())
+}
+
+/// One sbx operation at a time per sandbox (hexd side).
+fn lock(name: &str) -> Arc<Mutex<()>> {
+    static LOCKS: LazyLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> =
+        LazyLock::new(Default::default);
+    LOCKS.lock().entry(name.to_owned()).or_default().clone()
+}
+
+fn sbx_quiet(args: &[&str]) -> Result<(), String> {
+    let sbx = sbx().ok_or("sbx isn't installed")?;
+    let out = Command::new(sbx)
+        .args(args)
+        .arg("--no-input")
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| e.to_string())?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_owned())
+    }
+}
+
+/// The session ended: stop its sandbox (its files stay, for a resume).
+/// Blocks; call it off the async runtime.
+pub fn stop(name: &str) {
+    let l = lock(name);
+    let _g = l.lock();
+    if let Err(e) = sbx_quiet(&["stop", name])
+        && !e.contains("not found")
+    {
+        tracing::warn!(sandbox = name, "stopping it: {e}");
+    }
+}
+
+/// The session was forgotten: remove its sandbox, its secret and hex's
+/// launch files. Its conversation folders stay, like any transcript.
+/// Blocks; call it off the async runtime.
+pub fn remove(name: &str) {
+    let l = lock(name);
+    let _g = l.lock();
+    if let Err(e) = sbx_quiet(&["rm", "--force", name])
+        && !e.contains("not found")
+    {
+        tracing::warn!(sandbox = name, "removing it: {e}");
+    }
+    if let Some(dir) = dir_for(name) {
+        for f in ["sandbox.json", "launch.json"] {
+            let _ = std::fs::remove_file(dir.join(f));
+        }
+        let _ = std::fs::remove_dir_all(dir.join("git"));
+    }
+}
+
+/// After a restart: remove the sandboxes hex made for sessions that are
+/// gone (a launch cut short, or a session that ended before the restart).
+/// `live`: the sessions running now.
+pub fn reconcile(live: &[SessionId]) {
+    let Some(root) = crate::workspace::state_dir().map(|d| d.join("sandbox")) else {
+        return;
+    };
+    let Ok(entries) = std::fs::read_dir(&root) else {
+        return;
+    };
+    for e in entries.flatten() {
+        let Ok(text) = std::fs::read(e.path().join("sandbox.json")) else {
+            continue;
+        };
+        let Ok(record) = serde_json::from_slice::<Record>(&text) else {
+            continue;
+        };
+        if !live.contains(&record.session) {
+            tracing::info!(sandbox = %record.name, "removing a sandbox whose session is gone");
+            remove(&record.name);
+        }
+    }
+}
+
+/// `hexd sandbox-run`: in the session's terminal on this machine. Get the
+/// sandbox ready where the user can see it, then become `sbx exec`.
+pub fn run() -> i32 {
+    let fail = |msg: String| {
+        eprintln!("hex: {msg}");
+        1
+    };
+    let Some(path) = std::env::var_os(ENV_PLAN) else {
+        return fail("no sandbox plan".into());
+    };
+    let plan: Plan = match std::fs::read(&path)
+        .map_err(|e| e.to_string())
+        .and_then(|b| serde_json::from_slice(&b).map_err(|e| e.to_string()))
+    {
+        Ok(p) => p,
+        Err(e) => return fail(format!("reading the sandbox plan: {e}")),
+    };
+    let key = std::env::var(ENV_KEY).ok().filter(|k| !k.is_empty());
+    // SAFETY: single-threaded here, before any other thread starts.
+    unsafe {
+        std::env::remove_var(ENV_KEY);
+        std::env::remove_var(ENV_PLAN);
+    }
+    let Some(sbx) = sbx() else {
+        return fail("sbx isn't installed".into());
+    };
+    let exists = Command::new(&sbx)
+        .args(["ls", "--json", "--no-input"])
+        .stdin(Stdio::null())
+        .output()
+        .ok()
+        .and_then(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout).ok())
+        .and_then(|v| v.as_array().cloned())
+        .is_some_and(|all| all.iter().any(|s| s["name"] == plan.name.as_str()));
+    if !exists {
+        println!("hex: creating sandbox {}…", plan.name);
+        let ok = Command::new(&sbx)
+            .args(["create", "--name", &plan.name, &plan.kit])
+            .args(&plan.shares)
+            .status()
+            .is_ok_and(|s| s.success());
+        if !ok {
+            return fail(format!("couldn't create sandbox {}", plan.name));
+        }
+    }
+    for rule in &plan.rules {
+        // Already there on a restart: fine.
+        let _ = Command::new(&sbx)
+            .args(["policy", "allow", "network", "--sandbox", &plan.name, rule])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    if let (Some(s), Some(key)) = (&plan.secret, key) {
+        use std::io::Write;
+        let child = Command::new(&sbx)
+            .args([
+                "secret",
+                "set-custom",
+                "--sandbox",
+                &plan.name,
+                "--host",
+                &s.host,
+                "--env",
+                &s.env,
+                "--value-stdin",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn();
+        let ok = child.is_ok_and(|mut c| {
+            let wrote = c
+                .stdin
+                .take()
+                .is_some_and(|mut i| i.write_all(key.as_bytes()).is_ok());
+            wrote && c.wait_with_output().is_ok_and(|o| o.status.success())
+        });
+        if !ok {
+            return fail("couldn't give the sandbox the endpoint key".into());
+        }
+    }
+    // Start it now, so its banner doesn't land in the agent's screen.
+    let _ = Command::new(&sbx)
+        .args(["exec", &plan.name, "true"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    let mut cmd = Command::new(&sbx);
+    cmd.args(["exec", "-it", "-w"]).arg(&plan.cwd);
+    for (k, v) in &plan.env {
+        cmd.arg("-e").arg(format!("{k}={v}"));
+    }
+    cmd.arg("-e")
+        .arg(format!("HEX_UNSET={}", plan.unset.join(" ")));
+    // Inside: drop what the kit set that the tool mustn't use, give the
+    // terminal its size (sbx starts it at 0x0), then run the agent.
+    cmd.args([
+        &plan.name,
+        "sh",
+        "-c",
+        "for v in $HEX_UNSET; do unset \"$v\"; done; unset HEX_UNSET; \
+         stty cols \"$1\" rows \"$2\" 2>/dev/null; shift 2; exec \"$@\"",
+        "hex",
+    ]);
+    cmd.arg(plan.cols.to_string()).arg(plan.rows.to_string());
+    cmd.args(&plan.argv);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        let e = cmd.exec();
+        fail(format!("couldn't run sbx: {e}"))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = cmd;
+        fail("Docker sandboxes are Linux-only in hex for now".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn urls_map_to_what_the_sandbox_reaches() {
+        assert_eq!(
+            guest_url("http://localhost:11434/v1"),
+            (
+                "http://host.docker.internal:11434/v1".into(),
+                vec![
+                    "localhost:11434".into(),
+                    "host.docker.internal:11434".into()
+                ]
+            )
+        );
+        assert_eq!(
+            guest_url("https://agent.example.com/v1"),
+            (
+                "https://agent.example.com/v1".into(),
+                vec!["agent.example.com:443".into()]
+            )
+        );
+        assert_eq!(
+            host_port("http://u:p@127.0.0.1:8080"),
+            Some(("127.0.0.1".into(), 8080))
+        );
+        assert_eq!(host_port("http://[::1]:9/x"), Some(("[::1]".into(), 9)));
+        assert_eq!(host_port("not a url"), None);
+    }
+
+    #[test]
+    fn names_are_readable_and_unique() {
+        let id = SessionId::new();
+        let n = name_for(Path::new("/w/My App.v2"), id);
+        assert!(n.starts_with("hex-my-app-v2-"), "{n}");
+        assert_ne!(n, name_for(Path::new("/w/My App.v2"), SessionId::new()));
+    }
+
+    #[test]
+    fn home_and_root_are_refused() {
+        assert!(refuse(Path::new("/")).is_err());
+        if let Some(h) = dirs::home_dir().and_then(|h| dunce::canonicalize(h).ok()) {
+            assert!(refuse(&h).is_err());
+            assert!(refuse(h.parent().unwrap()).is_err());
+        }
+        let t = tempfile::tempdir().unwrap();
+        let p = dunce::canonicalize(t.path()).unwrap();
+        // Unless the temp folder is inside home or state, which it isn't
+        // on CI.
+        if dirs::home_dir().is_none_or(|h| !p.starts_with(h)) {
+            assert!(refuse(&p).is_ok());
+        }
+    }
+
+    #[test]
+    fn git_configuration_is_covered_and_hooks_are_empty() {
+        let t = tempfile::tempdir().unwrap();
+        let main = t.path().join("main");
+        let git = |dir: &Path, args: &[&str]| {
+            let ok = Command::new("git")
+                .args(["-c", "core.hooksPath=/dev/null"])
+                .args(args)
+                .current_dir(dir)
+                .output()
+                .unwrap();
+            assert!(
+                ok.status.success(),
+                "{}",
+                String::from_utf8_lossy(&ok.stderr)
+            );
+        };
+        std::fs::create_dir_all(&main).unwrap();
+        git(&main, &["init", "-q", "-b", "base"]);
+        std::fs::write(main.join("a"), "a").unwrap();
+        git(&main, &["add", "a"]);
+        git(
+            &main,
+            &[
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "user.name=t",
+                "commit",
+                "-qm",
+                "a",
+            ],
+        );
+        git(&main, &["worktree", "add", "-q", "../wt", "-b", "feat/x"]);
+        std::fs::write(main.join(".git/hooks/post-commit"), "#!/bin/sh\n").unwrap();
+        let repo = Repo::of(&t.path().join("wt")).unwrap();
+        assert!(!repo.common.starts_with(&repo.root));
+        let dir = t.path().join("state");
+        let shares = git_covers(&dir, &repo).unwrap();
+        let common = repo.common.display().to_string();
+        assert!(shares.contains(&format!(
+            "{}:{common}/config:ro",
+            dir.join("git/config").display()
+        )));
+        assert!(shares.contains(&format!(
+            "{}:{common}/hooks:ro",
+            dir.join("git/hooks").display()
+        )));
+        assert_eq!(std::fs::read_dir(dir.join("git/hooks")).unwrap().count(), 0);
+        assert!(shares.iter().all(|s| s.ends_with(":ro")));
+    }
+}

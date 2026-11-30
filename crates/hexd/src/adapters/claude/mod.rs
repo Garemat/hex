@@ -35,6 +35,16 @@ impl Tool for Claude {
         "claude"
     }
 
+    /// The project's transcripts only (`projects/<key>`): sign-in and
+    /// settings stay inside, under sbx.
+    fn guest_folders(&self, cwd: &Path) -> Vec<PathBuf> {
+        vec![Path::new(".claude/projects").join(project_key(cwd))]
+    }
+
+    fn sandbox_kit(&self) -> &'static str {
+        "claude"
+    }
+
     fn option(&self, option: Opt) -> Option<&'static [&'static str]> {
         Some(match option {
             Opt::Model => &["--model", "{model}"],
@@ -346,8 +356,12 @@ impl Conversations for Claude {
         live_conversation_in(&claude_dir()?, pid)
     }
 
-    fn transcript(&self, cwd: &Path, id: &str) -> Option<PathBuf> {
-        Some(transcript_in(&claude_dir()?, cwd, id))
+    fn transcript(&self, home: Option<&Path>, cwd: &Path, id: &str) -> Option<PathBuf> {
+        let root = match home {
+            Some(h) => h.join(".claude"),
+            None => claude_dir()?,
+        };
+        Some(transcript_in(&root, cwd, id))
     }
 
     fn tracker(&self) -> Box<dyn Tracker> {

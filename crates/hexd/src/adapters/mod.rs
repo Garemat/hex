@@ -105,11 +105,22 @@ pub trait Conversations: Sync {
     /// For a tool that picks its own conversation ids (and doesn't tie
     /// them to its process): the conversation a session started in `cwd`
     /// at `since_ms` is on, not one of `taken` (other sessions').
-    fn discover(&self, _cwd: &Path, _since_ms: u64, _taken: &[String]) -> Option<String> {
+    ///
+    /// `home`: where the tool's home folder is, for a session in a sandbox
+    /// (its own folder on this machine, see [`Tool::guest_folders`]);
+    /// `None` for the user's own.
+    fn discover(
+        &self,
+        _home: Option<&Path>,
+        _cwd: &Path,
+        _since_ms: u64,
+        _taken: &[String],
+    ) -> Option<String> {
         None
     }
-    /// The transcript of conversation `id`, run in `cwd`.
-    fn transcript(&self, cwd: &Path, id: &str) -> Option<std::path::PathBuf>;
+    /// The transcript of conversation `id`, run in `cwd` (`home` as for
+    /// [`Conversations::discover`]).
+    fn transcript(&self, home: Option<&Path>, cwd: &Path, id: &str) -> Option<std::path::PathBuf>;
     /// A reader that follows a transcript as it grows.
     fn tracker(&self) -> Box<dyn Tracker>;
     /// Every prompt and reply, oldest first.
@@ -129,17 +140,47 @@ pub trait Tracker: Send {
     fn summary(&self) -> Option<String>;
 }
 
+/// Whether `path` is a plain file inside `root`, reached without links: a
+/// sandbox writes its conversation folders, and a link there could point
+/// hex at any file on this machine.
+pub fn confined(path: &Path, root: &Path) -> bool {
+    let Ok(rest) = path.strip_prefix(root) else {
+        return false;
+    };
+    let mut at = root.to_path_buf();
+    for (i, part) in rest.components().enumerate() {
+        let std::path::Component::Normal(part) = part else {
+            return false;
+        };
+        at.push(part);
+        let Ok(meta) = std::fs::symlink_metadata(&at) else {
+            return false;
+        };
+        let last = i + 1 == rest.components().count();
+        let ok = if last {
+            meta.file_type().is_file()
+        } else {
+            meta.file_type().is_dir()
+        };
+        if !ok {
+            return false;
+        }
+    }
+    true
+}
+
 /// The conversation to resume for a saved session: the one it was on (or
 /// the id hex gave it), if its transcript exists; else start fresh.
 pub fn resumable(
     conversations: &dyn Conversations,
+    home: Option<&Path>,
     cwd: &Path,
     conversation: Option<&str>,
     session: SessionId,
 ) -> Option<String> {
     let id = conversation.map_or_else(|| session.to_string(), str::to_owned);
     conversations
-        .transcript(cwd, &id)
+        .transcript(home, cwd, &id)
         .is_some_and(|p| p.is_file())
         .then_some(id)
 }
@@ -333,6 +374,18 @@ pub trait Tool: Send + Sync {
     /// <id>`), before the spell's own.
     fn conversation_args_first(&self) -> bool {
         false
+    }
+    /// In a sandbox: the folders under the agent's home (relative) where
+    /// it keeps conversations for `cwd`. Each sandboxed session gets its
+    /// own copy of them on this machine, so its history outlives the
+    /// sandbox and it sees no other session's (docs/SANDBOX.md).
+    fn guest_folders(&self, _cwd: &Path) -> Vec<std::path::PathBuf> {
+        Vec::new()
+    }
+    /// The sandbox kit it runs in (`sbx run <kit>`); `shell` has none of
+    /// the agents installed.
+    fn sandbox_kit(&self) -> &'static str {
+        "shell"
     }
     /// Record `folder` (canonical) as trusted, so the tool doesn't ask.
     /// Returns whether it did.
@@ -587,7 +640,12 @@ mod tests {
         fn live(&self, _pid: u32) -> Option<String> {
             None
         }
-        fn transcript(&self, _cwd: &Path, id: &str) -> Option<std::path::PathBuf> {
+        fn transcript(
+            &self,
+            _home: Option<&Path>,
+            _cwd: &Path,
+            id: &str,
+        ) -> Option<std::path::PathBuf> {
             Some(self.0.join(format!("{id}.jsonl")))
         }
         fn tracker(&self) -> Box<dyn Tracker> {
@@ -608,20 +666,20 @@ mod tests {
         let id = SessionId::new();
         let cwd = Path::new("/work");
         // No transcript yet: start fresh.
-        assert_eq!(resumable(&files, cwd, Some("c0"), id), None);
+        assert_eq!(resumable(&files, None, cwd, Some("c0"), id), None);
         std::fs::write(dir.path().join("c0.jsonl"), "{}\n").unwrap();
         assert_eq!(
-            resumable(&files, cwd, Some("c0"), id).as_deref(),
+            resumable(&files, None, cwd, Some("c0"), id).as_deref(),
             Some("c0")
         );
         // A neighbour's newer conversation in the same folder isn't ours.
         std::fs::write(dir.path().join("c1.jsonl"), "{}\n").unwrap();
         assert_eq!(
-            resumable(&files, cwd, Some("c0"), id).as_deref(),
+            resumable(&files, None, cwd, Some("c0"), id).as_deref(),
             Some("c0")
         );
         // Never told its conversation: the one hex named after it.
         std::fs::write(dir.path().join(format!("{id}.jsonl")), "{}\n").unwrap();
-        assert_eq!(resumable(&files, cwd, None, id), Some(id.to_string()));
+        assert_eq!(resumable(&files, None, cwd, None, id), Some(id.to_string()));
     }
 }

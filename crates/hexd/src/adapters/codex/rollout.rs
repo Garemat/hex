@@ -33,8 +33,10 @@ fn days(root: &Path) -> Vec<PathBuf> {
             .into_iter()
             .flatten()
             .flatten()
+            // The entry's own type: a link isn't followed (a sandbox
+            // writes these folders, docs/SANDBOX.md).
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
             .map(|e| e.path())
-            .filter(|p| p.is_dir())
             .collect();
         v.sort();
         v.reverse();
@@ -53,6 +55,7 @@ fn rollouts(day: &Path) -> impl Iterator<Item = PathBuf> {
         .into_iter()
         .flatten()
         .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
         .map(|e| e.path())
         .filter(|p| {
             p.file_name()
@@ -69,8 +72,9 @@ struct Meta {
 
 fn meta(path: &Path) -> Option<Meta> {
     let mut first = String::new();
+    // The first line only, and not without end.
     std::io::BufRead::read_line(
-        &mut std::io::BufReader::new(std::fs::File::open(path).ok()?),
+        &mut std::io::BufReader::new(std::fs::File::open(path).ok()?.take(1 << 20)),
         &mut first,
     )
     .ok()?;

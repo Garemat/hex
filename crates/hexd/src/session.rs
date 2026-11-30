@@ -5,10 +5,11 @@ use crate::{
 };
 use bytes::Bytes;
 use hex_protocol::{
-    AgentState, DaemonMsg, ENV_SESSION_ID, ENV_SOCKET, SessionId, SessionInfo, SpawnRequest,
+    AgentState, DaemonMsg, ENV_SESSION_ID, ENV_SOCKET, Runtime, SessionId, SessionInfo,
+    SpawnRequest,
 };
 use parking_lot::Mutex;
-use portable_pty::{ChildKiller, MasterPty, PtySize, native_pty_system};
+use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use std::{
     io::{self, Read, Write},
     sync::Arc,
@@ -56,6 +57,9 @@ pub struct Session {
     /// Removed by the user: its exit isn't announced (it's already gone
     /// from every client).
     forgotten: std::sync::atomic::AtomicBool,
+    /// Its Docker sandbox, and where its conversation folders are on this
+    /// machine (docs/SANDBOX.md).
+    sandbox: Option<(String, std::path::PathBuf)>,
 }
 
 /// Which session a spawn creates: a new one, or one coming back after a
@@ -114,17 +118,53 @@ impl Session {
             tool.add_instructions(&mut extra, &text);
         }
         options.extra = extra;
-        let mut cmd = spell.command(launch, &options)?;
-        let cwd = req.cwd.clone().or_else(dirs::home_dir);
-        if let Some(cwd) = &cwd {
-            cmd.cwd(cwd);
-        }
         let coauthor = crate::gitflow::coauthor(spell.tool().map(|t| t.id()), req.model.as_deref());
-        for (k, v) in crate::gitflow::session_env(req.cwd.as_deref(), coauthor) {
-            cmd.env(k, v);
-        }
-        cmd.env(ENV_SESSION_ID, id.to_string());
-        cmd.env(ENV_SOCKET, socket_addr);
+        let (mut cmd, cwd, sandbox) = if req.runtime == Runtime::Sandbox {
+            // Teams and checkers call hexd's tools, which a sandbox can't
+            // reach yet (docs/SANDBOX.md).
+            if req_team || !start.hex_tools.is_empty() {
+                anyhow::bail!("teams run on this machine for now, not in a sandbox");
+            }
+            let cwd = req
+                .cwd
+                .clone()
+                .ok_or_else(|| anyhow::anyhow!("a sandboxed session needs a folder"))?;
+            let mut env = vec![(ENV_SESSION_ID.to_owned(), id.to_string())];
+            if let Some(c) = coauthor {
+                env.push((hex_git::hook::ENV_COAUTHOR.to_owned(), c));
+            }
+            let p = crate::sandbox::prepare(
+                spell,
+                crate::sandbox::Request {
+                    id,
+                    cwd: &cwd,
+                    launch,
+                    options: &options,
+                    env,
+                    size: (req.cols, req.rows),
+                },
+            )?;
+            let mut cmd = CommandBuilder::new(crate::adapters::hexd_exe()?);
+            cmd.arg("sandbox-run");
+            cmd.cwd(&cwd);
+            cmd.env(crate::sandbox::ENV_PLAN, &p.plan);
+            if let Some(key) = &p.key {
+                cmd.env(crate::sandbox::ENV_KEY, key);
+            }
+            (cmd, Some(cwd), Some((p.name, p.home)))
+        } else {
+            let mut cmd = spell.command(launch, &options)?;
+            let cwd = req.cwd.clone().or_else(dirs::home_dir);
+            if let Some(cwd) = &cwd {
+                cmd.cwd(cwd);
+            }
+            for (k, v) in crate::gitflow::session_env(req.cwd.as_deref(), coauthor) {
+                cmd.env(k, v);
+            }
+            cmd.env(ENV_SESSION_ID, id.to_string());
+            cmd.env(ENV_SOCKET, socket_addr);
+            (cmd, cwd, None)
+        };
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
         cmd.env("TERM_PROGRAM", "hex");
@@ -144,6 +184,7 @@ impl Session {
             Adapter::ClaudeHooks | Adapter::Activity => AgentState::Starting,
         };
         let info = SessionInfo {
+            sandbox: sandbox.as_ref().map(|(name, _)| name.clone()),
             id,
             spell: spell.name.clone(),
             title: spell.name.clone(),
@@ -189,6 +230,7 @@ impl Session {
             output,
             events,
             forgotten: Default::default(),
+            sandbox,
         });
 
         let s = session.clone();
@@ -203,10 +245,20 @@ impl Session {
                 let code = child.wait().ok().map(|st| st.exit_code() as i32);
                 tracing::info!(%id, ?code, "session exited");
                 s.set_state(AgentState::Exited { code });
-                if !s.forgotten.load(std::sync::atomic::Ordering::SeqCst) {
+                let forgotten = s.forgotten.load(std::sync::atomic::Ordering::SeqCst);
+                if !forgotten {
                     let _ = s
                         .events
                         .send(DaemonMsg::SessionUpdated { session: s.info() });
+                }
+                // Its sandbox goes with it: stopped (kept for a resume), or
+                // removed with the session.
+                if let Some((name, _)) = &s.sandbox {
+                    if forgotten {
+                        crate::sandbox::remove(name);
+                    } else {
+                        crate::sandbox::stop(name);
+                    }
                 }
             })?;
 
@@ -488,11 +540,29 @@ impl Session {
     pub fn end_quietly(&self) {
         self.forgotten
             .store(true, std::sync::atomic::Ordering::SeqCst);
-        if !self.is_exited()
-            && let Err(e) = self.kill()
-        {
-            tracing::warn!(id = %self.info().id, "kill failed: {e}");
+        if !self.is_exited() {
+            if let Err(e) = self.kill() {
+                tracing::warn!(id = %self.info().id, "kill failed: {e}");
+            }
+        } else if let Some((name, _)) = self.sandbox.clone() {
+            // Already ended (its sandbox stopped): remove it now.
+            std::thread::spawn(move || crate::sandbox::remove(&name));
         }
+    }
+
+    /// Where it runs.
+    pub fn runtime(&self) -> Runtime {
+        if self.sandbox.is_some() {
+            Runtime::Sandbox
+        } else {
+            Runtime::Host
+        }
+    }
+
+    /// For a session in a sandbox: its conversation folders on this
+    /// machine.
+    pub fn home(&self) -> Option<&std::path::Path> {
+        self.sandbox.as_ref().map(|(_, home)| home.as_path())
     }
 
     /// Apply a hook payload.
@@ -554,11 +624,15 @@ impl Session {
             )
         };
         let Some(cwd) = cwd else { return false };
-        let Some(conversation) = self
-            .pid
-            .and_then(|pid| conversations.live(pid))
+        let home = self.home();
+        // A process in a sandbox has another pid: keep the id hex chose.
+        let live = match home {
+            Some(_) => None,
+            None => self.pid.and_then(|pid| conversations.live(pid)),
+        };
+        let Some(conversation) = live
             .or_else(|| known.clone())
-            .or_else(|| conversations.discover(&cwd, since, taken))
+            .or_else(|| conversations.discover(home, &cwd, since, taken))
         else {
             return false;
         };
@@ -566,9 +640,17 @@ impl Session {
         let cached = (known.as_deref() == Some(&conversation))
             .then(|| self.transcript.lock().clone())
             .flatten();
-        let Some(path) = cached.or_else(|| conversations.transcript(&cwd, &conversation)) else {
+        let Some(path) = cached.or_else(|| conversations.transcript(home, &cwd, &conversation))
+        else {
             return false;
         };
+        // A sandbox writes these files: only a plain file inside its
+        // folder, reached without links.
+        if let Some(home) = home
+            && !crate::adapters::confined(&path, home)
+        {
+            return false;
+        }
         let (usage, name, summary) = {
             let mut tracker = self.usage.lock();
             let tracker = tracker.get_or_insert_with(|| conversations.tracker());

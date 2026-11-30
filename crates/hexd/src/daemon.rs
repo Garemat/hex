@@ -145,6 +145,9 @@ impl Daemon {
         });
         daemon.restore(&saved);
         daemon.save_manifest();
+        // Sandboxes left by sessions that are gone (runs sbx: a thread).
+        let live: Vec<SessionId> = daemon.sessions.lock().keys().copied().collect();
+        std::thread::spawn(move || crate::sandbox::reconcile(&live));
         tokio::spawn(daemon.clone().keep_manifest());
         tokio::spawn(daemon.clone().track_usage());
         tokio::spawn(daemon.clone().keep_limits());
@@ -172,15 +175,25 @@ impl Daemon {
             let resume = match spell.resume() {
                 Resume::None => continue,
                 Resume::Rerun => None,
-                Resume::Native => spell
-                    .tool()
-                    .and_then(|t| t.conversations())
-                    .zip(s.cwd.as_deref())
-                    .and_then(|(c, cwd)| {
-                        crate::adapters::resumable(c, cwd, s.conversation.as_deref(), s.id)
-                    }),
+                Resume::Native => {
+                    let home = s.sandbox.as_deref().and_then(crate::sandbox::home_for);
+                    spell
+                        .tool()
+                        .and_then(|t| t.conversations())
+                        .zip(s.cwd.as_deref())
+                        .and_then(|(c, cwd)| {
+                            crate::adapters::resumable(
+                                c,
+                                home.as_deref(),
+                                cwd,
+                                s.conversation.as_deref(),
+                                s.id,
+                            )
+                        })
+                }
             };
             let mut req = SpawnRequest {
+                runtime: s.runtime,
                 spell: s.spell.clone(),
                 cwd: s.cwd.clone(),
                 cols: s.cols,
@@ -766,6 +779,15 @@ impl Daemon {
             ClientMsg::ListSessions => reply(DaemonMsg::Sessions {
                 sessions: self.list(),
             }),
+            // Runs sbx: off the runtime.
+            ClientMsg::SandboxStatus { req } => blocking(tx, req, move || {
+                let status = crate::sandbox::status();
+                Ok(DaemonMsg::SandboxStatus {
+                    req,
+                    ready: status.is_ok(),
+                    note: status.err(),
+                })
+            }),
             ClientMsg::ListSpells => reply(DaemonMsg::Spells {
                 req: None,
                 spells: self.spells().infos(),
@@ -810,6 +832,16 @@ impl Daemon {
                         req: Some(req),
                         message: format!("couldn't save the agent: {e:#}"),
                     },
+                })
+            }
+            // A sandbox runs sbx and git first: off the runtime.
+            ClientMsg::Spawn { req, spawn } if spawn.runtime == hex_protocol::Runtime::Sandbox => {
+                let daemon = self.clone();
+                blocking(tx, req, move || {
+                    daemon
+                        .spawn_session(spawn)
+                        .map(|session| DaemonMsg::Spawned { req, session })
+                        .map_err(anyhow::Error::msg)
                 })
             }
             ClientMsg::Spawn { req, spawn } => reply(match self.spawn_session(spawn) {

@@ -1483,6 +1483,7 @@ impl Daemon {
         .map_err(|e| e.to_string())?
         .map_err(|e| format!("{e:#}"))?;
         self.spawn_session(SpawnRequest {
+            runtime: Default::default(),
             spell,
             cwd: Some(cwd),
             cols: COLS,

@@ -352,6 +352,7 @@ mod tests {
 
     fn session(branch: &str) -> SessionInfo {
         SessionInfo {
+            sandbox: None,
             id: SessionId::new(),
             spell: "claude".into(),
             title: "claude".into(),

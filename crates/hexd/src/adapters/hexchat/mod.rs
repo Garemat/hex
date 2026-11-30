@@ -44,6 +44,10 @@ impl Tool for HexChat {
         let (Launch::New { id } | Launch::Resume { id }) = launch;
         vec!["--session".into(), id.into()]
     }
+    /// Its conversations (`chat/` in hex's state folder, inside).
+    fn guest_folders(&self, _cwd: &std::path::Path) -> Vec<std::path::PathBuf> {
+        vec![".local/share/hex/chat".into()]
+    }
     fn catalog(&self) -> Catalog {
         Catalog {
             models: Vec::new(),

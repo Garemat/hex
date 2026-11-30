@@ -213,6 +213,7 @@ mod tests {
 
     fn planner(state: AgentState) -> SessionInfo {
         SessionInfo {
+            sandbox: None,
             id: SessionId::new(),
             spell: "claude".into(),
             title: "claude".into(),

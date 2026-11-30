@@ -291,7 +291,51 @@ impl Spell {
     }
 
     pub fn command(&self, launch: Launch, options: &Options) -> anyhow::Result<CommandBuilder> {
-        let wiring = self.endpoint_wiring()?;
+        let key = self.endpoint_key()?;
+        let spec = self.launch_spec(launch, options, key.as_deref(), |url| url.to_owned())?;
+        let mut cmd = match &spec.program {
+            Some(program) => {
+                let mut cmd =
+                    CommandBuilder::new(locate(program).unwrap_or_else(|| program.into()));
+                cmd.args(&spec.args);
+                cmd
+            }
+            None => CommandBuilder::new_default_prog(),
+        };
+        for k in &spec.clear {
+            cmd.env_remove(k);
+        }
+        for (k, v) in &spec.env {
+            cmd.env(k, v);
+        }
+        Ok(cmd)
+    }
+
+    /// What to run, without resolving anything on this machine: the
+    /// program as named (`None`: a shell), its arguments in the order its
+    /// tool wants, and the environment it adds or clears. `key` is the
+    /// endpoint's key (or a stand-in for it); `url` maps the endpoint's URL
+    /// (a sandbox reaches the host's `localhost` by another name).
+    pub fn launch_spec(
+        &self,
+        launch: Launch,
+        options: &Options,
+        key: Option<&str>,
+        url: impl Fn(&str) -> String,
+    ) -> anyhow::Result<LaunchSpec> {
+        let wiring = self.def.endpoint.as_ref().map(|ep| {
+            let url = url(&ep.url);
+            let e = crate::adapters::Endpoint {
+                url: &url,
+                key,
+                model: ep.model.as_deref(),
+                wire_api: ep.wire_api.as_deref(),
+            };
+            match self.tool() {
+                Some(tool) => tool.endpoint(&e),
+                None => crate::adapters::openai_wiring(&e),
+            }
+        });
         // The endpoint's model, unless one was picked.
         let defaulted;
         let options = match self.def.endpoint.as_ref().and_then(|e| e.model.as_ref()) {
@@ -305,62 +349,58 @@ impl Spell {
             _ => options,
         };
         let extra = self.option_args(options).map_err(anyhow::Error::msg)?;
-        let mut cmd = match &self.def.cmd {
+        let mut spec = LaunchSpec::default();
+        match &self.def.cmd {
             Some(program) => {
-                let mut cmd =
-                    CommandBuilder::new(locate(program).unwrap_or_else(|| program.into()));
+                spec.program = Some(program.clone());
                 let pick = self.launch_args(launch);
                 let first = self.tool().is_some_and(|t| t.conversation_args_first());
                 if first {
-                    cmd.args(&pick);
+                    spec.args.extend(pick.iter().cloned());
                 }
-                cmd.args(&self.def.args);
+                spec.args.extend(self.def.args.iter().cloned());
                 if let Some(w) = &wiring {
-                    cmd.args(&w.args);
+                    spec.args.extend(w.args.iter().cloned());
                 }
                 if !first {
-                    cmd.args(&pick);
+                    spec.args.extend(pick);
                 }
-                cmd.args(&options.extra);
-                cmd.args(extra);
-                cmd
+                spec.args.extend(options.extra.iter().cloned());
+                spec.args.extend(extra);
             }
             None if !extra.is_empty() || !options.extra.is_empty() => {
                 anyhow::bail!("a shell can't be started with a model, prompt or team")
             }
-            None => CommandBuilder::new_default_prog(),
-        };
-        for (k, v) in &self.def.env {
-            cmd.env(k, v);
+            None => {}
         }
+        spec.env
+            .extend(self.def.env.iter().map(|(k, v)| (k.clone(), v.clone())));
         if let Some(w) = wiring {
-            for k in w.clear {
-                cmd.env_remove(k);
-            }
-            for (k, v) in w.env {
-                cmd.env(k, v);
-            }
+            spec.clear.extend(w.clear.iter().map(|k| (*k).to_owned()));
+            spec.env.extend(w.env);
         }
-        Ok(cmd)
+        Ok(spec)
     }
 
-    /// What reaching its endpoint takes, the key looked up now.
-    fn endpoint_wiring(&self) -> anyhow::Result<Option<crate::adapters::Wiring>> {
-        let Some(ep) = &self.def.endpoint else {
-            return Ok(None);
-        };
-        let key = endpoint_key(ep)?;
-        let e = crate::adapters::Endpoint {
-            url: &ep.url,
-            key: key.as_deref(),
-            model: ep.model.as_deref(),
-            wire_api: ep.wire_api.as_deref(),
-        };
-        Ok(Some(match self.tool() {
-            Some(tool) => tool.endpoint(&e),
-            None => crate::adapters::openai_wiring(&e),
-        }))
+    /// The endpoint's key, looked up now (`None` without an endpoint or a
+    /// key).
+    pub fn endpoint_key(&self) -> anyhow::Result<Option<String>> {
+        match &self.def.endpoint {
+            Some(ep) => endpoint_key(ep),
+            None => Ok(None),
+        }
     }
+}
+
+/// What a session runs, before anything is looked up on a machine.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LaunchSpec {
+    /// `None`: the default shell.
+    pub program: Option<String>,
+    pub args: Vec<String>,
+    pub env: Vec<(String, String)>,
+    /// Variables to remove from what it inherits.
+    pub clear: Vec<String>,
 }
 
 /// An endpoint's key, from its variable or command. It's never written

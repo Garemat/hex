@@ -80,6 +80,7 @@ mod tests {
 
     fn info() -> SessionInfo {
         SessionInfo {
+            sandbox: None,
             id: SessionId::new(),
             spell: "claude".into(),
             title: "claude".into(),

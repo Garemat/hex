@@ -23,6 +23,7 @@ mod plans;
 mod repo;
 mod restore;
 mod routing;
+mod sandbox;
 mod second;
 mod session;
 mod spells;
@@ -49,6 +50,10 @@ fn main() -> anyhow::Result<()> {
                 team: std::env::args().any(|a| a == "--team"),
                 review: std::env::args().any(|a| a == "--review"),
             }));
+    }
+    // `hexd sandbox-run`: a sandboxed session's terminal (docs/SANDBOX.md).
+    if std::env::args().nth(1).as_deref() == Some("sandbox-run") {
+        std::process::exit(sandbox::run());
     }
     // SAFETY: no other threads exist yet; the tokio runtime starts below.
     unsafe {

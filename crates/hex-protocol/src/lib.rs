@@ -104,6 +104,9 @@ pub struct SessionInfo {
     /// The agent stopped at a plan limit, as its own screen says.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<LimitStop>,
+    /// The Docker sandbox it runs in, if it does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox: Option<String>,
 }
 
 /// A session stopped at a plan limit.
@@ -737,6 +740,20 @@ pub struct SpawnRequest {
     /// (`Some(true)`), never (`Some(false)`), or per settings (`None`).
     #[serde(default)]
     pub second_opinion: Option<bool>,
+    /// Where it runs: on this machine, or in a Docker sandbox.
+    #[serde(default)]
+    pub runtime: Runtime,
+}
+
+/// Where a session runs (docs/SANDBOX.md).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Runtime {
+    /// On this machine.
+    #[default]
+    Host,
+    /// In a Docker sandbox (`sbx`) of its own.
+    Sandbox,
 }
 
 /// A document in a pane: a plan or review an agent wrote, which the user
@@ -824,6 +841,11 @@ pub enum ClientMsg {
     Shutdown,
     ListSessions,
     ListSpells,
+    /// Whether sessions can run in Docker sandboxes here
+    /// (`DaemonMsg::SandboxStatus`).
+    SandboxStatus {
+        req: u64,
+    },
     Spawn {
         req: u64,
         spawn: SpawnRequest,
@@ -1115,6 +1137,13 @@ pub enum DaemonMsg {
     Sessions {
         sessions: Vec<SessionInfo>,
     },
+    /// Reply to `SandboxStatus`: `note` says why not, when not.
+    SandboxStatus {
+        req: u64,
+        ready: bool,
+        #[serde(default)]
+        note: Option<String>,
+    },
     Spells {
         /// Set when answering `SaveSpell`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1285,7 +1314,8 @@ impl DaemonMsg {
             | DaemonMsg::Providers { req, .. }
             | DaemonMsg::Routed { req, .. }
             | DaemonMsg::Created { req, .. }
-            | DaemonMsg::WorktreeReady { req, .. } => Some(*req),
+            | DaemonMsg::WorktreeReady { req, .. }
+            | DaemonMsg::SandboxStatus { req, .. } => Some(*req),
             DaemonMsg::Error { req, .. } => *req,
             DaemonMsg::Spells { req, .. } => *req,
             _ => None,
@@ -1300,6 +1330,7 @@ mod tests {
 
     fn info() -> SessionInfo {
         SessionInfo {
+            sandbox: None,
             id: SessionId::new(),
             spell: "claude".into(),
             title: "claude".into(),

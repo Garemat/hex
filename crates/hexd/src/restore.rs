@@ -36,6 +36,11 @@ pub struct Saved {
     pub team: Option<String>,
     #[serde(default)]
     pub second_opinion: Option<bool>,
+    /// Where it ran, and its sandbox if it was in one.
+    #[serde(default)]
+    pub runtime: hex_protocol::Runtime,
+    #[serde(default)]
+    pub sandbox: Option<String>,
 }
 
 impl Saved {
@@ -56,6 +61,12 @@ impl Saved {
             effort: options.effort.clone(),
             team: options.team.clone(),
             second_opinion: options.second_opinion,
+            runtime: if info.sandbox.is_some() {
+                hex_protocol::Runtime::Sandbox
+            } else {
+                hex_protocol::Runtime::Host
+            },
+            sandbox: info.sandbox.clone(),
         }
     }
 }
@@ -141,6 +152,8 @@ mod tests {
             effort: None,
             team: None,
             second_opinion: None,
+            runtime: Default::default(),
+            sandbox: None,
         }
     }
 

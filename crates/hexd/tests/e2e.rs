@@ -45,6 +45,12 @@ adapter = "activity"
 idle_after_ms = 300
 resume = "none"
 
+# For a Docker sandbox (a stand-in sbx runs it here): shows what it gets.
+[spells.boxed]
+cmd = "/bin/sh"
+args = ["-c", "echo in:$HEX_SANDBOX:${HEX_SOCKET:-nosock}:${GH_TOKEN:-nogh}:$(stty size):${OPENAI_API_KEY:-nokey}:${OPENAI_BASE_URL:-nourl}; exec cat"]
+endpoint = { url = "http://localhost:9999/v1", key_cmd = "printf sk-boxed; printf -- -test" }
+
 # Stands in for Claude Code: shows the conversation args hexd passes.
 [spells.argv]
 cmd = "/bin/sh"
@@ -157,7 +163,36 @@ async fn start_with(dir: tempfile::TempDir, real_claude: bool) -> Daemon {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
+    // A stand-in for Docker Sandboxes' sbx: notes each call (and a secret
+    // given on stdin), and runs `exec` here.
+    let sbx = bin.join("sbx");
+    std::fs::write(
+        &sbx,
+        concat!(
+            "#!/bin/sh
+d=$(dirname \"$0\")
+echo \"$@\" >> \"$d/sbx-calls\"
+",
+            "case \"$1\" in
+",
+            "  ls) echo '[]';;
+",
+            "  secret) cat > \"$d/sbx-secret\";;
+",
+            "  exec) for v in $(env | cut -d= -f1); do case \"$v\" in PATH|HOME) ;; *) unset \"$v\" 2>/dev/null;; esac; done\n",
+            "    shift; while [ $# -gt 0 ]; do case \"$1\" in -it) shift;; -w) shift 2;; -e) export \"$2\"; shift 2;; *) break;; esac; done; shift; exec \"$@\";;
+",
+            "esac
+",
+        ),
+    )
+    .unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&sbx, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
     let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_hexd"));
+    cmd.env("HEX_SBX", &sbx);
     cmd.env("HEX_GIT_BIN", &stub).env(
         "PATH",
         format!(
@@ -2649,4 +2684,185 @@ async fn work_and_sessions_can_be_removed() {
         assert!(!list.iter().any(|s| s.id == id), "{id} is still listed");
         assert!(!late.contains(&id), "{id} was announced after removal");
     }
+}
+
+/// A session in a Docker sandbox (a stand-in sbx that runs it here): the
+/// repo and git's covers are shared, it gets only its own variables (no
+/// socket, no GitHub token, the endpoint key only in sbx's store), its
+/// terminal has a size, and its sandbox stops when it ends and goes when
+/// it's removed. Teams stay on this machine.
+#[tokio::test]
+async fn a_session_runs_in_its_own_sandbox() {
+    let d = start().await;
+    let (mut r, mut w) = transport::connect_to(&d.addr).await.unwrap();
+    let root = d.dir.as_ref().unwrap().path().to_path_buf();
+    let repo = root.join("repo");
+    std::fs::create_dir_all(repo.join("sub")).unwrap();
+    let git = |args: &[&str]| {
+        let ok = std::process::Command::new("git")
+            .args(["-c", "core.hooksPath=/dev/null"])
+            .args(args)
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+        assert!(
+            ok.status.success(),
+            "{}",
+            String::from_utf8_lossy(&ok.stderr)
+        );
+    };
+    git(&["init", "-q", "-b", "base"]);
+
+    send(&mut w, ClientMsg::SandboxStatus { req: 1 }).await;
+    expect(&mut r, |m| match m {
+        DaemonMsg::SandboxStatus {
+            req: 1,
+            ready,
+            note,
+        } => {
+            assert!(ready, "{note:?}");
+            Some(())
+        }
+        _ => None,
+    })
+    .await;
+
+    send(
+        &mut w,
+        ClientMsg::Spawn {
+            req: 2,
+            spawn: SpawnRequest {
+                spell: "boxed".into(),
+                cwd: Some(repo.join("sub")),
+                cols: 100,
+                rows: 30,
+                runtime: hex_protocol::Runtime::Sandbox,
+                ..SpawnRequest::default()
+            },
+        },
+    )
+    .await;
+    let info = expect(&mut r, |m| match m {
+        DaemonMsg::Spawned { req: 2, session } => Some(session),
+        DaemonMsg::Error {
+            req: Some(2),
+            message,
+        } => panic!("{message}"),
+        _ => None,
+    })
+    .await;
+    let name = info.sandbox.clone().expect("it says which sandbox");
+    assert!(name.starts_with("hex-repo-"), "{name}");
+    send(&mut w, ClientMsg::Attach { session: info.id }).await;
+    expect_output(
+        &mut r,
+        info.id,
+        "in:1:nosock:nogh:30 100:nokey:http://host.docker.internal:9999/v1",
+    )
+    .await;
+
+    let calls = std::fs::read_to_string(root.join("bin/sbx-calls")).unwrap();
+    let repo_path = dunce::canonicalize(&repo).unwrap();
+    let create = calls
+        .lines()
+        .find(|l| l.starts_with("create "))
+        .expect("it created the sandbox");
+    assert!(
+        create.starts_with(&format!(
+            "create --name {name} shell {} ",
+            repo_path.display()
+        )),
+        "{create}"
+    );
+    let git_dir = repo_path.join(".git");
+    for cover in ["config", "hooks", "info"] {
+        assert!(
+            create.contains(&format!(":{}:ro", git_dir.join(cover).display())),
+            "{cover} isn't covered: {create}"
+        );
+    }
+    assert!(calls.contains(&format!(
+        "secret set-custom --sandbox {name} --host host.docker.internal --env OPENAI_API_KEY --value-stdin"
+    )));
+    assert!(calls.contains(&format!(
+        "policy allow network --sandbox {name} localhost:9999"
+    )));
+    // The key reached sbx's store, and nothing else.
+    assert_eq!(
+        std::fs::read_to_string(root.join("bin/sbx-secret")).unwrap(),
+        "sk-boxed-test"
+    );
+    assert!(!calls.contains("sk-boxed-test"));
+    let plan =
+        std::fs::read_to_string(root.join(format!("state/sandbox/{name}/launch.json"))).unwrap();
+    assert!(!plan.contains("sk-boxed-test"));
+
+    // Ended: its sandbox stops. Removed: its sandbox goes.
+    send(&mut w, ClientMsg::Kill { session: info.id }).await;
+    expect(&mut r, |m| match m {
+        DaemonMsg::SessionUpdated { session }
+            if session.id == info.id && matches!(session.state, AgentState::Exited { .. }) =>
+        {
+            Some(())
+        }
+        _ => None,
+    })
+    .await;
+    let called = |what: String| {
+        let root = root.clone();
+        async move {
+            for _ in 0..50 {
+                let calls = std::fs::read_to_string(root.join("bin/sbx-calls")).unwrap();
+                if calls.lines().any(|l| l.starts_with(&what)) {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            panic!("sbx wasn't asked to {what}");
+        }
+    };
+    called(format!("stop {name}")).await;
+    send(
+        &mut w,
+        ClientMsg::EndSessions {
+            req: 3,
+            sessions: vec![info.id],
+        },
+    )
+    .await;
+    called(format!("rm --force {name}")).await;
+    assert!(
+        !root
+            .join(format!("state/sandbox/{name}/sandbox.json"))
+            .exists()
+    );
+
+    // A team calls hexd's tools, which a sandbox can't reach.
+    send(
+        &mut w,
+        ClientMsg::Spawn {
+            req: 4,
+            spawn: SpawnRequest {
+                spell: "fakeclaude".into(),
+                cwd: Some(repo.clone()),
+                cols: 80,
+                rows: 24,
+                team: Some("plan".into()),
+                runtime: hex_protocol::Runtime::Sandbox,
+                ..SpawnRequest::default()
+            },
+        },
+    )
+    .await;
+    expect(&mut r, |m| match m {
+        DaemonMsg::Error {
+            req: Some(4),
+            message,
+        } => {
+            assert!(message.contains("teams run on this machine"), "{message}");
+            Some(())
+        }
+        _ => None,
+    })
+    .await;
 }
