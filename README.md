@@ -310,6 +310,29 @@ a password manager). It's looked up at each launch, given only to that
 session's environment, and never written to a file or an error message. The
 endpoint's `model` is used unless you pick one when you start the session.
 
+### hex chat: a terminal client for a hosted agent
+
+`hex-chat` (bundled with hex) talks to an agent your company hosts behind
+an OpenAI-compatible endpoint, and lets it act on your machine. Add it in
+Settings → Custom tools ("hex chat"), or run it in any terminal with
+`OPENAI_BASE_URL`, `OPENAI_MODEL` and optionally `OPENAI_API_KEY` set.
+
+- It sends a short prompt (replace it with `HEX_CHAT_SYSTEM` or
+  `~/.config/hex/chat.md`) and its local tools, nothing else.
+- The agent can read, list and search files in the project (the git root)
+  without asking. Writing, editing, running commands, and reading outside
+  the project or files that may hold secrets (`.env`, keys) ask you first:
+  yes, no (with a reason for the agent), or always for that kind of
+  action this session.
+- Output going back is capped and has secrets redacted.
+- `/file <path>` attaches a file, `/new` starts over, Ctrl-C stops a reply
+  or a command. Piped input works too: `git diff | hex-chat "review this"`.
+- Conversations are saved, so a hex session comes back in the same one
+  after a restart.
+
+The hosted agent has to accept tools a client declares and hand their
+calls back. See [docs/CHAT.md](docs/CHAT.md).
+
 ### Restarts and reboots
 
 Sessions live in `hexd`, so closing the window doesn't end them. If `hexd`

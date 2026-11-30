@@ -153,6 +153,9 @@ back to `last_activity_ms` and 5 minutes.
 - [x] Custom endpoints for spells (Settings → Custom tools): Claude Code,
       Codex, a shell or any CLI against another API; keys looked up at
       launch, never stored
+- [x] hex chat (`hex-chat`): a terminal client for a hosted agent behind
+      an OpenAI-compatible endpoint, with local tools the agent calls and
+      the developer approves (docs/CHAT.md)
 - [x] Clearing up: a project heading's menu ends all its sessions (and
       removes its finished plans); a plan's menu removes that piece of
       work and ends its sessions. Its files stay

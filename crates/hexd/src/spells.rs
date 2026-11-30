@@ -155,10 +155,29 @@ pub fn on_path(cmd: &str) -> bool {
     std::env::split_paths(&dirs).any(|d| exts.iter().any(|e| d.join(format!("{cmd}{e}")).is_file()))
 }
 
+/// hex's own programs (`hex-chat`) ship beside hexd: a bare name that
+/// isn't on PATH is found there.
+pub fn locate(cmd: &str) -> Option<PathBuf> {
+    if on_path(cmd) {
+        return Some(PathBuf::from(cmd));
+    }
+    if std::path::Path::new(cmd).components().count() > 1 {
+        return None;
+    }
+    let dir = crate::adapters::hexd_exe().ok()?.parent()?.to_path_buf();
+    let exe = if cfg!(windows) {
+        format!("{cmd}.exe")
+    } else {
+        cmd.to_owned()
+    };
+    let beside = dir.join(exe);
+    (cmd.starts_with("hex-") && beside.is_file()).then_some(beside)
+}
+
 impl Spell {
     /// Its program can be found (a shell spell with no `cmd` always can).
     pub fn installed(&self) -> bool {
-        self.def.cmd.as_deref().is_none_or(on_path)
+        self.def.cmd.as_deref().is_none_or(|c| locate(c).is_some())
     }
 
     /// The program's name without folder or extension ("claude", "codex").
@@ -288,7 +307,8 @@ impl Spell {
         let extra = self.option_args(options).map_err(anyhow::Error::msg)?;
         let mut cmd = match &self.def.cmd {
             Some(program) => {
-                let mut cmd = CommandBuilder::new(program);
+                let mut cmd =
+                    CommandBuilder::new(locate(program).unwrap_or_else(|| program.into()));
                 let pick = self.launch_args(launch);
                 let first = self.tool().is_some_and(|t| t.conversation_args_first());
                 if first {
@@ -1006,5 +1026,30 @@ mod tests {
                 .get("gpt")
                 .is_none()
         );
+    }
+
+    #[test]
+    fn hex_chat_keeps_its_conversation_and_gets_the_endpoint() {
+        let spells = ep_spells(
+            r#"
+            [spells.work-agent]
+            cmd = "hex-chat"
+            tool = "hex-chat"
+            endpoint = { url = "https://agent.example/v1", model = "company-agent" }
+            "#,
+        );
+        let s = spells.get("work-agent").unwrap();
+        assert_eq!(s.tool_id(), Some("hex-chat"));
+        assert_eq!(s.resume(), Resume::Native);
+        for launch in [Launch::New { id: "u1" }, Launch::Resume { id: "u1" }] {
+            let c = s.command(launch, &Options::default()).unwrap();
+            let argv = argv_of(&c);
+            assert_eq!(&argv[1..], ["--session", "u1", "--model", "company-agent"]);
+            assert_eq!(
+                env_of(&c, "OPENAI_BASE_URL").as_deref(),
+                Some("https://agent.example/v1")
+            );
+            assert_eq!(env_of(&c, "OPENAI_MODEL").as_deref(), Some("company-agent"));
+        }
     }
 }

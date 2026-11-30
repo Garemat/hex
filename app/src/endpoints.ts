@@ -28,9 +28,10 @@ async function save(name: string, spell: SpellEdit | null) {
   saved(list);
 }
 
-type Runs = "claude" | "codex" | "shell" | "other";
+type Runs = "hex-chat" | "claude" | "codex" | "shell" | "other";
 
 const RUNS: [Runs, string, string][] = [
+  ["hex-chat", "hex chat", "For a hosted agent: a conversation that reads your project freely and asks before it edits files or runs commands"],
   ["claude", "Claude Code", "Anthropic-compatible endpoint (a gateway such as LiteLLM, or a local server)"],
   ["codex", "Codex", "OpenAI-compatible endpoint, as a provider of its own"],
   ["shell", "Terminal", "Your shell, with OPENAI_BASE_URL, OPENAI_API_KEY and OPENAI_MODEL set for whatever you run in it"],
@@ -38,8 +39,8 @@ const RUNS: [Runs, string, string][] = [
 ];
 
 function runsOf(s: SpellInfo | null): Runs {
-  if (!s) return "codex";
-  if (s.tool === "claude" || s.tool === "codex") return s.tool;
+  if (!s) return "hex-chat";
+  if (s.tool === "claude" || s.tool === "codex" || s.tool === "hex-chat") return s.tool;
   return s.cmd ? "other" : "shell";
 }
 
@@ -82,7 +83,7 @@ export function customTools(rerender: () => void): HTMLElement[] {
       h(
         "div.preview",
         {},
-        "Run Claude Code, Codex or a plain terminal against another API: a company gateway, a local model server, any OpenAI- or Anthropic-compatible endpoint. Each one is a spell, so it shows up in the cast dialog and in routing. Saved to spells.toml.",
+        "Run hex chat, Claude Code, Codex or a plain terminal against another API: a hosted company agent, a gateway, a local model server, any OpenAI- or Anthropic-compatible endpoint. Each one is a spell, so it shows up in the cast dialog and in routing. Saved to spells.toml.",
       ),
       h(
         "div.preview",
@@ -156,7 +157,7 @@ function form(s: SpellInfo | null, rerender: () => void): HTMLElement {
     const r = runs.value as Runs;
     const edit: SpellEdit = {
       description: description.value.trim() || null,
-      tool: r === "claude" || r === "codex" ? r : null,
+      tool: r === "claude" || r === "codex" || r === "hex-chat" ? r : null,
       cmd: r === "other" ? program.value.trim() : r === "shell" ? null : (s?.tool === r ? (s.cmd ?? null) : null),
       endpoint: {
         url: url.value.trim(),

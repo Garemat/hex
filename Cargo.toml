@@ -6,6 +6,7 @@ members = [
   "crates/hex-hook",
   "crates/hex-git",
   "crates/hex-llm",
+  "crates/hex-chat",
   "app/src-tauri",
 ]
 

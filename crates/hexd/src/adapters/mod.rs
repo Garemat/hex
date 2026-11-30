@@ -13,6 +13,7 @@
 mod claude;
 pub(crate) use claude::claude_dir;
 mod codex;
+mod hexchat;
 
 use crate::spells::{Adapter, Launch, Resume};
 use crate::teams::AgentDef;
@@ -497,19 +498,26 @@ pub fn pass_instructions(tool: Option<&dyn Tool>, folder: Option<&Path>, args: &
 
 static CLAUDE: claude::Claude = claude::Claude;
 static CODEX: codex::Codex = codex::Codex;
+static HEX_CHAT: hexchat::HexChat = hexchat::HexChat;
 
 /// Every adapter, in order of preference (where nothing else decides).
 pub fn all() -> [&'static dyn Tool; 2] {
     [&CLAUDE, &CODEX]
 }
 
+/// The providers, plus clients that aren't providers (hex-chat: the agent
+/// it talks to is the endpoint's, so it's no choice for teams or routing).
+fn known() -> [&'static dyn Tool; 3] {
+    [&CLAUDE, &CODEX, &HEX_CHAT]
+}
+
 pub fn get(id: &str) -> Option<&'static dyn Tool> {
-    all().into_iter().find(|t| t.id() == id)
+    known().into_iter().find(|t| t.id() == id)
 }
 
 /// The adapter for a program ("claude", "/opt/bin/claude", "codex.exe").
 pub fn for_program(program: &str) -> Option<&'static dyn Tool> {
-    all().into_iter().find(|t| t.program() == program)
+    known().into_iter().find(|t| t.program() == program)
 }
 
 /// Record `folder` as trusted by tool `id`; unknown tools are left to ask.

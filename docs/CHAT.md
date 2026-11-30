@@ -1,6 +1,10 @@
 # hex-chat: a terminal client for a hosted agent
 
-Status: planned 2026-11-30, being built on `release/v0.2`.
+Status: built 2026-11-30 on `release/v0.2`. Tested against a stand-in
+endpoint (tool calls, approvals refused when nobody can answer, saved
+conversations) and against Ollama with qwen3:4b (it listed the project,
+read two files without asking, and answered). Not yet tried against a
+real hosted agent.
 
 ## The goal
 
