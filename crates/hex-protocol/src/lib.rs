@@ -114,6 +114,10 @@ pub struct SessionInfo {
     /// typed into it starts it again and continues the conversation.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub paused: bool,
+    /// Never paused while idle (the developer asked: something runs in the
+    /// background that the agent isn't waiting on).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keep_awake: bool,
 }
 
 /// A Docker sandbox, as `sbx ls` shows it, with what hex knows of it.
@@ -952,6 +956,12 @@ pub enum ClientMsg {
     Kill {
         session: SessionId,
     },
+    /// Keep a cloud session running while it's idle (`on`), or let it
+    /// pause again. Answered with `SessionUpdated`.
+    KeepAwake {
+        session: SessionId,
+        on: bool,
+    },
     /// Fast-forward a cloud session's worktree here to the commits hex
     /// brought back from the cloud (`refs/hex/cloud/<session>`). Replies
     /// `Done`.
@@ -1440,6 +1450,7 @@ mod tests {
             sandbox: None,
             cloud: false,
             paused: false,
+            keep_awake: false,
             id: SessionId::new(),
             spell: "claude".into(),
             title: "claude".into(),

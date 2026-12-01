@@ -112,6 +112,8 @@ export function paneHeader(app: App, node: PaneNode, s: SessionInfo): HTMLElemen
       ? s.cloud
         ? s.paused
           ? h("span.boxed.paused", { title: `Paused while idle: its cloud sandbox (${s.sandbox}) is stopped and not billed. Type in the pane to carry on` }, "cloud · paused")
+          : s.keep_awake
+          ? h("span.boxed", { title: `Kept awake: its cloud sandbox (${s.sandbox}) runs, and is billed, while it's idle. Change it from the pane's menu` }, "cloud · awake")
           : h("span.boxed", { title: `Runs in Docker's cloud (${s.sandbox}); its commits come back to refs/hex/cloud/${s.id}` }, "cloud")
         : h("span.boxed", { title: `Runs in Docker sandbox ${s.sandbox}: a VM of its own that sees only this project` }, "sandbox")
       : null,
@@ -127,6 +129,9 @@ export function paneHeader(app: App, node: PaneNode, s: SessionInfo): HTMLElemen
       { label: "Close pane", run: () => app.closePane(node.id) },
       ...(s.sandbox && s.state.kind !== "exited" ? [{ label: "Shell in the sandbox", run: () => app.sandboxShell(s.id) }] : []),
       ...(s.cloud ? [{ label: "Bring the cloud's commits here", run: () => app.takeCloudCommits(s.id) }] : []),
+      ...(s.cloud && s.state.kind !== "exited"
+        ? [{ label: s.keep_awake ? "Let it pause when idle" : "Keep awake while idle", run: () => app.keepAwake(s.id, !s.keep_awake) }]
+        : []),
       ...handoverItems(app, s),
       s.state.kind === "exited"
         ? { label: "Remove session", run: () => app.kill(s.id), danger: true }

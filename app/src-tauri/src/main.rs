@@ -217,6 +217,12 @@ async fn create_worktree(
     client.create_worktree(repo, branch, new_branch).await
 }
 
+/// Keep a cloud session running while idle, or let it pause again.
+#[tauri::command]
+fn keep_awake(client: State<'_, DaemonClient>, session: SessionId, on: bool) -> CmdResult<()> {
+    client.keep_awake(session, on)
+}
+
 #[tauri::command]
 fn kill_session(client: State<'_, DaemonClient>, session: SessionId) -> CmdResult<()> {
     client.kill(session)
@@ -467,6 +473,7 @@ fn main() {
             sandbox_action,
             sandbox_shell,
             take_cloud_commits,
+            keep_awake,
             system::open_url,
             system::open_path,
             system::reveal_path,

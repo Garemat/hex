@@ -74,6 +74,26 @@ pub fn idle_limit_ms() -> Option<u64> {
     (minutes > 0.0).then_some((minutes * 60_000.0) as u64)
 }
 
+/// Whether something inside a cloud sandbox is busy: its one-minute load
+/// average is at least [`BUSY_LOAD`] (an agent waiting at its prompt sits
+/// near 0; a test run or build doesn't). Unknown counts as not busy.
+pub fn busy(name: &str) -> bool {
+    let Some(sbx) = sandbox::sbx() else {
+        return false;
+    };
+    exec(&sbx, name, "cat /proc/loadavg", &[], 30)
+        .ok()
+        .and_then(|out| load(&out))
+        .is_some_and(|l| l >= BUSY_LOAD)
+}
+
+/// The one-minute load average from `/proc/loadavg`.
+fn load(text: &str) -> Option<f64> {
+    text.split_whitespace().next()?.parse().ok()
+}
+
+const BUSY_LOAD: f64 = 0.5;
+
 /// What a cloud session needs brought in.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CloudPlan {
@@ -685,6 +705,13 @@ pub fn take_commits(cwd: &Path, session: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn load_is_read_from_proc() {
+        assert_eq!(load("0.62 0.30 0.11 2/180 4321\n"), Some(0.62));
+        assert!(load("0.03 0.01 0.00 1/90 77").is_some_and(|l| l < BUSY_LOAD));
+        assert_eq!(load(""), None);
+    }
 
     #[test]
     fn only_plain_files_come_back() {

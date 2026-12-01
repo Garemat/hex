@@ -234,6 +234,7 @@ impl Daemon {
             ) {
                 Ok(session) => {
                     tracing::info!(id = %s.id, spell = %s.spell, ?resume, "restored session");
+                    session.set_keep_awake(s.keep_awake);
                     self.sessions.lock().insert(s.id, session);
                 }
                 Err(e) => tracing::warn!(id = %s.id, "restore failed: {e:#}"),
@@ -1163,6 +1164,14 @@ impl Daemon {
                 } else if let Err(e) = s.kill() {
                     tracing::warn!(%id, "kill failed: {e}");
                 }
+            }
+            ClientMsg::KeepAwake { session: id, on } => {
+                let Some(s) = self.session(&id) else {
+                    return reply(missing(id));
+                };
+                s.set_keep_awake(on);
+                self.publish(DaemonMsg::SessionUpdated { session: s.info() });
+                self.save_manifest();
             }
             ClientMsg::SandboxShell { req, session } => reply(match self.sandbox_shell(session) {
                 Ok(session) => DaemonMsg::Spawned { req, session },

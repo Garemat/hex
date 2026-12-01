@@ -707,6 +707,10 @@ impl DaemonClient {
         })
     }
 
+    pub fn keep_awake(&self, session: SessionId, on: bool) -> Result<(), String> {
+        self.send(ClientMsg::KeepAwake { session, on })
+    }
+
     pub fn kill(&self, session: SessionId) -> Result<(), String> {
         self.send(ClientMsg::Kill { session })
     }

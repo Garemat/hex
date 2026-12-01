@@ -41,6 +41,9 @@ pub struct Saved {
     pub runtime: hex_protocol::Runtime,
     #[serde(default)]
     pub sandbox: Option<String>,
+    /// Kept running while idle (cloud).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keep_awake: bool,
 }
 
 impl Saved {
@@ -63,6 +66,7 @@ impl Saved {
             second_opinion: options.second_opinion,
             runtime: info.runtime(),
             sandbox: info.sandbox.clone(),
+            keep_awake: info.keep_awake,
         }
     }
 }
@@ -150,6 +154,7 @@ mod tests {
             second_opinion: None,
             runtime: Default::default(),
             sandbox: None,
+            keep_awake: false,
         }
     }
 

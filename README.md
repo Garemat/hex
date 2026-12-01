@@ -413,7 +413,9 @@ Design and reasons: docs/SANDBOX.md.
   (Settings → Agents → Docker cloud → Pause when idle) is synced and its
   sandbox stopped, so it isn't billed; the pane shows "cloud · paused"
   and the next key you type starts it again and carries on the same
-  conversation.
+  conversation. It isn't paused while something inside is busy (a
+  test run left going in the background), and **Keep awake while idle**
+  on the pane's menu turns pausing off for that session.
 - **Sandboxes list** (`Ctrl+Shift+D`): every Docker sandbox, on this
   machine and in the cloud, with its state (running ones in the cloud
   marked as billed), size, age and the session it belongs to. A running

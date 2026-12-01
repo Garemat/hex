@@ -355,6 +355,7 @@ mod tests {
             sandbox: None,
             cloud: false,
             paused: false,
+            keep_awake: false,
             id: SessionId::new(),
             spell: "claude".into(),
             title: "claude".into(),

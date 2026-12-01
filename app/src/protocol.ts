@@ -43,6 +43,8 @@ export interface SessionInfo {
   cloud?: boolean;
   /** Its cloud sandbox is stopped while it sits idle; a key carries on. */
   paused?: boolean;
+  /** Never paused while idle. */
+  keep_awake?: boolean;
 }
 
 /** A session stopped at a plan limit. */

@@ -599,3 +599,11 @@ Found while building:
   from the list (it ends with its session); for the rest, Stop and
   Remove go through hex's own `stop`/`remove` when hex made it (synced
   first, key and records removed too), else plain `sbx stop`/`rm`.
+- **Not paused while busy inside** (added after). Before pausing, hex
+  reads `/proc/loadavg` inside: a one-minute load of 0.5 or more (a test
+  run or build the agent left going, or one started in the sandbox's
+  shell) holds the pause off. An agent waiting at its prompt sits near
+  0. Just after a sandbox starts, the load can stay up for a minute or
+  two, which only delays the first pause. **Keep awake while idle** on
+  the pane's menu turns pausing off for that session (tag "cloud ·
+  awake"; kept across hexd restarts); billed all the while it runs.

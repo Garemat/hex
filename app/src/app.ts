@@ -38,6 +38,7 @@ export interface App {
   sandboxShell(session: string): void;
   /** Fast-forward a cloud session's worktree here to its commits. */
   takeCloudCommits(session: string): void;
+  keepAwake(session: string, on: boolean): void;
   /** Remove a piece of work: its sessions end; its files stay. */
   removeWork(work: string): void;
 }

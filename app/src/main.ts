@@ -235,6 +235,12 @@ const app: App = {
     invoke("end_sessions", { sessions: ids }).catch((e) => status(String(e)));
   },
 
+  keepAwake(session, on) {
+    invoke("keep_awake", { session, on })
+      .then(() => status(on ? "Kept awake while idle (billed while it runs)" : "Pauses again when idle"))
+      .catch((e) => status(String(e)));
+  },
+
   takeCloudCommits(session) {
     invoke("take_cloud_commits", { session })
       .then(() => status("Brought the cloud's commits here"))

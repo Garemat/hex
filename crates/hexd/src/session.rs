@@ -201,6 +201,7 @@ impl Session {
             sandbox: sandbox.as_ref().map(|(name, _)| name.clone()),
             cloud: cloud && sandbox.is_some(),
             paused: false,
+            keep_awake: false,
             id,
             spell: spell.name.clone(),
             title: spell.name.clone(),
@@ -652,7 +653,13 @@ impl Session {
         .into_iter()
         .max()
         .unwrap_or(0);
-        if info.paused || now_ms().saturating_sub(quiet_since) < limit_ms {
+        if info.paused || info.keep_awake || now_ms().saturating_sub(quiet_since) < limit_ms {
+            return false;
+        }
+        // Something inside is still busy (a test or build the agent left
+        // running, or one started in the sandbox's shell): not idle.
+        if crate::cloud::busy(&name) {
+            tracing::debug!(sandbox = %name, "idle, but busy inside: not pausing");
             return false;
         }
         if self.pausing.swap(true, Ordering::SeqCst) {
@@ -676,6 +683,11 @@ impl Session {
             session: self.info(),
         });
         true
+    }
+
+    /// Never pause it while idle (or let it pause again).
+    pub fn set_keep_awake(&self, on: bool) {
+        self.info.lock().keep_awake = on;
     }
 
     /// Paused while idle (its cloud sandbox stopped).
