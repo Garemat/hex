@@ -323,6 +323,7 @@ impl Daemon {
         let (cols, rows) = old.size();
         let spawn = SpawnRequest {
             runtime: old.runtime(),
+            cloud_size: None,
             spell,
             cwd: info.cwd.clone(),
             cols,
@@ -422,6 +423,7 @@ impl Daemon {
         };
         let spawn = SpawnRequest {
             runtime: info.runtime(),
+            cloud_size: None,
             spell: info.spell.clone(),
             cwd: info.cwd.clone(),
             cols: 80,

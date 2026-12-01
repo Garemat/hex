@@ -41,6 +41,7 @@ async fn spawn_session(
     team: Option<String>,
     second_opinion: Option<bool>,
     runtime: Option<String>,
+    cloud_size: Option<String>,
 ) -> CmdResult<SessionInfo> {
     client
         .spawn(SpawnRequest {
@@ -55,6 +56,7 @@ async fn spawn_session(
                 Some("cloud") => hex_protocol::Runtime::Cloud,
                 _ => hex_protocol::Runtime::Host,
             },
+            cloud_size: cloud_size.filter(|s| !s.is_empty()),
             ..SpawnRequest::default()
         })
         .await

@@ -558,3 +558,8 @@ Found while building:
   arrives anyway.
 - **No hooks or checks inside**: the clone has none of the repo's config
   beyond the identity.
+- **Size** (added after): the cast dialog's pick, else the spell's
+  `cloud_size`, else settings' `[sandbox] cloud_size`, else small;
+  passed as `--cpus`/`--memory` and kept in the record, so a session
+  coming back to a new sandbox keeps its size. Checked live (micro: 1
+  vCPU, 2 GiB).

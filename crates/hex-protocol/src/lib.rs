@@ -519,6 +519,9 @@ pub struct SpellInfo {
     /// The custom endpoint it talks to.
     #[serde(default)]
     pub endpoint: Option<Endpoint>,
+    /// Its size in Docker's cloud, if it sets one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud_size: Option<String>,
     /// It's one of the user's, in spells.toml (not a built-in).
     #[serde(default)]
     pub custom: bool,
@@ -746,6 +749,10 @@ pub struct SpawnRequest {
     /// Where it runs: on this machine, or in a Docker sandbox.
     #[serde(default)]
     pub runtime: Runtime,
+    /// In Docker's cloud: its size (`micro` … `xl`); else the spell's, then
+    /// settings' `[sandbox] cloud_size`, then `small`.
+    #[serde(default)]
+    pub cloud_size: Option<String>,
 }
 
 impl SessionInfo {

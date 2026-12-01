@@ -148,6 +148,7 @@ impl Session {
                     env,
                     size: (req.cols, req.rows),
                     cloud,
+                    cloud_size: req.cloud_size.as_deref(),
                 },
             )?;
             let mut cmd = CommandBuilder::new(crate::adapters::hexd_exe()?);

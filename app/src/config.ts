@@ -67,7 +67,19 @@ export interface Settings {
   planning: { second_pass: SecondPass };
   build: { verify: Verify };
   routing: Routing;
+  /** Docker sandboxes: the size a cloud session starts at when its spell names none. */
+  sandbox: { cloud_size: CloudSize };
 }
+
+/** Docker's cloud sizes, smallest first. */
+export type CloudSize = "micro" | "small" | "medium" | "large" | "xl";
+export const CLOUD_SIZES: [CloudSize, string][] = [
+  ["micro", "micro · 1 vCPU, 2 GB"],
+  ["small", "small · 2 vCPU, 4 GB"],
+  ["medium", "medium · 4 vCPU, 8 GB"],
+  ["large", "large · 8 vCPU, 16 GB"],
+  ["xl", "xl · 16 vCPU, 32 GB"],
+];
 
 /** Which tool new work starts on, by order and plan limits. */
 export interface Routing {
@@ -142,6 +154,7 @@ export const isLinux = !isMac && !isWindows;
 export const DEFAULT_SETTINGS: Settings = {
   theme: "graphite",
   default_tool: "",
+  sandbox: { cloud_size: "small" },
   keys: {},
   gestures: {
     grid: "sessions",

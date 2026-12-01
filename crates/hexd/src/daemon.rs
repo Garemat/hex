@@ -199,6 +199,7 @@ impl Daemon {
             };
             let mut req = SpawnRequest {
                 runtime: s.runtime,
+                cloud_size: None,
                 spell: s.spell.clone(),
                 cwd: s.cwd.clone(),
                 cols: s.cols,
@@ -719,6 +720,7 @@ impl Daemon {
                 effort_args: None,
                 prompt_args: None,
                 endpoint: None,
+                cloud_size: None,
             },
         };
         let req = SpawnRequest {

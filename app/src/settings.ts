@@ -3,7 +3,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { type AgentDef, type AgentInfo, agents as agentList, loadAgents, onAgents, saveAgent } from "./agents";
-import { type AssistantSettings, config, DEFAULT_ROUTES, type Route, type GestureId, isLinux, isMac, type Nav, onConfigChange, type Provider, updateSettings } from "./config";
+import { type AssistantSettings, CLOUD_SIZES, config, DEFAULT_ROUTES, type Route, type GestureId, isLinux, isMac, type Nav, onConfigChange, type Provider, updateSettings } from "./config";
 import { allEfforts, loadProviders, modelSelect, onProviders, provider as providerOf, providerLabel, providers } from "./catalog";
 import { ACTIONS, type Action, comboOf, conflicts, defaults, pretty } from "./keys";
 import { h, tilde, toast } from "./ui";
@@ -711,6 +711,16 @@ function agentsSection(): HTMLElement[] {
       h("div.preview", {}, "When a builder finishes, the verifier agent checks the work against the plan, read-only, and tags each finding as a blocker, suggestion or nitpick. The ones you tick here go straight back to the builder to fix."),
       row("When", "Ask puts a box on the Build button's card", verifyWhen),
       h("div.setrow", {}, h("span", {}, h("span", {}, "Send to the builder"), h("span.sub.block", {}, "Findings left unticked stay in VERIFY.md for you")), h("span.setctl", {}, ...fixBoxes)),
+    ),
+    h(
+      "fieldset",
+      {},
+      h("legend", {}, "Docker cloud"),
+      row(
+        "Size",
+        "What a cloud session starts at, unless its spell sets cloud_size or you pick another when casting. Billed per second by size while it runs; fixed for the session's life",
+        select(config.settings.sandbox?.cloud_size ?? "small", CLOUD_SIZES, "Docker cloud size", (v) => save((s) => (s.sandbox = { ...s.sandbox, cloud_size: v }))),
+      ),
     ),
     h(
       "fieldset",

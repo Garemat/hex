@@ -173,6 +173,9 @@ pub(crate) struct Record {
     pub cwd: Option<PathBuf>,
     #[serde(default)]
     pub folders: Vec<PathBuf>,
+    /// Cloud: the size it was made at (kept for a remake on resume).
+    #[serde(default)]
+    pub size: Option<String>,
 }
 
 /// What `hexd sandbox-run` does.
@@ -234,6 +237,8 @@ pub struct Request<'a> {
     pub size: (u16, u16),
     /// In Docker's cloud rather than on this machine.
     pub cloud: bool,
+    /// The cloud size asked for (else the spell's, settings', `small`).
+    pub cloud_size: Option<&'a str>,
 }
 
 /// Work out the session's sandbox and write its plan.
@@ -280,6 +285,7 @@ pub fn prepare(spell: &Spell, req: Request) -> anyhow::Result<Prepared> {
             synced: false,
             cwd: None,
             folders: Vec::new(),
+            size: None,
         });
     }
     let mut record = record.unwrap_or_else(|| unreachable!());
@@ -388,6 +394,13 @@ pub fn prepare(spell: &Spell, req: Request) -> anyhow::Result<Prepared> {
         record.cwd = Some(cwd.clone());
         record.folders = folders.clone();
         record.branch = branch.clone();
+        // Fixed when made: a session coming back keeps its size.
+        if record.size.is_none() {
+            record.size = Some(
+                crate::cloud::size(req.cloud_size, spell.def.cloud_size.as_deref())
+                    .map_err(anyhow::Error::msg)?,
+            );
+        }
         write_record(&dir, &record)?;
         // Nothing is shared: the branch, hex's programs and the
         // conversation folders are copied in.
@@ -401,6 +414,7 @@ pub fn prepare(spell: &Spell, req: Request) -> anyhow::Result<Prepared> {
                 .iter()
                 .filter_map(|r| r.rsplit_once(':').map(|(h, _)| h.to_owned()))
                 .collect(),
+            size: record.size.clone(),
         });
     } else {
         for f in program_files {

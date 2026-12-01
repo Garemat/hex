@@ -540,6 +540,24 @@ pub struct Settings {
     pub planning: PlanningSettings,
     pub build: BuildSettings,
     pub routing: RoutingSettings,
+    pub sandbox: SandboxSettings,
+}
+
+/// Docker sandboxes. hexd reads this.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SandboxSettings {
+    /// The size a cloud session starts at when the spell names none:
+    /// micro, small, medium, large or xl.
+    pub cloud_size: String,
+}
+
+impl Default for SandboxSettings {
+    fn default() -> Self {
+        Self {
+            cloud_size: "small".into(),
+        }
+    }
 }
 
 /// Which tool new work starts on, by order and plan limits. hexd reads
@@ -645,6 +663,7 @@ impl Default for Settings {
             planning: PlanningSettings::default(),
             build: BuildSettings::default(),
             routing: RoutingSettings::default(),
+            sandbox: SandboxSettings::default(),
         }
     }
 }

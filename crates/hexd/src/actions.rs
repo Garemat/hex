@@ -1484,6 +1484,7 @@ impl Daemon {
         .map_err(|e| format!("{e:#}"))?;
         self.spawn_session(SpawnRequest {
             runtime: Default::default(),
+            cloud_size: None,
             spell,
             cwd: Some(cwd),
             cols: COLS,

@@ -98,6 +98,10 @@ pub struct SpellDef {
     /// A custom API for the tool to talk to.
     #[serde(default)]
     pub endpoint: Option<hex_protocol::Endpoint>,
+    /// Its size in Docker's cloud (`micro`, `small`, `medium`, `large`,
+    /// `xl`), for a build-heavy spell, say.
+    #[serde(default)]
+    pub cloud_size: Option<String>,
 }
 
 /// What to start a session with, beyond the spell itself.
@@ -620,6 +624,7 @@ impl Spells {
                 installed: s.installed(),
                 cmd: s.def.cmd.clone(),
                 endpoint: s.def.endpoint.clone(),
+                cloud_size: s.def.cloud_size.clone(),
                 custom: !BUILT_IN.contains(&s.name.as_str()),
             })
             .collect()
@@ -650,6 +655,7 @@ fn defaults() -> Vec<Spell> {
                 effort_args: None,
                 prompt_args: None,
                 endpoint: None,
+                cloud_size: None,
             },
         },
         Spell {
@@ -668,6 +674,7 @@ fn defaults() -> Vec<Spell> {
                 effort_args: None,
                 prompt_args: None,
                 endpoint: None,
+                cloud_size: None,
             },
         },
         Spell {
@@ -686,6 +693,7 @@ fn defaults() -> Vec<Spell> {
                 effort_args: None,
                 prompt_args: None,
                 endpoint: None,
+                cloud_size: None,
             },
         },
     ]

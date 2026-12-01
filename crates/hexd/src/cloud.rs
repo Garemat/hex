@@ -27,6 +27,40 @@ const MAX_COPY: u64 = 512 * 1024 * 1024;
 /// Where hex keeps its files inside.
 const GUEST_HEX: &str = "/home/agent/.hex";
 
+/// Docker's cloud sizes: name, vCPUs, memory. Billed per second by size.
+pub const SIZES: &[(&str, u32, &str)] = &[
+    ("micro", 1, "2g"),
+    ("small", 2, "4g"),
+    ("medium", 4, "8g"),
+    ("large", 8, "16g"),
+    ("xl", 16, "32g"),
+];
+
+/// The size to create a cloud sandbox at: the one asked for, else the
+/// spell's, else settings' `[sandbox] cloud_size`, else `small`.
+pub fn size(asked: Option<&str>, spell: Option<&str>) -> Result<String, String> {
+    let setting = crate::approvals::setting_at(&["sandbox", "cloud_size"]);
+    let name = asked
+        .or(spell)
+        .or(setting.as_deref())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("small")
+        .trim()
+        .to_ascii_lowercase();
+    if SIZES.iter().any(|(n, ..)| *n == name) {
+        Ok(name)
+    } else {
+        Err(format!(
+            "{name:?} isn't a Docker cloud size: {}",
+            SIZES
+                .iter()
+                .map(|(n, ..)| *n)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ))
+    }
+}
+
 /// What a cloud session needs brought in.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CloudPlan {
@@ -39,6 +73,9 @@ pub struct CloudPlan {
     pub folders: Vec<PathBuf>,
     /// Hosts it may reach (the endpoint).
     pub allow: Vec<String>,
+    /// Its size (one of [`SIZES`]), fixed when it's made.
+    #[serde(default)]
+    pub size: Option<String>,
 }
 
 /// Whether sessions can run in Docker's cloud here, or why not.
@@ -182,7 +219,16 @@ pub fn ready(sbx: &Path, plan: &Plan, key: Option<&str>) -> Result<(), String> {
             return Err("couldn't give the cloud sandbox the endpoint key".into());
         }
     }
-    println!("hex: creating cloud sandbox {name} (billed per second while it runs)…");
+    let size = c.size.as_deref().unwrap_or("small");
+    let (cpus, memory) = SIZES
+        .iter()
+        .find(|(n, ..)| *n == size)
+        .map(|(_, c, m)| (*c, *m))
+        .unwrap_or((2, "4g"));
+    println!(
+        "hex: creating cloud sandbox {name}, {size} ({cpus} vCPU, {memory}B; billed per second while it runs)…"
+    );
+    let cpus = cpus.to_string();
     let mut create = sandbox::sbx_cmd(sbx, true);
     create.args([
         "create",
@@ -192,6 +238,10 @@ pub fn ready(sbx: &Path, plan: &Plan, key: Option<&str>) -> Result<(), String> {
         TTL,
         "--on-timeout",
         "stop",
+        "--cpus",
+        &cpus,
+        "--memory",
+        memory,
     ]);
     for host in &c.allow {
         create.args(["--allow-network", host]);
@@ -620,6 +670,17 @@ mod tests {
         let files = checked_files(&root, 1024);
         assert_eq!(files, vec![root.join("sub/a.jsonl")]);
         assert!(checked_files(&root, 1).is_empty(), "over the cap: nothing");
+    }
+
+    #[test]
+    fn sizes_are_picked_in_order_and_checked() {
+        assert_eq!(size(Some("large"), Some("micro")).unwrap(), "large");
+        assert_eq!(size(None, Some("Medium")).unwrap(), "medium");
+        assert!(
+            size(Some("huge"), None)
+                .unwrap_err()
+                .contains("micro, small")
+        );
     }
 
     #[test]

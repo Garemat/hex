@@ -405,6 +405,10 @@ Design and reasons: docs/SANDBOX.md.
   pane brings them into your worktree. Its transcript comes back too.
   Sign agents in once for the cloud:
   `sbx --cloud secret set anthropic --oauth` (and `openai`).
+- **Cloud size**: micro (1 vCPU, 2 GB), small (2, 4), medium (4, 8),
+  large (8, 16) or xl (16, 32), billed per second by size. The cast
+  dialog picks it; the default comes from the spell's `cloud_size`, else
+  Settings → Agents → Docker cloud (small). Fixed for the session's life.
 - Sign in once per tool and every sandbox has it: Claude Code with
   `/login` in its first sandboxed session, Codex with
   `sbx secret set openai --oauth` (its own `/login` stays in one sandbox).

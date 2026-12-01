@@ -182,6 +182,8 @@ export interface SpellInfo {
   endpoint?: Endpoint | null;
   /** Yours, from spells.toml (not a built-in). */
   custom?: boolean;
+  /** Its size in Docker's cloud, if it sets one. */
+  cloud_size?: string | null;
 }
 
 /** A spell's custom endpoint. hex never stores the key, only where to find it. */

@@ -3321,6 +3321,7 @@ async fn live_cloud_brings_commits_back_and_cleans_up() {
                 cols: 100,
                 rows: 30,
                 runtime: hex_protocol::Runtime::Cloud,
+                cloud_size: Some("micro".into()),
                 ..SpawnRequest::default()
             },
         },
@@ -3386,6 +3387,14 @@ async fn live_cloud_brings_commits_back_and_cleans_up() {
     assert!(got.is_ok(), "no output from the cloud:\n{tail}");
     assert!(out.contains("had:start here"), "{tail}");
     assert!(out.contains("commit:ok"), "{tail}");
+    // The size asked for.
+    let inspect = std::process::Command::new(dirs::home_dir().unwrap().join(".docker/sbx/bin/sbx"))
+        .args(["--cloud", "inspect", &name, "--format", "json"])
+        .output()
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&inspect.stdout).unwrap();
+    assert_eq!(v["cpus"], 1, "{v}");
+    assert_eq!(v["memory_mib"], 2048, "{v}");
 
     // Ending it syncs once more, then stops it.
     send(&mut w, ClientMsg::Kill { session: info.id }).await;

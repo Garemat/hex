@@ -5,7 +5,7 @@ import { runsAs } from "./agents";
 import { invoke } from "@tauri-apps/api/core";
 import { open as pickFolder } from "@tauri-apps/plugin-dialog";
 import type { App } from "./app";
-import { config } from "./config";
+import { CLOUD_SIZES, type CloudSize, config } from "./config";
 import { findPane } from "./layout";
 import { CONVENTION, branchProblem, worktreePath } from "./branches";
 import type { ProjectInfo, RepoDetails, RouteInfo, SessionInfo } from "./protocol";
@@ -70,6 +70,8 @@ export function openCast(app: App, onCast: (s: SessionInfo) => void) {
     second: null as boolean | null,
     /** Where it runs: this machine, or a Docker sandbox of its own. */
     runtime: "host" as "host" | "sandbox" | "cloud",
+    /** The cloud size picked here (null: the spell's, else settings'). */
+    cloudSize: null as CloudSize | null,
     /** Whether sandboxes work, here and in Docker's cloud (null: still asking hexd). */
     sandbox: null as { ready: boolean; note: string | null; cloud_ready: boolean; cloud_note: string | null } | null,
     busy: "",
@@ -343,6 +345,10 @@ export function openCast(app: App, onCast: (s: SessionInfo) => void) {
       inCloud,
     );
     cloudNote.hidden = state.runtime !== "cloud";
+    sizeRow.hidden = state.runtime !== "cloud";
+    // The spell's size, else settings', until one is picked here.
+    const spellSize = app.spells.find((s) => s.name === state.spell)?.cloud_size as CloudSize | null | undefined;
+    sizeSel.value = state.cloudSize ?? spellSize ?? config.settings.sandbox?.cloud_size ?? "small";
 
     error.textContent = state.error;
     error.hidden = !state.error;
@@ -378,7 +384,7 @@ export function openCast(app: App, onCast: (s: SessionInfo) => void) {
       }
       state.busy = "Casting…";
       render();
-      const session = await invoke<SessionInfo>("spawn_session", { spell: state.spell, cwd, cols: 80, rows: 24, team: state.team || null, secondOpinion: state.team ? state.second : null, runtime: state.runtime });
+      const session = await invoke<SessionInfo>("spawn_session", { spell: state.spell, cwd, cols: 80, rows: 24, team: state.team || null, secondOpinion: state.team ? state.second : null, runtime: state.runtime, cloudSize: state.runtime === "cloud" ? sizeSel.value : null });
       remember(repo?.root ?? state.folder ?? "");
       dlg.close();
       onCast(session);
@@ -408,6 +414,11 @@ export function openCast(app: App, onCast: (s: SessionInfo) => void) {
   const close = h("button.icon-btn", { type: "button", "aria-label": "Close" }, "×");
   close.addEventListener("click", () => dlg.close());
   const runtime = h("div.chips", { role: "radiogroup", "aria-label": "Runtime" });
+  const sizeSel = h("select.field", { id: "castCloudSize", "aria-label": "Docker cloud size" }, ...CLOUD_SIZES.map(([v, text]) => h("option", { value: v }, text))) as HTMLSelectElement;
+  sizeSel.addEventListener("change", () => {
+    state.cloudSize = sizeSel.value as CloudSize;
+  });
+  const sizeRow = h("label.cast-size", { hidden: true }, h("span", {}, "Size"), sizeSel);
   // Said every time the cloud is picked: what leaves this machine.
   const cloudNote = h(
     "div.preview",
@@ -428,7 +439,7 @@ export function openCast(app: App, onCast: (s: SessionInfo) => void) {
       h("fieldset", {}, h("legend", {}, "Branch"), modes, detail),
       h("fieldset", {}, h("legend", {}, "Spell"), spells, routeNote),
       teamSet,
-      h("fieldset", {}, h("legend", {}, "Runtime"), runtime, cloudNote),
+      h("fieldset", {}, h("legend", {}, "Runtime"), runtime, sizeRow, cloudNote),
       error,
     ),
     h("div.cast-foot", {}, h("span.hint", {}, "Opens beside the focused pane · ", h("kbd", {}, "Esc"), " to cancel"), go),
