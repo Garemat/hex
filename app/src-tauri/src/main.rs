@@ -161,6 +161,15 @@ async fn create_instructions(
     client.create_instructions(dir, name).await
 }
 
+/// A shell in a session's Docker sandbox, as a session of its own.
+#[tauri::command]
+async fn sandbox_shell(
+    client: State<'_, DaemonClient>,
+    session: hex_protocol::SessionId,
+) -> CmdResult<SessionInfo> {
+    client.sandbox_shell(session).await
+}
+
 /// Whether sessions can run in Docker sandboxes here, or why not.
 #[derive(serde::Serialize)]
 struct SandboxStatus {
@@ -431,6 +440,7 @@ fn main() {
             create_instructions,
             create_worktree,
             sandbox_status,
+            sandbox_shell,
             system::open_url,
             system::open_path,
             system::reveal_path,

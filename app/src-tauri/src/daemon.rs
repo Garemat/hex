@@ -573,6 +573,20 @@ impl DaemonClient {
         }
     }
 
+    /// A shell in a session's sandbox, as a session of its own.
+    pub async fn sandbox_shell(&self, session: SessionId) -> Result<SessionInfo, String> {
+        match self
+            .request(Duration::from_secs(10), |req| ClientMsg::SandboxShell {
+                req,
+                session,
+            })
+            .await?
+        {
+            DaemonMsg::Spawned { session, .. } => Ok(session),
+            other => Err(unexpected(&other)),
+        }
+    }
+
     /// Whether sessions can run in Docker sandboxes, or why not.
     pub async fn sandbox_status(&self) -> Result<(bool, Option<String>), String> {
         match self

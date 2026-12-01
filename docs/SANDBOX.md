@@ -403,8 +403,12 @@ Differences from the design, found while building:
   from the host. Host-side publishing of a sandbox's branch still runs
   the push checks on the host; running them through `sbx exec` is left
   for later.
-- **Not built yet:** Settings → Sandboxes (a list with sizes), the pane
-  menu (shell in the sandbox, stop, remove), and a sidebar marker.
+- **The pane menu** has "Shell in the sandbox" (a session of its own
+  running `sbx exec … bash`). Stop and remove are the session's own Kill
+  and Remove, so they aren't repeated.
+- **Not built:** Settings → Sandboxes. sbx reports no size per sandbox,
+  and hex already removes a sandbox with its session and tidies up after
+  a restart, so a list adds little for now.
 - **The kits' instructions.** Docker's Claude and Codex kits write ~20 KB
   to `~/.claude/CLAUDE.md` / `~/.codex/AGENTS.md`, read every turn, and
   it tells the agent to push and open PRs from inside. A read-only share

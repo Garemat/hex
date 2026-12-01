@@ -234,6 +234,18 @@ const app: App = {
     invoke("end_sessions", { sessions: ids }).catch((e) => status(String(e)));
   },
 
+  sandboxShell(session) {
+    invoke<SessionInfo>("sandbox_shell", { session })
+      .then((s) => {
+        sessions.set(s.id, s);
+        const tab = L.activeTab(app.ws);
+        L.place(app.ws, s.id, tab.focused ?? null, tab.focused ? "right" : "center");
+        persist();
+        renderAll();
+      })
+      .catch((e) => status(String(e)));
+  },
+
   removeWork(work) {
     invoke("remove_work", { work }).catch((e) => status(String(e)));
   },

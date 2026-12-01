@@ -2904,6 +2904,35 @@ async fn a_session_runs_in_its_own_sandbox() {
     }
     assert_eq!(pushed, "boxed", "the host didn't push the sandbox's commit");
 
+    // A shell in its sandbox, to look around: a session of its own.
+    send(
+        &mut w,
+        ClientMsg::SandboxShell {
+            req: 5,
+            session: info.id,
+        },
+    )
+    .await;
+    let shell = expect(&mut r, |m| match m {
+        DaemonMsg::Spawned { req: 5, session } => Some(session),
+        DaemonMsg::Error {
+            req: Some(5),
+            message,
+        } => panic!("{message}"),
+        _ => None,
+    })
+    .await;
+    assert_eq!(shell.spell, format!("shell in {name}"));
+    assert!(
+        shell.sandbox.is_none(),
+        "the shell isn't a sandboxed session"
+    );
+    called(format!(
+        "exec -it -w {} {name} bash -l",
+        repo.join("sub").display()
+    ))
+    .await;
+
     // Ended: its sandbox stops. Removed: its sandbox goes.
     send(&mut w, ClientMsg::Kill { session: info.id }).await;
     expect(&mut r, |m| match m {

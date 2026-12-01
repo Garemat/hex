@@ -374,7 +374,8 @@ The new session opens in the focused pane if it's empty, otherwise beside it.
 On Linux, with [Docker Sandboxes](https://docs.docker.com/ai/sandboxes/)
 installed (`sbx`, signed in), a session can run in a microVM of its own
 that sees only its project: pick **Docker sandbox** as the runtime. The
-pane header says **sandbox**. Design and reasons: docs/SANDBOX.md.
+pane header says **sandbox**, and its menu opens a shell in the sandbox.
+Design and reasons: docs/SANDBOX.md.
 
 - It shares the project's repo (and, for a worktree, the main clone's
   `.git`), with git's config and hooks covered by read-only copies, so

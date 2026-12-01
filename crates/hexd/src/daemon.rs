@@ -653,6 +653,52 @@ impl Daemon {
         Ok((tool, cmd, note))
     }
 
+    /// A shell in `id`'s sandbox, to look around: a session of its own on
+    /// this machine running `sbx exec`, which ends with the shell (the
+    /// sandbox stays with its session).
+    fn sandbox_shell(&self, id: SessionId) -> Result<SessionInfo, String> {
+        let s = self.session(&id).ok_or("no such session")?;
+        let info = s.info();
+        let name = info.sandbox.ok_or("that session isn't in a sandbox")?;
+        let sbx = crate::sandbox::sbx().ok_or("sbx isn't installed")?;
+        let cwd = info.cwd.clone().ok_or("that session has no folder")?;
+        let (cols, rows) = s.size();
+        let spell = crate::spells::Spell {
+            name: format!("shell in {name}"),
+            def: crate::spells::SpellDef {
+                cmd: Some(sbx.display().to_string()),
+                args: vec![
+                    "exec".into(),
+                    "-it".into(),
+                    "-w".into(),
+                    cwd.display().to_string(),
+                    name,
+                    "bash".into(),
+                    "-l".into(),
+                ],
+                env: Default::default(),
+                description: None,
+                tool: None,
+                adapter: Some(crate::spells::Adapter::None),
+                idle_after_ms: None,
+                attention: None,
+                resume: Some(Resume::None),
+                model_args: None,
+                effort_args: None,
+                prompt_args: None,
+                endpoint: None,
+            },
+        };
+        let req = SpawnRequest {
+            spell: spell.name.clone(),
+            cwd: Some(cwd),
+            cols,
+            rows,
+            ..SpawnRequest::default()
+        };
+        self.spawn_spell(&spell, req, Start::new(), Vec::new())
+    }
+
     /// Start a session from a spell that isn't in spells.toml (a reviewer).
     pub(crate) fn spawn_spell(
         &self,
@@ -1017,6 +1063,13 @@ impl Daemon {
                     tracing::warn!(%id, "kill failed: {e}");
                 }
             }
+            ClientMsg::SandboxShell { req, session } => reply(match self.sandbox_shell(session) {
+                Ok(session) => DaemonMsg::Spawned { req, session },
+                Err(message) => DaemonMsg::Error {
+                    req: Some(req),
+                    message,
+                },
+            }),
             ClientMsg::EndSessions { req, sessions } => {
                 self.end_sessions(&sessions);
                 reply(DaemonMsg::Done { req });

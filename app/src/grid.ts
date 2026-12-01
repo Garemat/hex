@@ -121,6 +121,7 @@ export function paneHeader(app: App, node: PaneNode, s: SessionInfo): HTMLElemen
     e.preventDefault();
     openMenu({ x: e.clientX, y: e.clientY }, [
       { label: "Close pane", run: () => app.closePane(node.id) },
+      ...(s.sandbox && s.state.kind !== "exited" ? [{ label: "Shell in the sandbox", run: () => app.sandboxShell(s.id) }] : []),
       ...handoverItems(app, s),
       s.state.kind === "exited"
         ? { label: "Remove session", run: () => app.kill(s.id), danger: true }

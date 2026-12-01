@@ -871,6 +871,12 @@ pub enum ClientMsg {
     Kill {
         session: SessionId,
     },
+    /// Open a shell in `session`'s Docker sandbox, as a session of its own
+    /// (replies `Spawned`).
+    SandboxShell {
+        req: u64,
+        session: SessionId,
+    },
     /// End `sessions` (killing any still running) and forget them: they
     /// leave the sidebar and aren't restored. Replies `Done`.
     EndSessions {

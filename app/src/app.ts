@@ -34,6 +34,8 @@ export interface App {
   kill(session: string): void;
   /** End these sessions (running or not) and remove them. */
   endSessions(ids: string[]): void;
+  /** Open a shell in a session's Docker sandbox, beside it. */
+  sandboxShell(session: string): void;
   /** Remove a piece of work: its sessions end; its files stay. */
   removeWork(work: string): void;
 }
