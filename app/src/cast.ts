@@ -208,13 +208,20 @@ export function openCast(app: App, onCast: (s: SessionInfo) => void) {
       const name = state.newBranch.trim();
       const problem = branchProblem(name, repo.branches);
       ready &&= !problem;
-      detail.replaceChildren(
-        branchInput,
+      const below = [
         problem
           ? h(name ? "div.error" : "div.preview", {}, problem)
           : h("div.preview", {}, "Creates ", h("b", {}, tilde(worktreePath(repo.root, name))), " on ", h("b", {}, name), ` from ${repo.head ?? "HEAD"}`),
         name && !problem && !CONVENTION.test(name) ? h("div.hint", {}, "Tip: type/kebab-name, e.g. feat/cast-dialog") : "",
-      );
+      ];
+      // Leave the box where it is while you type in it: moving it (even
+      // back to the same place) takes its focus away.
+      if (detail.firstElementChild === branchInput) {
+        while (branchInput.nextSibling) branchInput.nextSibling.remove();
+        branchInput.after(...below);
+      } else {
+        detail.replaceChildren(branchInput, ...below);
+      }
     } else if (state.mode === "existing" && repo) {
       const select_ = h("select.field.mono", { id: "castExisting", "aria-label": "Existing branch" });
       for (const b of repo.branches) {
