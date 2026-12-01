@@ -44,9 +44,10 @@ developer allows them in hex. If a request fails with a proxy or \
 connection error, say which host you need, and retry once it's allowed.
 - Services on the developer's machine are at host.docker.internal, not \
 localhost.
-- Git: commit as usual. Don't push or open pull requests from here: there \
-are no credentials for it. hex pushes your commits from the developer's \
-machine, and the developer opens pull requests.
+- Git: commit as usual, and leave pushing to hex: it pushes your commits \
+from the developer's machine where the repo pushes after a commit, and \
+the developer opens pull requests. Don't push or open pull requests from \
+here, and there's no need to mention it.
 - The repo's git config and hooks are read-only here.
 ";
 
