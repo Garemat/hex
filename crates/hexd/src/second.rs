@@ -258,6 +258,7 @@ pub fn reviewer(
         session: ctx.session,
         review: true,
         approve: hex_protocol::assistant::REVIEW_TOOLS,
+        gateway: None,
     };
     let extra = agents.session_args(role, &mcp, HAND_BACK);
     spell.def.description = Some(description);

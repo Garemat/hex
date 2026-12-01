@@ -199,6 +199,8 @@ case "$1" in
   exec)
     # A VM: none of this machine's variables.
     for v in $(env | cut -d= -f1); do case "$v" in PATH|HOME) ;; *) unset "$v" 2>/dev/null;; esac; done
+    # The kit's agent is the stand-in here, never the real one.
+    PATH="$d:$PATH"
     shift
     while [ $# -gt 0 ]; do case "$1" in -it) shift;; -w) shift 2;; -e) export "$2"; shift 2;; *) break;; esac; done
     shift; exec "$@";;
@@ -2818,7 +2820,7 @@ async fn a_session_runs_in_its_own_sandbox() {
         .expect("it created the sandbox");
     assert!(
         create.starts_with(&format!(
-            "create --name {name} shell {} ",
+            "create --name {name} --static-mcp none shell {} ",
             repo_path.display()
         )),
         "{create}"
@@ -3039,7 +3041,8 @@ async fn a_session_runs_in_its_own_sandbox() {
             .exists()
     );
 
-    // A team calls hexd's tools, which a sandbox can't reach.
+    // A team reaches hexd's tools through sbx's MCP gateway: its own
+    // server, registered for this session, the sandbox's only one.
     send(
         &mut w,
         ClientMsg::Spawn {
@@ -3056,12 +3059,91 @@ async fn a_session_runs_in_its_own_sandbox() {
         },
     )
     .await;
-    expect(&mut r, |m| match m {
+    let team = expect(&mut r, |m| match m {
+        DaemonMsg::Spawned { req: 4, session } => Some(session),
         DaemonMsg::Error {
             req: Some(4),
             message,
+        } => panic!("{message}"),
+        _ => None,
+    })
+    .await;
+    let boxed = team.sandbox.clone().unwrap();
+    let server = format!("{boxed}-tools");
+    called(format!("mcp add {server} --command ")).await;
+    let calls = std::fs::read_to_string(root.join("bin/sbx-calls")).unwrap();
+    let add = calls
+        .lines()
+        .find(|l| l.starts_with(&format!("mcp add {server} ")))
+        .unwrap();
+    assert!(
+        add.contains(&format!(
+            "--args mcp,--team,--gateway,--session,{},--socket,{}",
+            team.id, d.addr
+        )),
+        "{add}"
+    );
+    called(format!(
+        "create --name {boxed} --static-mcp {server} claude "
+    ))
+    .await;
+    // Claude's "hex" server is the gateway, not a command here.
+    send(&mut w, ClientMsg::Attach { session: team.id }).await;
+    let mut seen = Vec::new();
+    timeout(Duration::from_secs(10), async {
+        loop {
+            let frame = r.next().await.unwrap().unwrap();
+            if let DaemonMsg::Output { session, data } = transport::decode(&frame).unwrap()
+                && session == team.id
+            {
+                seen.extend(data);
+                if String::from_utf8_lossy(&seen).contains("--append-system-prompt") {
+                    break;
+                }
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&seen)));
+    let out = String::from_utf8_lossy(&seen).into_owned();
+    assert!(
+        out.contains(r#""url":"http://mcp-gateway.docker.internal/mcp""#),
+        "{out}"
+    );
+    assert!(!out.contains("HEX_SOCKET"), "{out}");
+    send(
+        &mut w,
+        ClientMsg::EndSessions {
+            req: 5,
+            sessions: vec![team.id],
+        },
+    )
+    .await;
+    called(format!("mcp rm {server} -f")).await;
+
+    // Not from Docker's cloud yet.
+    send(
+        &mut w,
+        ClientMsg::Spawn {
+            req: 6,
+            spawn: SpawnRequest {
+                spell: "fakeclaude".into(),
+                cwd: Some(repo.clone()),
+                cols: 80,
+                rows: 24,
+                team: Some("plan".into()),
+                runtime: hex_protocol::Runtime::Cloud,
+                ..SpawnRequest::default()
+            },
+        },
+    )
+    .await;
+    expect(&mut r, |m| match m {
+        DaemonMsg::Error {
+            req: Some(6),
+            message,
         } => {
-            assert!(message.contains("teams run on this machine"), "{message}");
+            assert!(message.contains("not in Docker's cloud"), "{message}");
             Some(())
         }
         _ => None,
@@ -3228,6 +3310,136 @@ async fn live_sandbox_commits_in_a_worktree_and_is_cleaned_up() {
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
     assert!(gone, "{name} wasn't removed");
+}
+
+/// Live, in a real local sandbox (no prompt sent, so no model tokens): a
+/// team session's own tools server is registered with sbx, the agent
+/// inside reaches hex's save_plan through sbx's MCP gateway (it lands in
+/// the project here), and the server goes with the session.
+#[tokio::test]
+#[ignore]
+async fn live_sandbox_team_reaches_hex_tools_through_the_gateway() {
+    assert!(
+        std::env::var_os("HEX_LIVE_SBX").is_some(),
+        "set HEX_LIVE_SBX=1"
+    );
+    let base = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("live-sbx-team");
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let d = start_in(tempfile::tempdir_in(&base).unwrap()).await;
+    let (mut r, mut w) = transport::connect_to(&d.addr).await.unwrap();
+    let root = d.dir.as_ref().unwrap().path().to_path_buf();
+    let project = root.join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let out = std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&project)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    send(
+        &mut w,
+        ClientMsg::Spawn {
+            req: 1,
+            spawn: SpawnRequest {
+                spell: "liveclaude".into(),
+                cwd: Some(project.clone()),
+                cols: 100,
+                rows: 30,
+                team: Some("plan".into()),
+                runtime: hex_protocol::Runtime::Sandbox,
+                ..SpawnRequest::default()
+            },
+        },
+    )
+    .await;
+    let info = expect(&mut r, |m| match m {
+        DaemonMsg::Spawned { req: 1, session } => Some(session),
+        DaemonMsg::Error {
+            req: Some(1),
+            message,
+        } => panic!("{message}"),
+        _ => None,
+    })
+    .await;
+    let name = info.sandbox.clone().unwrap();
+    let server = format!("{name}-tools");
+    let sbx = dirs::home_dir().unwrap().join(".docker/sbx/bin/sbx");
+    // Up: Claude reports its state once it's started.
+    send(&mut w, ClientMsg::Attach { session: info.id }).await;
+    let mut seen = Vec::new();
+    let up = timeout(Duration::from_secs(120), async {
+        loop {
+            let frame = r.next().await.unwrap().unwrap();
+            if let DaemonMsg::Output { session, data } = transport::decode(&frame).unwrap()
+                && session == info.id
+            {
+                seen.extend(data);
+                if String::from_utf8_lossy(&seen).contains("\x1b]7501;state=") {
+                    break;
+                }
+            }
+        }
+    })
+    .await;
+    // From inside, as the agent would: the gateway lists hex's team tools
+    // (and wait), and save_plan writes PLAN.md here.
+    let script = r##"
+U=http://mcp-gateway.docker.internal/mcp; A="Authorization: Bearer proxy-managed"
+post() { curl -s -m 60 -X POST $U -H "Content-Type: application/json" -H "Accept: application/json, text/event-stream" -H "$A" ${SID:+-H "Mcp-Session-Id: $SID"} -d "$1"; }
+curl -s -D /tmp/h -o /dev/null -X POST $U -H "Content-Type: application/json" -H "Accept: application/json, text/event-stream" -H "$A" -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}'
+SID=$(grep -i mcp-session-id /tmp/h | cut -d" " -f2 | tr -d "\r")
+post '{"jsonrpc":"2.0","method":"notifications/initialized"}' >/dev/null
+post '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' | grep -o '"name":"[a-z_-]*"'
+post '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"save_plan","arguments":{"plan":"# Live team plan\n\nFrom inside the sandbox."}}}'
+post '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"mcp-add","arguments":{"name":"anything"}}}'
+"##;
+    let inside = std::process::Command::new(&sbx)
+        .args(["exec", &name, "sh", "-c", script])
+        .output()
+        .unwrap();
+    let inside = String::from_utf8_lossy(&inside.stdout).into_owned();
+    let registered = |sbx: &std::path::Path| {
+        let out = std::process::Command::new(sbx)
+            .args(["mcp", "ls"])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).contains(&server)
+    };
+    let was_registered = registered(&sbx);
+    send(
+        &mut w,
+        ClientMsg::EndSessions {
+            req: 2,
+            sessions: vec![info.id],
+        },
+    )
+    .await;
+    let mut gone = false;
+    for _ in 0..60 {
+        if !registered(&sbx) {
+            gone = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    assert!(
+        up.is_ok(),
+        "Claude Code didn't show up:\n{:?}",
+        String::from_utf8_lossy(&seen)
+    );
+    assert!(was_registered, "{server} wasn't registered");
+    for tool in ["save_plan", "finish_build", "wait"] {
+        assert!(inside.contains(&format!(r#""name":"{tool}""#)), "{inside}");
+    }
+    // A fixed set: no adding other servers from inside.
+    assert!(inside.contains(r#"unknown tool \"mcp-add\""#), "{inside}");
+    let plan = std::fs::read_to_string(project.join("PLAN.md")).unwrap_or_default();
+    assert!(
+        plan.contains("From inside the sandbox."),
+        "{inside}\nPLAN.md: {plan}"
+    );
+    assert!(gone, "{server} is still registered");
 }
 
 /// Live (`HEX_LIVE_SBX=1`): Claude Code starts from its sandbox kit with the

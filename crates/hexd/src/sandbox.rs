@@ -60,6 +60,10 @@ fn instructions() -> String {
         .unwrap_or_else(|| INSTRUCTIONS.to_owned())
 }
 
+/// sbx's MCP gateway, as a sandbox reaches it: the MCP servers registered
+/// for it (`sbx mcp add`, run on the host), hex's own among them.
+pub const MCP_GATEWAY: &str = "http://mcp-gateway.docker.internal/mcp";
+
 /// The host as a sandbox reaches it.
 const GUEST_HOST: &str = "host.docker.internal";
 /// Stands in for the endpoint key while working out where a tool wants it.
@@ -210,6 +214,15 @@ pub struct Plan {
     /// [`CONVERSATION`] for its conversation's id (`None`: start it again).
     #[serde(default)]
     pub resume_args: Option<Vec<String>>,
+    /// hex's tools for a team session: the command sbx runs on this
+    /// machine for it (`sbx mcp add`), the sandbox's only MCP server.
+    #[serde(default)]
+    pub mcp: Option<(PathBuf, Vec<String>)>,
+}
+
+/// The MCP server hex registers with sbx for a sandbox's session.
+pub fn mcp_name(sandbox: &str) -> String {
+    format!("{sandbox}-tools")
 }
 
 /// Stands for the conversation's id in [`Plan::resume_args`].
@@ -246,6 +259,8 @@ pub struct Request<'a> {
     pub cloud: bool,
     /// The cloud size asked for (else the spell's, settings', `small`).
     pub cloud_size: Option<&'a str>,
+    /// A team session: hexd's socket, for its tools (`hexd mcp`).
+    pub team: Option<&'a str>,
 }
 
 /// Work out the session's sandbox and write its plan.
@@ -510,6 +525,23 @@ pub fn prepare(spell: &Spell, req: Request) -> anyhow::Result<Prepared> {
             .tool()
             .and_then(|t| Some((t.id().to_owned(), t.guest_trust()?.to_owned()))),
         resume_args: req.cloud.then_some(resume_args),
+        mcp: match req.team {
+            Some(socket) => Some((
+                crate::adapters::hexd_exe()?,
+                [
+                    "mcp",
+                    "--team",
+                    "--gateway",
+                    "--session",
+                    &req.id.to_string(),
+                    "--socket",
+                    socket,
+                ]
+                .map(str::to_owned)
+                .to_vec(),
+            )),
+            None => None,
+        },
     };
     let plan_path = dir.join("launch.json");
     write_private(&plan_path, &serde_json::to_vec_pretty(&plan)?)?;
@@ -858,6 +890,8 @@ fn try_remove(name: &str) -> Result<(), String> {
         }
         crate::cloud::remove(&sbx, name)
     } else {
+        // Its tools' server (a team session's), if hex registered one.
+        let _ = sbx_quiet(&["mcp", "rm", &mcp_name(name), "-f"]);
         match sbx_quiet(&["rm", "--force", name]) {
             Err(e) if !e.contains("not found") => Err(e),
             _ => Ok(()),
@@ -1289,16 +1323,50 @@ fn ready_here(sbx: &Path, plan: &Plan, key: Option<&str>) -> Result<(), String> 
         .and_then(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout).ok())
         .and_then(|v| v.as_array().cloned())
         .is_some_and(|all| all.iter().any(|s| s["name"] == plan.name.as_str()));
+    // hex's tools, for a team session: registered with sbx (run here,
+    // for this session only), and the sandbox's only MCP server. Every
+    // sandbox hex makes has a fixed set, so an agent can't add another
+    // session's server through the gateway.
+    let server = mcp_name(&plan.name);
+    if let Some((command, args)) = &plan.mcp {
+        let _ = sbx_quiet(&["mcp", "rm", &server, "-f"]);
+        sbx_quiet(&[
+            "mcp",
+            "add",
+            &server,
+            "--command",
+            &command.display().to_string(),
+            "--args",
+            &args.join(","),
+        ])
+        .map_err(|e| format!("couldn't give the sandbox hex's tools: {e}"))?;
+    }
+    let static_mcp = if plan.mcp.is_some() {
+        server.as_str()
+    } else {
+        "none"
+    };
     if !exists {
         println!("hex: creating sandbox {}…", plan.name);
         let ok = Command::new(sbx)
-            .args(["create", "--name", &plan.name, &plan.kit])
+            .args([
+                "create",
+                "--name",
+                &plan.name,
+                "--static-mcp",
+                static_mcp,
+                &plan.kit,
+            ])
             .args(&plan.shares)
             .status()
             .is_ok_and(|s| s.success());
         if !ok {
             return Err(format!("couldn't create sandbox {}", plan.name));
         }
+    } else if plan.mcp.is_some() {
+        // Coming back: its server is new (hex's program may have changed).
+        sbx_quiet(&["mcp", "load", &server, "--sandbox", &plan.name])
+            .map_err(|e| format!("couldn't give the sandbox hex's tools: {e}"))?;
     }
     for rule in &plan.rules {
         // Already there on a restart: fine.
@@ -1505,6 +1573,7 @@ mod tests {
             cloud: None,
             trust: None,
             resume_args: Some(vec!["--resume".into(), CONVERSATION.into()]),
+            mcp: None,
         };
         assert_eq!(resumed_argv(&plan, "abc"), ["claude", "--resume", "abc"]);
         // No id known: started as it first was.

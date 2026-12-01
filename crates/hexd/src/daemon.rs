@@ -628,6 +628,8 @@ impl Daemon {
                 session,
                 socket: &self.socket_addr,
                 folder: &folder,
+                gateway: (spawn.runtime == hex_protocol::Runtime::Sandbox)
+                    .then_some(crate::sandbox::MCP_GATEWAY),
             },
         )?;
         spawn.model = spawn.model.take().or(launch.model);

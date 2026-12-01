@@ -9,6 +9,13 @@
 //!
 //! Speaks newline-delimited JSON-RPC 2.0: `initialize`, `ping`,
 //! `tools/list` and `tools/call`. Notifications are ignored.
+//!
+//! For a session in a Docker sandbox, sbx runs this on the host (`sbx mcp
+//! add`), with `--session` and `--socket` set by hex, so nothing inside
+//! picks who it speaks for; the agent reaches it through sbx's MCP gateway.
+//! The gateway drops a call after about 45 s, so there (`--gateway`) a call
+//! still running after [`GATEWAY_WAIT`] answers with a ticket, and the
+//! `wait` tool collects the result.
 
 use anyhow::Context;
 use futures::{SinkExt, StreamExt};
@@ -29,10 +36,60 @@ pub struct Scope {
     pub team: bool,
     /// For a second-opinion reviewer: only `save_review`.
     pub review: bool,
+    /// Behind sbx's MCP gateway: long calls hand back a ticket.
+    pub gateway: bool,
+}
+
+/// How long a call runs before, behind the gateway, it hands back a
+/// ticket (the gateway gives up at about 45 s).
+const GATEWAY_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+type Pending = tokio::task::JoinHandle<anyhow::Result<(String, bool)>>;
+
+/// Calls still running behind the gateway, by ticket.
+static PENDING: std::sync::LazyLock<parking_lot::Mutex<std::collections::HashMap<u64, Pending>>> =
+    std::sync::LazyLock::new(Default::default);
+static TICKETS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn wait_spec() -> assistant::ToolSpec {
+    assistant::ToolSpec {
+        name: "wait",
+        description: "Get the result of a hex tool call that was still running: pass the ticket it gave you. Waits up to 30 seconds each time; call it again while it says it's still running.",
+        schema: json!({"type": "object", "properties": {"ticket": {"type": "integer"}}, "required": ["ticket"]}),
+    }
+}
+
+/// Wait up to [`GATEWAY_WAIT`] for `task`; still running, it's kept under
+/// `ticket` and the agent is told how to collect it.
+async fn within(
+    ticket: u64,
+    mut task: Pending,
+    limit: std::time::Duration,
+) -> anyhow::Result<(String, bool)> {
+    match tokio::time::timeout(limit, &mut task).await {
+        Ok(done) => done.unwrap_or_else(|e| Err(anyhow::anyhow!("the call failed: {e}"))),
+        Err(_) => {
+            PENDING.lock().insert(ticket, task);
+            Ok((
+                format!(
+                    "Still running in hex (this can take minutes). Call hex's wait tool with ticket {ticket} to get the result."
+                ),
+                false,
+            ))
+        }
+    }
 }
 
 impl Scope {
     fn tools(self) -> Vec<assistant::ToolSpec> {
+        let mut tools = self.offered();
+        if self.gateway {
+            tools.push(wait_spec());
+        }
+        tools
+    }
+
+    fn offered(self) -> Vec<assistant::ToolSpec> {
         if self.review {
             return assistant::review_specs();
         }
@@ -90,7 +147,28 @@ async fn handle(msg: &Value, scope: Scope) -> Option<Value> {
         })),
         "tools/call" => {
             let name = params["name"].as_str().unwrap_or_default();
-            let outcome = if scope.offers(name) {
+            let outcome = if scope.gateway && name == "wait" {
+                let ticket = params["arguments"]["ticket"].as_u64().unwrap_or(0);
+                let task = PENDING.lock().remove(&ticket);
+                match task {
+                    Some(task) => within(ticket, task, GATEWAY_WAIT).await,
+                    None => Ok((
+                        format!(
+                            "hex has no call with ticket {ticket} (it may have been collected already)"
+                        ),
+                        true,
+                    )),
+                }
+            } else if scope.offers(name) && scope.gateway {
+                let (name, input) = (name.to_owned(), params["arguments"].clone());
+                let task = tokio::spawn(async move { call(&name, &input).await });
+                within(
+                    TICKETS.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+                    task,
+                    GATEWAY_WAIT,
+                )
+                .await
+            } else if scope.offers(name) {
                 call(name, &params["arguments"]).await
             } else {
                 Ok((format!("{name} isn't available here"), true))
@@ -156,9 +234,44 @@ mod tests {
                 read_only: false,
                 team: false,
                 review: false,
+                gateway: false,
             },
         )
         .await
+    }
+
+    #[tokio::test]
+    async fn behind_the_gateway_a_slow_call_hands_back_a_ticket() {
+        let slow: Pending = tokio::spawn(async {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            Ok(("PLAN.md saved".to_owned(), false))
+        });
+        let short = std::time::Duration::from_millis(20);
+        let (text, failed) = within(901, slow, short).await.unwrap();
+        assert!(!failed && text.contains("ticket 901"), "{text}");
+        // `wait` picks it up, by ticket, until it's done.
+        let task = PENDING.lock().remove(&901).unwrap();
+        let (text, _) = within(901, task, std::time::Duration::from_secs(5))
+            .await
+            .unwrap();
+        assert_eq!(text, "PLAN.md saved");
+        assert!(PENDING.lock().get(&901).is_none());
+        // Only behind the gateway is there a wait tool.
+        let names = |scope: Scope| scope.tools().iter().map(|t| t.name).collect::<Vec<_>>();
+        let team = Scope {
+            read_only: false,
+            team: true,
+            review: false,
+            gateway: false,
+        };
+        assert!(!names(team).contains(&"wait"));
+        assert!(
+            names(Scope {
+                gateway: true,
+                ..team
+            })
+            .contains(&"wait")
+        );
     }
 
     #[tokio::test]
@@ -169,6 +282,7 @@ mod tests {
                 read_only: true,
                 team: false,
                 review: false,
+                gateway: false,
             },
         )
         .await
@@ -190,7 +304,7 @@ mod tests {
         );
         let call = handle(
             &json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "send_prompt", "arguments": {}}}),
-            Scope { read_only: true, team: false, review: false },
+            Scope { read_only: true, team: false, review: false, gateway: false },
         )
         .await
         .unwrap();

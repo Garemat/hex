@@ -281,12 +281,23 @@ impl Agents for Codex {
                 args.extend(["-s", "read-only", "-a", "never"].map(str::to_owned));
             }
         }
-        args.extend(c(format!(
-            "mcp_servers.hex.command={}",
-            s(&mcp.hexd.to_string_lossy())
-        )));
-        let [a, b] = mcp.args();
-        args.extend(c(format!("mcp_servers.hex.args=[{}, {}]", s(a), s(b))));
+        match mcp.gateway {
+            Some(url) => {
+                args.extend(c(format!("mcp_servers.hex.url={}", s(url))));
+                args.extend(c(format!(
+                    "mcp_servers.hex.http_headers={{ Authorization = {} }}",
+                    s(crate::adapters::GATEWAY_AUTH)
+                )));
+            }
+            None => {
+                args.extend(c(format!(
+                    "mcp_servers.hex.command={}",
+                    s(&mcp.hexd.to_string_lossy())
+                )));
+                let [a, b] = mcp.args();
+                args.extend(c(format!("mcp_servers.hex.args=[{}, {}]", s(a), s(b))));
+            }
+        }
         // hex's own tools, scoped to this session server-side: don't ask.
         for tool in mcp.approve {
             args.extend(c(format!(
@@ -297,11 +308,13 @@ impl Agents for Codex {
             // A second opinion can take minutes; Codex's default is 60s.
             args.extend(c("mcp_servers.hex.tool_timeout_sec=1200".to_owned()));
         }
-        args.extend(c(format!(
-            "mcp_servers.hex.env={{ HEX_SOCKET = {}, HEX_SESSION_ID = {} }}",
-            s(mcp.socket),
-            s(&mcp.session.to_string())
-        )));
+        if mcp.gateway.is_none() {
+            args.extend(c(format!(
+                "mcp_servers.hex.env={{ HEX_SOCKET = {}, HEX_SESSION_ID = {} }}",
+                s(mcp.socket),
+                s(&mcp.session.to_string())
+            )));
+        }
         if role == (Role::Lead { read_only: true }) {
             args.extend(c(r#"sandbox_mode="read-only""#.to_owned()));
         }

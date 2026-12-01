@@ -242,12 +242,20 @@ impl Agents for Claude {
 
     fn session_args(&self, role: Role, mcp: &Mcp, instructions: &str) -> Vec<String> {
         let checker = !matches!(role, Role::Lead { .. });
-        let config = json!({"mcpServers": {"hex": {
-            "type": "stdio",
-            "command": mcp.hexd,
-            "args": mcp.args(),
-            "env": {"HEX_SOCKET": mcp.socket, "HEX_SESSION_ID": mcp.session.to_string()},
-        }}});
+        let server = match mcp.gateway {
+            Some(url) => json!({
+                "type": "http",
+                "url": url,
+                "headers": {"Authorization": crate::adapters::GATEWAY_AUTH},
+            }),
+            None => json!({
+                "type": "stdio",
+                "command": mcp.hexd,
+                "args": mcp.args(),
+                "env": {"HEX_SOCKET": mcp.socket, "HEX_SESSION_ID": mcp.session.to_string()},
+            }),
+        };
+        let config = json!({"mcpServers": {"hex": server}});
         let mut args = vec![
             "--mcp-config".to_owned(),
             config.to_string(),

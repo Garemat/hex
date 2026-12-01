@@ -44,7 +44,15 @@ pub struct Mcp<'a> {
     pub review: bool,
     /// hex's tools the session may call without the tool asking.
     pub approve: &'a [&'a str],
+    /// In a Docker sandbox: hex's server is reached over HTTP at this URL
+    /// (sbx's MCP gateway, which runs `hexd mcp` on the host for this
+    /// session), not run as a command.
+    pub gateway: Option<&'a str>,
 }
+
+/// What sbx's MCP gateway expects in `Authorization` (its proxy swaps in
+/// the real credential).
+pub const GATEWAY_AUTH: &str = "Bearer proxy-managed";
 
 impl Mcp<'_> {
     pub fn args(&self) -> [&'static str; 2] {

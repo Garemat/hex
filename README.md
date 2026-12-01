@@ -416,6 +416,10 @@ Design and reasons: docs/SANDBOX.md.
   conversation. It isn't paused while something inside is busy (a
   test run left going in the background), and **Keep awake while idle**
   on the pane's menu turns pausing off for that session.
+- **Teams** run in a local sandbox too: hex's team tools (saving the
+  plan, finishing a build, a second opinion) reach the agent through
+  sbx's MCP gateway, from a server hex registers for that session only.
+  Not yet in Docker's cloud.
 - **Sandboxes list** (`Ctrl+Shift+D`): every Docker sandbox, on this
   machine and in the cloud, with its state (running ones in the cloud
   marked as billed), size, age and the session it belongs to. A running

@@ -607,3 +607,63 @@ Found while building:
   two, which only delays the first pause. **Keep awake while idle** on
   the pane's menu turns pausing off for that session (tag "cloud ·
   awake"; kept across hexd restarts); billed all the while it runs.
+
+## Teams in local sandboxes (2026-12-01)
+
+A team session (lead plus members) can run in a local sandbox. Members
+run inside the lead's tool, from agent files hex writes into the
+project, so they're in the sandbox already; what the lead needs is hex's
+team tools (`save_plan`, `finish_build`, `second_opinion`).
+
+**How they're reached.** sbx has an MCP gateway: `sbx mcp add NAME
+--command …` registers a stdio server that sbx runs *on the host*, and
+a sandbox created with `--static-mcp NAME` reaches it inside at
+`http://mcp-gateway.docker.internal/mcp`. hex registers one server per
+team session, `<sandbox>-tools`, running `hexd mcp --team --gateway
+--session <id> --socket <hexd's socket>`. The session id is in the
+command hex registered, so nothing inside chooses who it speaks for;
+hexd checks what that session may call, as on the host. The tool's own
+"hex" MCP entry points at the gateway over HTTP (Claude:
+`{"type":"http",…}`; Codex: `mcp_servers.hex.url` and `http_headers`),
+keeping its name, its approvals and Codex's 20-minute timeout. Removed
+with the sandbox; re-registered and reloaded (`sbx mcp load`) when a
+session comes back, since hex's program may have changed.
+
+**Probed (sbx v0.54.1, local):**
+
+| | |
+|---|---|
+| Kit wiring | The kit adds one HTTP MCP entry, `mcp-gateway`, and sets `MCP_GATEWAY_URL`. Tools keep their own names through it. |
+| Host server | Started by sbx with the registered command and arguments (no environment from hex), kept running across sandbox stops, not restarted if it dies (`sbx mcp load` restarts it). |
+| Time limit | The gateway gives up on a call after 40 to 48 s (an empty reply, then the gateway session is gone). Progress or log notifications don't extend it. |
+| Dynamic sandboxes | A sandbox created **without** `--static-mcp` gets `mcp-find`/`mcp-add` tools: its agent can load *any* registered server by name, including another session's. |
+| Static sandboxes | With `--static-mcp`, those tools don't exist; `mcp-exec` reaches only the sandbox's own servers. |
+
+**So:**
+
+- **Every sandbox hex makes has a fixed MCP set**: its own tools server
+  for a team, `--static-mcp none` otherwise. (So MCP servers registered
+  with sbx by hand aren't in hex's sandboxes.)
+- **Long calls hand back a ticket.** Behind the gateway (`--gateway`),
+  a call still running after 30 s answers "still running, call hex's
+  `wait` tool with ticket N"; `wait` waits up to 30 s each time. The
+  bridge keeps pending calls in memory (it lives as long as the
+  registration). `second_opinion` takes minutes, so it needs this.
+- **What's left open:** a sandbox made *outside* hex without a fixed set
+  could load a running team session's server by name and call its team
+  tools as that session (save a plan in its folder, report a build
+  finished, ask for a second opinion). Only while that session runs, and
+  only those tools. Closing it needs something only the real session's
+  agent knows, which the gateway doesn't carry (it ends the HTTP
+  request; the stdio server sees no headers).
+- **Not yet:** teams in Docker's cloud (whether the cloud gateway can
+  reach a server on this machine is untested), and reviewers or
+  verifiers in a sandbox (hex still runs those here).
+
+**Checked:** e2e with the stand-in sbx (registration with the session's
+id, `--static-mcp`, Claude's HTTP entry, removal; the cloud refused),
+unit tests for tickets, and live
+(`live_sandbox_team_reaches_hex_tools_through_the_gateway`): Claude's
+kit, the gateway lists hex's tools and `wait`, `save_plan` from inside
+writes PLAN.md here, `mcp-add` is absent, the server goes with the
+session. No model tokens.

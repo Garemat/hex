@@ -132,10 +132,13 @@ impl Session {
         let coauthor = crate::gitflow::coauthor(spell.tool().map(|t| t.id()), req.model.as_deref());
         let cloud = req.runtime == Runtime::Cloud;
         let (mut cmd, cwd, sandbox) = if matches!(req.runtime, Runtime::Sandbox | Runtime::Cloud) {
-            // Teams and checkers call hexd's tools, which a sandbox can't
-            // reach yet (docs/SANDBOX.md).
-            if req_team || !start.hex_tools.is_empty() {
-                anyhow::bail!("teams run on this machine for now, not in a sandbox");
+            // A team reaches hexd's tools through sbx's MCP gateway on this
+            // machine; not yet from Docker's cloud, nor checkers
+            // (docs/SANDBOX.md).
+            if (req_team && cloud) || !start.hex_tools.is_empty() {
+                anyhow::bail!(
+                    "teams run on this machine or in a local sandbox for now, not in Docker's cloud"
+                );
             }
             let cwd = req
                 .cwd
@@ -156,6 +159,7 @@ impl Session {
                     size: (req.cols, req.rows),
                     cloud,
                     cloud_size: req.cloud_size.as_deref(),
+                    team: req_team.then_some(socket_addr),
                 },
             )?;
             let mut cmd = CommandBuilder::new(crate::adapters::hexd_exe()?);

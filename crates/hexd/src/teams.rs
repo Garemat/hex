@@ -168,6 +168,8 @@ pub struct Ctx<'a> {
     pub session: SessionId,
     pub socket: &'a str,
     pub folder: &'a Path,
+    /// In a Docker sandbox: where it reaches hex's tools.
+    pub gateway: Option<&'a str>,
 }
 
 /// What a team adds to a session: model and effort for the lead (unless
@@ -398,6 +400,7 @@ impl Teams {
             session: ctx.session,
             review: false,
             approve: hex_protocol::assistant::TEAM_TOOLS,
+            gateway: ctx.gateway,
         };
         Ok(Launch {
             model: Self::model(tool.id(), lead),
@@ -452,6 +455,7 @@ mod tests {
             session: SessionId::new(),
             socket: "/run/hex.sock",
             folder: dir.path(),
+            gateway: None,
         };
         let launch = t
             .launch("plan", crate::adapters::get("claude"), &ctx)
@@ -512,6 +516,7 @@ mod tests {
             session: SessionId::new(),
             socket: "/run/hex.sock",
             folder: dir.path(),
+            gateway: None,
         };
         let launch = t
             .launch("plan", crate::adapters::get("codex"), &ctx)

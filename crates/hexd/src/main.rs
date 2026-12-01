@@ -43,6 +43,24 @@ use tracing_subscriber::EnvFilter;
 fn main() -> anyhow::Result<()> {
     // `hexd mcp`: the assistant's tools for MCP clients, over stdio.
     if std::env::args().nth(1).as_deref() == Some("mcp") {
+        // Set by hex where sbx runs it for a sandboxed session (rather than
+        // taken from what the caller's environment says).
+        let args: Vec<String> = std::env::args().collect();
+        let after = |flag: &str| {
+            args.iter()
+                .position(|a| a == flag)
+                .and_then(|i| args.get(i + 1))
+                .cloned()
+        };
+        // SAFETY: no other threads exist yet.
+        unsafe {
+            if let Some(id) = after("--session") {
+                std::env::set_var(hex_protocol::ENV_SESSION_ID, id);
+            }
+            if let Some(socket) = after("--socket") {
+                std::env::set_var(hex_protocol::ENV_SOCKET, socket);
+            }
+        }
         return tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?
@@ -50,6 +68,7 @@ fn main() -> anyhow::Result<()> {
                 read_only: std::env::args().any(|a| a == "--read-only"),
                 team: std::env::args().any(|a| a == "--team"),
                 review: std::env::args().any(|a| a == "--review"),
+                gateway: std::env::args().any(|a| a == "--gateway"),
             }));
     }
     // `hexd sandbox-run`: a sandboxed session's terminal (docs/SANDBOX.md).
