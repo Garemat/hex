@@ -259,8 +259,9 @@ pub struct Request<'a> {
     pub cloud: bool,
     /// The cloud size asked for (else the spell's, settings', `small`).
     pub cloud_size: Option<&'a str>,
-    /// A team session: hexd's socket, for its tools (`hexd mcp`).
-    pub team: Option<&'a str>,
+    /// hex's tools for it (`hexd mcp`): `--team` or `--review`, and
+    /// hexd's socket.
+    pub tools: Option<(&'a str, &'a str)>,
 }
 
 /// Work out the session's sandbox and write its plan.
@@ -525,12 +526,12 @@ pub fn prepare(spell: &Spell, req: Request) -> anyhow::Result<Prepared> {
             .tool()
             .and_then(|t| Some((t.id().to_owned(), t.guest_trust()?.to_owned()))),
         resume_args: req.cloud.then_some(resume_args),
-        mcp: match req.team {
-            Some(socket) => Some((
+        mcp: match req.tools {
+            Some((scope, socket)) => Some((
                 crate::adapters::hexd_exe()?,
                 [
                     "mcp",
-                    "--team",
+                    scope,
                     "--gateway",
                     "--session",
                     &req.id.to_string(),

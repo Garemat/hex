@@ -559,6 +559,7 @@ impl Daemon {
                         &folder,
                         &prompt,
                         work.as_ref(),
+                        info.runtime(),
                         "reviewer",
                         serde_json::json!({"revision": revision, "runner": policy.who()}),
                     )
@@ -729,21 +730,31 @@ impl Daemon {
     /// Run a checker (`role`: the second opinion's "reviewer", or the
     /// "verifier") as a session in `folder`, beside the work it checks, and
     /// wait for its answer. `started` goes in the ledger.
+    #[allow(clippy::too_many_arguments)]
     async fn review_in_session(
         &self,
         policy: &second::Policy,
         folder: &Path,
         prompt: &str,
         work: Option<&hex_protocol::WorkInfo>,
+        runtime: hex_protocol::Runtime,
         role: &str,
         started: serde_json::Value,
     ) -> Result<second::Outcome, String> {
+        // Checkers reach hex's tools from a local sandbox, not yet from
+        // Docker's cloud: those run here.
+        let runtime = match runtime {
+            hex_protocol::Runtime::Cloud => hex_protocol::Runtime::Host,
+            r => r,
+        };
         let start = crate::session::Start::new();
         let hexd = crate::adapters::hexd_exe().map_err(|e| e.to_string())?;
         let ctx = second::Ctx {
             session: start.id,
             socket: &self.socket_addr,
             hexd: &hexd,
+            gateway: (runtime == hex_protocol::Runtime::Sandbox)
+                .then_some(crate::sandbox::MCP_GATEWAY),
         };
         let description = match role {
             "verifier" => format!("Verifying the build, on {}", policy.who()),
@@ -773,6 +784,7 @@ impl Daemon {
             rows: ROWS,
             model: policy.model.clone(),
             prompt: Some(r.prompt.clone()),
+            runtime,
             ..SpawnRequest::default()
         };
         let start = crate::session::Start {
@@ -934,6 +946,20 @@ impl Daemon {
             let program = self.spells().get(&spell).and_then(|s| s.tool_id());
             crate::teams::supports(program).then(|| "build".to_owned())
         });
+        // The piece of work this plan belongs to: the builder runs where its
+        // planner did (a sandboxed plan is built in a sandbox).
+        let real = dunce::canonicalize(&folder).unwrap_or_else(|_| folder.clone());
+        let work = self.works.all().into_iter().rev().find(|w| {
+            !matches!(
+                w.stage,
+                hex_protocol::Stage::Building | hex_protocol::Stage::Done
+            ) && dunce::canonicalize(&w.folder).unwrap_or_else(|_| w.folder.clone()) == real
+        });
+        let runtime = work
+            .as_ref()
+            .and_then(|w| w.planner)
+            .and_then(|p| self.session(&p))
+            .map_or_else(Default::default, |p| p.info().runtime());
         let builder = self.spawn_session(SpawnRequest {
             spell,
             cwd: Some(folder.clone()),
@@ -941,18 +967,11 @@ impl Daemon {
             rows: ROWS,
             prompt: Some(build_brief(built_from, &note)),
             team,
+            runtime,
             ..SpawnRequest::default()
         })?;
-        // The piece of work this plan belongs to moves on: the planner's job
-        // is done (end it; its conversation id is in the ledger), and the
-        // builder takes its place.
-        let real = dunce::canonicalize(&folder).unwrap_or(folder);
-        let work = self.works.all().into_iter().rev().find(|w| {
-            !matches!(
-                w.stage,
-                hex_protocol::Stage::Building | hex_protocol::Stage::Done
-            ) && dunce::canonicalize(&w.folder).unwrap_or_else(|_| w.folder.clone()) == real
-        });
+        // It moves on: the planner's job is done (end it; its conversation
+        // id is in the ledger), and the builder takes its place.
         let Some(work) = work else { return Ok(builder) };
         if let Some(planner) = work.planner.and_then(|p| self.session(&p)) {
             works::record(
@@ -1109,12 +1128,18 @@ impl Daemon {
     ) {
         use hex_protocol::Stage;
         let folder = work.folder.clone();
+        // Where the builder ran: a sandboxed build is checked (its tests
+        // run) in a sandbox too.
+        let runtime = self
+            .session(&builder)
+            .map_or_else(Default::default, |s| s.info().runtime());
         let outcome = self
             .review_in_session(
                 &policy,
                 &folder,
                 &prompt,
                 Some(&work),
+                runtime,
                 "verifier",
                 serde_json::json!({"runner": policy.who()}),
             )

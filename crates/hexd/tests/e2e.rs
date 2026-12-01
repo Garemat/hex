@@ -3151,6 +3151,131 @@ async fn a_session_runs_in_its_own_sandbox() {
     .await;
 }
 
+/// A plan made in a sandbox is built in one: the builder runs where its
+/// planner did, with its own registered tools server.
+#[tokio::test]
+async fn a_sandboxed_plan_is_built_in_a_sandbox() {
+    let d = start().await;
+    let (mut r, mut w) = transport::connect_to(&d.addr).await.unwrap();
+    let root = d.dir.as_ref().unwrap().path().to_path_buf();
+    let repo = root.join("planned");
+    std::fs::create_dir_all(&repo).unwrap();
+    test_git(&repo, &["init", "--quiet", "--template=", "-b", "work"]);
+    test_git(
+        &repo,
+        &[
+            "-c",
+            "user.email=t@t",
+            "-c",
+            "user.name=t",
+            "commit",
+            "--quiet",
+            "--allow-empty",
+            "-m",
+            "start",
+        ],
+    );
+    send(
+        &mut w,
+        ClientMsg::Spawn {
+            req: 1,
+            spawn: SpawnRequest {
+                spell: "fakeclaude".into(),
+                cwd: Some(repo.clone()),
+                cols: 80,
+                rows: 24,
+                team: Some("plan".into()),
+                runtime: hex_protocol::Runtime::Sandbox,
+                ..SpawnRequest::default()
+            },
+        },
+    )
+    .await;
+    let planner = expect(&mut r, |m| match m {
+        DaemonMsg::Spawned { req: 1, session } => Some(session),
+        DaemonMsg::Error {
+            req: Some(1),
+            message,
+        } => panic!("{message}"),
+        _ => None,
+    })
+    .await;
+    assert!(planner.sandbox.is_some());
+    // It saves a plan (as the tools server sbx runs for it would).
+    let mut mcp = tokio::process::Command::new(env!("CARGO_BIN_EXE_hexd"))
+        .args([
+            "mcp",
+            "--team",
+            "--gateway",
+            "--session",
+            &planner.id.to_string(),
+            "--socket",
+            &d.addr,
+        ])
+        .env("HEX_CONFIG_DIR", root.join("hex"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    let mut stdin = mcp.stdin.take().unwrap();
+    let mut lines = tokio::io::BufReader::new(mcp.stdout.take().unwrap()).lines();
+    let msg = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "save_plan", "arguments": {"plan": "# Boxed plan\n\nBuild it boxed."}}});
+    stdin
+        .write_all(format!("{msg}\n").as_bytes())
+        .await
+        .unwrap();
+    let reply = timeout(Duration::from_secs(10), lines.next_line())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(!reply.contains(r#""isError":true"#), "{reply}");
+    let _ = mcp.kill().await;
+
+    send(
+        &mut w,
+        ClientMsg::BuildFromPlan {
+            req: 2,
+            folder: repo.clone(),
+            revision: None,
+            spell: Some("fakeclaude".into()),
+            team: None,
+        },
+    )
+    .await;
+    let builder = expect(&mut r, |m| match m {
+        DaemonMsg::Spawned { req: 2, session } => Some(session),
+        DaemonMsg::Error { message, .. } => panic!("{message}"),
+        _ => None,
+    })
+    .await;
+    let boxed = builder
+        .sandbox
+        .clone()
+        .expect("the builder is in a sandbox");
+    assert_ne!(
+        Some(&boxed),
+        planner.sandbox.as_ref(),
+        "a sandbox of its own"
+    );
+    assert!(!builder.cloud);
+    for _ in 0..50 {
+        let calls = std::fs::read_to_string(root.join("bin/sbx-calls")).unwrap_or_default();
+        if calls.lines().any(|l| {
+            l.starts_with(&format!("mcp add {boxed}-tools "))
+                && l.contains(&format!("--team,--gateway,--session,{}", builder.id))
+        }) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!(
+        "the builder's tools weren't registered:\n{}",
+        std::fs::read_to_string(root.join("bin/sbx-calls")).unwrap_or_default()
+    );
+}
+
 /// Live, with Docker Sandboxes installed and signed in
 /// (`HEX_LIVE_SBX=1 cargo test -p hexd --test e2e -- --ignored live_sandbox`):
 /// in a worktree, the agent commits but can't change git's config; the

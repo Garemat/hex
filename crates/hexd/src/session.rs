@@ -135,7 +135,7 @@ impl Session {
             // A team reaches hexd's tools through sbx's MCP gateway on this
             // machine; not yet from Docker's cloud, nor checkers
             // (docs/SANDBOX.md).
-            if (req_team && cloud) || !start.hex_tools.is_empty() {
+            if cloud && (req_team || !start.hex_tools.is_empty()) {
                 anyhow::bail!(
                     "teams run on this machine or in a local sandbox for now, not in Docker's cloud"
                 );
@@ -159,7 +159,14 @@ impl Session {
                     size: (req.cols, req.rows),
                     cloud,
                     cloud_size: req.cloud_size.as_deref(),
-                    team: req_team.then_some(socket_addr),
+                    // hex's tools it may call: a team's, or a checker's.
+                    tools: if req_team {
+                        Some(("--team", socket_addr))
+                    } else if !start.hex_tools.is_empty() {
+                        Some(("--review", socket_addr))
+                    } else {
+                        None
+                    },
                 },
             )?;
             let mut cmd = CommandBuilder::new(crate::adapters::hexd_exe()?);

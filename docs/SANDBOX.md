@@ -656,9 +656,17 @@ session comes back, since hex's program may have changed.
   only those tools. Closing it needs something only the real session's
   agent knows, which the gateway doesn't carry (it ends the HTTP
   request; the stdio server sees no headers).
+- **Builders and checkers follow** (added after). Building from a plan
+  starts the builder where its planner ran, so a plan made in a sandbox
+  is built in one (a sandbox of its own, on the same folder). The second
+  opinion runs where the planner is, and the verifier where the builder
+  is, so a sandboxed build's tests run in a sandbox; a checker gets its
+  own tools server (`hexd mcp --review --gateway`, `save_review` only).
+  From a cloud session they'd run here (checkers can't reach hex's tools
+  from the cloud yet; a cloud session can't be a team anyway).
 - **Not yet:** teams in Docker's cloud (whether the cloud gateway can
-  reach a server on this machine is untested), and reviewers or
-  verifiers in a sandbox (hex still runs those here).
+  reach a server on this machine is untested). The assistant's own
+  `start_session` still starts sessions on this machine.
 
 **Checked:** e2e with the stand-in sbx (registration with the session's
 id, `--static-mcp`, Claude's HTTP entry, removal; the cloud refused),

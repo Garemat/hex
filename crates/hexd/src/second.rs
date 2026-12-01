@@ -234,6 +234,8 @@ pub struct Ctx<'a> {
     pub session: hex_protocol::SessionId,
     pub socket: &'a str,
     pub hexd: &'a Path,
+    /// In a Docker sandbox: where it reaches hex's tools.
+    pub gateway: Option<&'a str>,
 }
 
 const HAND_BACK: &str = "Don't change any files. When you're done, call hex's save_review tool with the \
@@ -258,7 +260,7 @@ pub fn reviewer(
         session: ctx.session,
         review: true,
         approve: hex_protocol::assistant::REVIEW_TOOLS,
-        gateway: None,
+        gateway: ctx.gateway,
     };
     let extra = agents.session_args(role, &mcp, HAND_BACK);
     spell.def.description = Some(description);
@@ -367,6 +369,7 @@ mod tests {
             session,
             socket: "/run/hex.sock",
             hexd: Path::new("/bin/hexd"),
+            gateway: None,
         };
         let policy = |runner: &str| Policy {
             when: When::Always,
