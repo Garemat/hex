@@ -137,7 +137,7 @@ fn secret_name(name: &str) -> String {
 }
 
 /// Run `cmd`, giving up (and killing it) after `limit`.
-fn run_for(cmd: &mut Command, limit: Duration) -> Option<Output> {
+pub(crate) fn run_for(cmd: &mut Command, limit: Duration) -> Option<Output> {
     let mut child = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

@@ -836,10 +836,19 @@ pub fn stop(name: &str) {
 /// like any transcript. The record stays until removal is confirmed, so a
 /// failed one is retried at the next start. Blocks.
 pub fn remove(name: &str) {
+    if let Err(e) = try_remove(name) {
+        tracing::warn!(
+            sandbox = name,
+            "removing it (will retry at the next start): {e}"
+        );
+    }
+}
+
+fn try_remove(name: &str) -> Result<(), String> {
     let l = lock(name);
     let _g = l.lock();
     let removed = if is_cloud(name) {
-        let Some(sbx) = sbx() else { return };
+        let sbx = sbx().ok_or("sbx isn't installed")?;
         let record = dir_for(name).and_then(|d| read_record(&d));
         // Stopped by hex: already synced. Running, or stopped by itself
         // (its TTL cap): sync first (this resumes a stopped one briefly).
@@ -854,13 +863,7 @@ pub fn remove(name: &str) {
             _ => Ok(()),
         }
     };
-    if let Err(e) = removed {
-        tracing::warn!(
-            sandbox = name,
-            "removing it (will retry at the next start): {e}"
-        );
-        return;
-    }
+    removed?;
     if let Some(dir) = dir_for(name) {
         for f in ["sandbox.json", "launch.json"] {
             let _ = std::fs::remove_file(dir.join(f));
@@ -868,6 +871,115 @@ pub fn remove(name: &str) {
         for d in ["git", "out", "in", "in-t"] {
             let _ = std::fs::remove_dir_all(dir.join(d));
         }
+    }
+    Ok(())
+}
+
+/// hex's record of a sandbox it made, by name (it checks the name).
+fn record_of(name: &str) -> Option<Record> {
+    dir_for(name)
+        .and_then(|d| read_record(&d))
+        .filter(|r| r.name == name)
+}
+
+/// Every sandbox sbx knows, on this machine and in Docker's cloud, with
+/// what hex knows of the ones it made. Blocks (runs sbx). The notes say
+/// what couldn't be listed.
+pub fn list() -> (Vec<hex_protocol::SandboxEntry>, Vec<String>) {
+    let mut notes = Vec::new();
+    let Some(sbx) = sbx() else {
+        return (
+            Vec::new(),
+            vec!["Docker Sandboxes (sbx) isn't installed".into()],
+        );
+    };
+    let mut all = Vec::new();
+    for cloud in [false, true] {
+        let out = crate::cloud::run_for(
+            sbx_cmd(&sbx, cloud).args(["ls", "--json", "--no-input"]),
+            std::time::Duration::from_secs(30),
+        );
+        let where_ = if cloud {
+            "Docker's cloud"
+        } else {
+            "this machine"
+        };
+        let Some(out) = out else {
+            notes.push(format!("Listing {where_} took too long"));
+            continue;
+        };
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr);
+            notes.push(format!(
+                "Couldn't list {where_}: {}",
+                err.lines().next().unwrap_or("sbx failed").trim()
+            ));
+            continue;
+        }
+        let rows: Vec<serde_json::Value> = serde_json::from_slice(&out.stdout).unwrap_or_default();
+        all.extend(rows.iter().filter_map(|v| entry(v, cloud)));
+    }
+    all.sort_by(|a, b| {
+        (a.status != "running", a.cloud, &a.name).cmp(&(b.status != "running", b.cloud, &b.name))
+    });
+    (all, notes)
+}
+
+/// One row of `sbx ls --json`.
+fn entry(v: &serde_json::Value, cloud: bool) -> Option<hex_protocol::SandboxEntry> {
+    let text = |k: &str| v[k].as_str().map(str::to_owned);
+    let name = text("name")?;
+    let record = name.starts_with("hex-").then(|| record_of(&name)).flatten();
+    let folder = record
+        .as_ref()
+        .and_then(|r| r.cwd.clone())
+        .or_else(|| v["workspaces"][0].as_str().map(PathBuf::from));
+    Some(hex_protocol::SandboxEntry {
+        cloud,
+        agent: text("agent").unwrap_or_default(),
+        status: text("status").unwrap_or_default(),
+        created: text("created_at"),
+        cpus: v["cpus"].as_u64().map(|n| n as u32),
+        memory_mib: v["memory_mib"].as_u64().map(|n| n as u32),
+        expires: text("expires_at"),
+        folder,
+        session: record.map(|r| r.session),
+        live: false,
+        paused: false,
+        name,
+    })
+}
+
+/// From the sandbox list: stop one (a cloud one hex made is synced
+/// first) or remove it (hex's records and key with it). Blocks.
+pub fn act(name: &str, cloud: bool, action: hex_protocol::SandboxAction) -> Result<(), String> {
+    use hex_protocol::SandboxAction;
+    let ours = record_of(name).is_some_and(|r| r.cloud == cloud);
+    match (action, ours) {
+        (SandboxAction::Stop, true) => {
+            stop(name);
+            Ok(())
+        }
+        (SandboxAction::Remove, true) => try_remove(name),
+        (SandboxAction::Stop, false) => sbx_quiet_in(cloud, &["stop", name]),
+        (SandboxAction::Remove, false) => sbx_quiet_in(cloud, &["rm", "--force", name]),
+    }
+}
+
+fn sbx_quiet_in(cloud: bool, args: &[&str]) -> Result<(), String> {
+    if !cloud {
+        return sbx_quiet(args);
+    }
+    let sbx = sbx().ok_or("sbx isn't installed")?;
+    let out = crate::cloud::run_for(
+        sbx_cmd(&sbx, true).args(args).arg("--no-input"),
+        std::time::Duration::from_secs(180),
+    )
+    .ok_or("sbx took too long")?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_owned())
     }
 }
 
@@ -1399,6 +1511,31 @@ mod tests {
         assert_eq!(resumed_argv(&plan, ""), plan.argv);
         plan.resume_args = None;
         assert_eq!(resumed_argv(&plan, "abc"), plan.argv);
+    }
+
+    #[test]
+    fn sbx_ls_rows_are_read() {
+        // As `sbx --cloud ls --json` printed them (2026-12-01).
+        let v: serde_json::Value = serde_json::from_str(
+            r#"{"name":"hex-test-819f2075","id":"sbx_001","agent":"codex","status":"stopped","cpus":1,"memory_mib":2048,"created_at":"2026-12-01T13:24:59Z","expires_at":"2026-12-01T15:25:52Z"}"#,
+        )
+        .unwrap();
+        let e = entry(&v, true).unwrap();
+        assert_eq!(
+            (e.name.as_str(), e.agent.as_str(), e.status.as_str()),
+            ("hex-test-819f2075", "codex", "stopped")
+        );
+        assert_eq!((e.cpus, e.memory_mib), (Some(1), Some(2048)));
+        assert_eq!(e.expires.as_deref(), Some("2026-12-01T15:25:52Z"));
+        assert!(e.cloud && !e.live);
+        // And on this machine, where the folder comes from its workspaces.
+        let v: serde_json::Value = serde_json::from_str(
+            r#"{"name":"mine","agent":"claude","status":"running","workspaces":["/p/app"],"created_at":"2026-11-30T15:36:20Z"}"#,
+        )
+        .unwrap();
+        let e = entry(&v, false).unwrap();
+        assert_eq!(e.folder.as_deref(), Some(Path::new("/p/app")));
+        assert_eq!(e.session, None);
     }
 
     #[test]

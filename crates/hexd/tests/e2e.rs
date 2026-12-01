@@ -191,7 +191,7 @@ async fn start_with(dir: tempfile::TempDir, real_claude: bool) -> Daemon {
 d=$(dirname "$0")
 echo "$@" >> "$d/sbx-calls"
 case "$1" in
-  ls) echo '[]';;
+  ls) cat "$d/sbx-ls" 2>/dev/null || echo '[]';;
   secret) cat > "$d/sbx-secret";;
   policy)
     if [ "$2" = approval ] && [ "$3" = ls ]; then cat "$d/sbx-approvals" 2>/dev/null || echo '[]'; fi
@@ -2943,6 +2943,74 @@ async fn a_session_runs_in_its_own_sandbox() {
         repo.join("sub").display()
     ))
     .await;
+
+    // The sandboxes list shows it as this running session's, and won't
+    // touch it from there.
+    std::fs::write(
+        root.join("bin/sbx-ls"),
+        format!(
+            r#"[{{"name":"{name}","agent":"shell","status":"running","created_at":"2026-12-01T10:00:00Z","workspaces":["{}"]}},{{"name":"someone-elses","agent":"claude","status":"stopped"}}]"#,
+            repo.display()
+        ),
+    )
+    .unwrap();
+    send(&mut w, ClientMsg::ListSandboxes { req: 7 }).await;
+    let listed = expect(&mut r, |m| match m {
+        DaemonMsg::Sandboxes {
+            req: 7, sandboxes, ..
+        } => Some(sandboxes),
+        _ => None,
+    })
+    .await;
+    let ours = listed
+        .iter()
+        .find(|b| b.name == name && !b.cloud)
+        .expect("its sandbox is listed");
+    assert_eq!(ours.session, Some(info.id));
+    assert!(ours.live && ours.status == "running");
+    assert!(
+        listed
+            .iter()
+            .any(|b| b.name == "someone-elses" && b.session.is_none() && !b.live)
+    );
+    send(
+        &mut w,
+        ClientMsg::SandboxAction {
+            req: 8,
+            name: name.clone(),
+            cloud: false,
+            action: hex_protocol::SandboxAction::Remove,
+        },
+    )
+    .await;
+    expect(&mut r, |m| match m {
+        DaemonMsg::Error {
+            req: Some(8),
+            message,
+        } => {
+            assert!(message.contains("running session"), "{message}");
+            Some(())
+        }
+        _ => None,
+    })
+    .await;
+    // One that isn't hex's goes as asked.
+    send(
+        &mut w,
+        ClientMsg::SandboxAction {
+            req: 9,
+            name: "someone-elses".into(),
+            cloud: false,
+            action: hex_protocol::SandboxAction::Remove,
+        },
+    )
+    .await;
+    expect(&mut r, |m| {
+        matches!(m, DaemonMsg::Done { req: 9 }).then_some(())
+    })
+    .await;
+    called("rm --force someone-elses".to_owned()).await;
+    let _ = std::fs::remove_file(root.join("bin/sbx-ls"));
 
     // Ended: its sandbox stops. Removed: its sandbox goes.
     send(&mut w, ClientMsg::Kill { session: info.id }).await;

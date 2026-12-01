@@ -592,3 +592,10 @@ Found while building:
   - **hex counts on files, not processes, surviving a stop**: the agent
     is started again, and anything it left running in the background
     (a dev server) has to be started again too.
+- **Sandboxes list** (added after; `Ctrl+Shift+D`). hexd runs `sbx ls
+  --json` here and in the cloud and joins hex's records (its session,
+  whether that session is running or paused). Refreshed every 5 s while
+  open. A sandbox a running session uses can't be stopped or removed
+  from the list (it ends with its session); for the rest, Stop and
+  Remove go through hex's own `stop`/`remove` when hex made it (synced
+  first, key and records removed too), else plain `sbx stop`/`rm`.

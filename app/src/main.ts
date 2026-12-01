@@ -29,6 +29,7 @@ import { docChanged, initDocPanes, refreshDocPanes } from "./docpane";
 import { setDocOpener } from "./termlinks";
 import { initAssistant, toggleAssistant } from "./assistant";
 import { openSearch } from "./search";
+import { toggleSandboxes } from "./sandboxes";
 import { openSettings } from "./settings";
 import { renderUsageFoot } from "./usagefoot";
 import { renderLimitsFoot, setLimits } from "./limitsfoot";
@@ -331,6 +332,9 @@ function onKey(e: KeyboardEvent) {
       break;
     case "assistant":
       toggleAssistant();
+      break;
+    case "sandboxes":
+      toggleSandboxes(app);
       break;
     case "search": {
       // Start from the terminal's selection, if there is one.

@@ -973,6 +973,47 @@ impl Daemon {
                     cloud_note: cloud.err(),
                 })
             }),
+            ClientMsg::ListSandboxes { req } => {
+                let sessions = self.list();
+                blocking(tx, req, move || {
+                    let (mut sandboxes, notes) = crate::sandbox::list();
+                    for b in &mut sandboxes {
+                        if let Some(s) = sessions.iter().find(|s| Some(s.id) == b.session) {
+                            b.live = !matches!(s.state, hex_protocol::AgentState::Exited { .. });
+                            b.paused = s.paused;
+                        }
+                    }
+                    Ok(DaemonMsg::Sandboxes {
+                        req,
+                        sandboxes,
+                        notes,
+                    })
+                })
+            }
+            ClientMsg::SandboxAction {
+                req,
+                name,
+                cloud,
+                action,
+            } => {
+                // A running session's sandbox goes with the session.
+                let used = self.sessions.lock().values().any(|s| {
+                    !s.is_exited()
+                        && s.info().sandbox.as_deref() == Some(name.as_str())
+                        && s.info().cloud == cloud
+                });
+                if used {
+                    return reply(DaemonMsg::Error {
+                        req: Some(req),
+                        message: "a running session uses that sandbox: end the session instead"
+                            .into(),
+                    });
+                }
+                blocking(tx, req, move || {
+                    crate::sandbox::act(&name, cloud, action).map_err(anyhow::Error::msg)?;
+                    Ok(DaemonMsg::Done { req })
+                })
+            }
             ClientMsg::TakeCloudCommits { req, session } => {
                 let Some(s) = self.session(&session) else {
                     return reply(missing(session));

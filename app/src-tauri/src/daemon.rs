@@ -611,6 +611,42 @@ impl DaemonClient {
         }
     }
 
+    /// Every Docker sandbox, here and in Docker's cloud.
+    pub async fn list_sandboxes(&self) -> Result<SandboxList, String> {
+        match self
+            .request(Duration::from_secs(75), |req| ClientMsg::ListSandboxes {
+                req,
+            })
+            .await?
+        {
+            DaemonMsg::Sandboxes {
+                sandboxes, notes, ..
+            } => Ok(SandboxList { sandboxes, notes }),
+            other => Err(unexpected(&other)),
+        }
+    }
+
+    /// Stop or remove a sandbox no running session uses.
+    pub async fn sandbox_action(
+        &self,
+        name: String,
+        cloud: bool,
+        action: hex_protocol::SandboxAction,
+    ) -> Result<(), String> {
+        match self
+            .request(Duration::from_secs(300), |req| ClientMsg::SandboxAction {
+                req,
+                name,
+                cloud,
+                action,
+            })
+            .await?
+        {
+            DaemonMsg::Done { .. } => Ok(()),
+            other => Err(unexpected(&other)),
+        }
+    }
+
     /// Bring a cloud session's commits into its worktree here.
     pub async fn take_cloud_commits(&self, session: SessionId) -> Result<(), String> {
         match self
@@ -936,6 +972,13 @@ pub fn spawn_daemon() -> anyhow::Result<()> {
 
 fn unexpected(msg: &DaemonMsg) -> String {
     format!("unexpected reply from the daemon: {msg:?}")
+}
+
+/// Every Docker sandbox; `notes` say what couldn't be listed.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct SandboxList {
+    pub sandboxes: Vec<hex_protocol::SandboxEntry>,
+    pub notes: Vec<String>,
 }
 
 /// Whether sessions can run in Docker sandboxes, here and in Docker's

@@ -116,6 +116,47 @@ pub struct SessionInfo {
     pub paused: bool,
 }
 
+/// A Docker sandbox, as `sbx ls` shows it, with what hex knows of it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SandboxEntry {
+    pub name: String,
+    pub cloud: bool,
+    /// The kit: claude, codex, shell...
+    pub agent: String,
+    /// sbx's word: running, stopped, stopping...
+    pub status: String,
+    /// RFC 3339.
+    #[serde(default)]
+    pub created: Option<String>,
+    /// Cloud: its size, and when its TTL stops it (RFC 3339).
+    #[serde(default)]
+    pub cpus: Option<u32>,
+    #[serde(default)]
+    pub memory_mib: Option<u32>,
+    #[serde(default)]
+    pub expires: Option<String>,
+    /// The project folder it works on.
+    #[serde(default)]
+    pub folder: Option<PathBuf>,
+    /// hex made it, for this session...
+    #[serde(default)]
+    pub session: Option<SessionId>,
+    /// ...which is running in hex now (stop it there, not here).
+    #[serde(default)]
+    pub live: bool,
+    /// That session is paused while idle.
+    #[serde(default)]
+    pub paused: bool,
+}
+
+/// What to do to a sandbox from the list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SandboxAction {
+    Stop,
+    Remove,
+}
+
 /// A session stopped at a plan limit.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LimitStop {
@@ -874,6 +915,18 @@ pub enum ClientMsg {
     SandboxStatus {
         req: u64,
     },
+    /// Every Docker sandbox, here and in Docker's cloud
+    /// (`DaemonMsg::Sandboxes`).
+    ListSandboxes {
+        req: u64,
+    },
+    /// Stop or remove a sandbox no running session uses (`Done`).
+    SandboxAction {
+        req: u64,
+        name: String,
+        cloud: bool,
+        action: SandboxAction,
+    },
     Spawn {
         req: u64,
         spawn: SpawnRequest,
@@ -1178,6 +1231,13 @@ pub enum DaemonMsg {
     Sessions {
         sessions: Vec<SessionInfo>,
     },
+    /// Reply to `ListSandboxes`; `notes` say what couldn't be listed.
+    Sandboxes {
+        req: u64,
+        sandboxes: Vec<SandboxEntry>,
+        #[serde(default)]
+        notes: Vec<String>,
+    },
     /// Reply to `SandboxStatus`: `note` says why not, when not; the same
     /// for Docker's cloud.
     SandboxStatus {
@@ -1361,7 +1421,8 @@ impl DaemonMsg {
             | DaemonMsg::Routed { req, .. }
             | DaemonMsg::Created { req, .. }
             | DaemonMsg::WorktreeReady { req, .. }
-            | DaemonMsg::SandboxStatus { req, .. } => Some(*req),
+            | DaemonMsg::SandboxStatus { req, .. }
+            | DaemonMsg::Sandboxes { req, .. } => Some(*req),
             DaemonMsg::Error { req, .. } => *req,
             DaemonMsg::Spells { req, .. } => *req,
             _ => None,

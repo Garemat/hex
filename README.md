@@ -414,6 +414,11 @@ Design and reasons: docs/SANDBOX.md.
   sandbox stopped, so it isn't billed; the pane shows "cloud · paused"
   and the next key you type starts it again and carries on the same
   conversation.
+- **Sandboxes list** (`Ctrl+Shift+D`): every Docker sandbox, on this
+  machine and in the cloud, with its state (running ones in the cloud
+  marked as billed), size, age and the session it belongs to. A running
+  session's sandbox ends with the session; any other can be stopped or
+  removed from the list.
 - Sign in once per tool and every sandbox has it: Claude Code with
   `/login` in its first sandboxed session, Codex with
   `sbx secret set openai --oauth` (its own `/login` stays in one sandbox).
@@ -779,6 +784,7 @@ under **Gestures & links** (defaults shown).
 | Instructions panel | `Ctrl+Shift+M` |
 | Search every session | `Ctrl+Shift+F` |
 | Ask hex about your sessions | `Ctrl+Shift+A`, or click the hex logo |
+| Sandboxes list | `Ctrl+Shift+D` |
 | Copy / paste | `Ctrl+Shift+C` / `Ctrl+Shift+V` (`Cmd+C` / `Cmd+V` on macOS) |
 | Open a link or file | `Ctrl+click` (`Cmd+click` on macOS) |
 

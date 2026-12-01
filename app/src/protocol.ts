@@ -169,6 +169,26 @@ export interface PublishInfo {
   updated_ms: number;
 }
 
+/** A Docker sandbox, as sbx lists it, with what hex knows of it. */
+export interface SandboxEntry {
+  name: string;
+  cloud: boolean;
+  agent: string;
+  /** sbx's word: running, stopped, stopping… */
+  status: string;
+  created?: string | null;
+  cpus?: number | null;
+  memory_mib?: number | null;
+  /** When its TTL stops it (cloud). */
+  expires?: string | null;
+  folder?: string | null;
+  /** hex made it for this session… */
+  session?: string | null;
+  /** …which is running now. */
+  live: boolean;
+  paused: boolean;
+}
+
 export interface SpellInfo {
   name: string;
   description: string | null;

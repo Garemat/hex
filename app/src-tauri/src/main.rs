@@ -180,6 +180,23 @@ async fn sandbox_status(client: State<'_, DaemonClient>) -> CmdResult<daemon::Sa
     client.sandbox_status().await
 }
 
+/// Every Docker sandbox, here and in Docker's cloud.
+#[tauri::command]
+async fn list_sandboxes(client: State<'_, DaemonClient>) -> CmdResult<daemon::SandboxList> {
+    client.list_sandboxes().await
+}
+
+/// Stop or remove a sandbox no running session uses.
+#[tauri::command]
+async fn sandbox_action(
+    client: State<'_, DaemonClient>,
+    name: String,
+    cloud: bool,
+    action: hex_protocol::SandboxAction,
+) -> CmdResult<()> {
+    client.sandbox_action(name, cloud, action).await
+}
+
 /// Bring a cloud session's commits into its worktree here.
 #[tauri::command]
 async fn take_cloud_commits(
@@ -446,6 +463,8 @@ fn main() {
             create_instructions,
             create_worktree,
             sandbox_status,
+            list_sandboxes,
+            sandbox_action,
             sandbox_shell,
             take_cloud_commits,
             system::open_url,
