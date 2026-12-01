@@ -217,7 +217,19 @@ pub fn create_worktree(repo: &Path, branch: &str, new_branch: bool) -> anyhow::R
     }
     let target = path.to_string_lossy();
     if new_branch {
-        run_git(root, &["worktree", "add", "--quiet", &target, "-b", branch])?;
+        // The main clone's branch has no commits yet: nothing to branch
+        // off, so the new branch starts empty too.
+        let unborn = run_git(root, &["rev-parse", "--verify", "--quiet", "HEAD"]).is_err();
+        if unborn {
+            run_git(
+                root,
+                &[
+                    "worktree", "add", "--quiet", "--orphan", "-b", branch, &target,
+                ],
+            )?;
+        } else {
+            run_git(root, &["worktree", "add", "--quiet", &target, "-b", branch])?;
+        }
     } else {
         run_git(root, &["worktree", "add", "--quiet", &target, branch])?;
     }
@@ -288,6 +300,25 @@ pub(crate) fn git(dir: &Path, args: &[&str]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A project with no commits yet: a new worktree gets a new, empty
+    /// branch rather than "invalid reference: HEAD".
+    #[test]
+    fn a_new_worktree_works_before_the_first_commit() {
+        let t = tempfile::tempdir().unwrap();
+        let main = t.path().join("main");
+        std::fs::create_dir_all(&main).unwrap();
+        let ok = std::process::Command::new("git")
+            .args(["init", "-q", "-b", "master", "--template="])
+            .current_dir(&main)
+            .status()
+            .unwrap();
+        assert!(ok.success());
+        let path = create_worktree(&main, "feat/first", true).unwrap();
+        assert!(path.is_dir());
+        let head = run_git(&path, &["symbolic-ref", "--short", "HEAD"]).unwrap();
+        assert_eq!(head.trim(), "feat/first");
+    }
 
     fn run(dir: &Path, args: &[&str]) {
         let ok = Command::new("git")

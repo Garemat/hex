@@ -255,7 +255,11 @@ pub fn prepare(spell: &Spell, req: Request) -> anyhow::Result<Prepared> {
         (None, true) => anyhow::bail!("a cloud session needs a git project"),
         (Some(_), true) => Some(
             crate::cloud::branch(&root)
-                .ok_or_else(|| anyhow::anyhow!("a cloud session needs a branch with a commit"))?,
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "Docker's cloud starts from the branch's last commit, and this branch has none yet: commit something first, or run it on your machine"
+                    )
+                })?,
         ),
     };
     let name = name_for(&root, req.id);
