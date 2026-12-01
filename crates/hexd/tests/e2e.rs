@@ -3123,8 +3123,8 @@ async fn live_sandbox_commits_in_a_worktree_and_is_cleaned_up() {
 }
 
 /// Live (`HEX_LIVE_SBX=1`): Claude Code starts from its sandbox kit with the
-/// session's own transcript folder shared at its projects folder. It stops
-/// at its own sign-in or trust screen, which is enough to see it run.
+/// session's own transcript folder shared at its projects folder, and
+/// hex's short instructions in place of the kit's. It sends no prompt.
 #[tokio::test]
 #[ignore]
 async fn live_sandbox_starts_claude_from_its_kit() {
@@ -3174,7 +3174,7 @@ async fn live_sandbox_starts_claude_from_its_kit() {
     let name = info.sandbox.clone().unwrap();
     send(&mut w, ClientMsg::Attach { session: info.id }).await;
     let mut seen = Vec::new();
-    let got = timeout(Duration::from_secs(240), async {
+    let got = timeout(Duration::from_secs(90), async {
         loop {
             let frame = r.next().await.unwrap().unwrap();
             if let DaemonMsg::Output { session, data } = transport::decode(&frame).unwrap()
@@ -3182,13 +3182,9 @@ async fn live_sandbox_starts_claude_from_its_kit() {
             {
                 seen.extend(data);
                 let text = String::from_utf8_lossy(&seen).to_lowercase();
-                if text.contains("claude")
-                    && (text.contains("trust")
-                        || text.contains("login")
-                        || text.contains("theme")
-                        || text.contains("sign in")
-                        || text.contains("welcome"))
-                {
+                // Claude Code reports its state through OSC 7501 once it's
+                // up (at a prompt, or a sign-in or trust screen).
+                if text.contains("\x1b]7501;state=") {
                     break;
                 }
             }
@@ -3198,6 +3194,13 @@ async fn live_sandbox_starts_claude_from_its_kit() {
     let text = String::from_utf8_lossy(&seen).into_owned();
     let plan =
         std::fs::read_to_string(root.join(format!("state/sandbox/{name}/launch.json"))).unwrap();
+    // hex's short instructions, not the kit's ~20 KB.
+    let sbx = dirs::home_dir().unwrap().join(".docker/sbx/bin/sbx");
+    let told = std::process::Command::new(&sbx)
+        .args(["exec", &name, "sh", "-c", "cat ~/.claude/CLAUDE.md"])
+        .output()
+        .unwrap();
+    let told = String::from_utf8_lossy(&told.stdout).into_owned();
     send(
         &mut w,
         ClientMsg::EndSessions {
@@ -3206,7 +3209,9 @@ async fn live_sandbox_starts_claude_from_its_kit() {
         },
     )
     .await;
-    assert!(got.is_ok(), "Claude Code didn't show up:\n{text}");
+    assert!(got.is_ok(), "Claude Code didn't show up:\n{text:?}");
+    assert!(told.starts_with("# In a Docker sandbox"), "{told}");
+    assert!(told.len() < 2_000, "{} bytes", told.len());
     let v: serde_json::Value = serde_json::from_str(&plan).unwrap();
     assert_eq!(v["kit"], "claude");
     assert_eq!(v["argv"][0], "claude");

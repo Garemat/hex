@@ -105,6 +105,10 @@ impl Tool for Codex {
         "codex"
     }
 
+    fn guest_instructions(&self) -> Option<&'static str> {
+        Some(".codex/AGENTS.md")
+    }
+
     fn conversations(&self) -> Option<&dyn Conversations> {
         Some(self)
     }

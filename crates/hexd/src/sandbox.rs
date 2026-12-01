@@ -29,6 +29,36 @@ pub const ENV_KEY: &str = "HEX_SANDBOX_KEY";
 /// Set inside a sandbox, for hex's programs there (hex-git leaves pushing
 /// to the host).
 pub const ENV_SANDBOX: &str = "HEX_SANDBOX";
+/// What an agent in a sandbox is told, in place of the ~20 KB Docker's kits
+/// add to every turn (much of it about pushing from inside, which hex
+/// doesn't do). `sandbox.md` in hex's config folder replaces it.
+const INSTRUCTIONS: &str = "\
+# In a Docker sandbox
+
+You're in a Docker sandbox: a VM of its own that shares only this project \
+with the developer's machine. Install what you need (apt-get with sudo, \
+npm, pip); it stays in the sandbox.
+
+- Network: hosts the sandbox's policy doesn't allow are held until the \
+developer allows them in hex. If a request fails with a proxy or \
+connection error, say which host you need, and retry once it's allowed.
+- Services on the developer's machine are at host.docker.internal, not \
+localhost.
+- Git: commit as usual. Don't push or open pull requests from here: there \
+are no credentials for it. hex pushes your commits from the developer's \
+machine, and the developer opens pull requests.
+- The repo's git config and hooks are read-only here.
+";
+
+/// hex's instructions for agents in sandboxes: `sandbox.md` in hex's
+/// config folder, else its own.
+fn instructions() -> String {
+    crate::spells::config_path()
+        .and_then(|p| std::fs::read_to_string(p.with_file_name("sandbox.md")).ok())
+        .filter(|t| !t.trim().is_empty())
+        .unwrap_or_else(|| INSTRUCTIONS.to_owned())
+}
+
 /// The host as a sandbox reaches it.
 const GUEST_HOST: &str = "host.docker.internal";
 /// Stands in for the endpoint key while working out where a tool wants it.
@@ -144,6 +174,10 @@ pub struct Plan {
     pub argv: Vec<String>,
     pub cols: u16,
     pub rows: u16,
+    /// hex's instructions, written over the kit's own file (relative to
+    /// the agent's home) before the agent starts.
+    #[serde(default)]
+    pub instructions: Option<(String, String)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -331,6 +365,10 @@ pub fn prepare(spell: &Spell, req: Request) -> anyhow::Result<Prepared> {
         argv,
         cols: req.size.0.max(1),
         rows: req.size.1.max(1),
+        instructions: spell
+            .tool()
+            .and_then(|t| t.guest_instructions())
+            .map(|rel| (rel.to_owned(), instructions())),
     };
     let plan_path = dir.join("launch.json");
     write_private(&plan_path, &serde_json::to_vec_pretty(&plan)?)?;
@@ -780,6 +818,29 @@ pub fn run() -> i32 {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
+    // hex's instructions over the kit's (it writes its own only when the
+    // sandbox is made, so this lasts; written each launch for edits).
+    if let Some((rel, text)) = &plan.instructions {
+        use std::io::Write;
+        let wrote = Command::new(&sbx)
+            .args(["exec", "-i", &plan.name, "sh", "-c"])
+            .arg("mkdir -p \"$(dirname \"$HOME/$1\")\" && cat > \"$HOME/$1\"")
+            .args(["hex", rel])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .is_ok_and(|mut c| {
+                let ok = c
+                    .stdin
+                    .take()
+                    .is_some_and(|mut i| i.write_all(text.as_bytes()).is_ok());
+                c.wait().is_ok_and(|s| s.success()) && ok
+            });
+        if !wrote {
+            eprintln!("hex: couldn't replace the sandbox's instructions; the kit's own stay");
+        }
+    }
     let mut cmd = Command::new(&sbx);
     cmd.args(["exec", "-it", "-w"]).arg(&plan.cwd);
     for (k, v) in &plan.env {

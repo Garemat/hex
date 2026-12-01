@@ -387,6 +387,12 @@ pub trait Tool: Send + Sync {
     fn sandbox_kit(&self) -> &'static str {
         "shell"
     }
+    /// In its sandbox kit: the instructions file it reads every turn
+    /// (relative to the agent's home). Docker's kits put ~20 KB there; hex
+    /// writes its own short one instead (docs/SANDBOX.md).
+    fn guest_instructions(&self) -> Option<&'static str> {
+        None
+    }
     /// Record `folder` (canonical) as trusted, so the tool doesn't ask.
     /// Returns whether it did.
     fn trust(&self, _folder: &Path) -> anyhow::Result<bool> {

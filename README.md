@@ -391,6 +391,12 @@ pane header says **sandbox**. Design and reasons: docs/SANDBOX.md.
   when you remove the session.
 - Teams stay on your machine for now: they call hex's own tools, which a
   sandbox can't reach yet.
+- Docker's kits give Claude Code and Codex about 20 KB of instructions,
+  read every turn (much of it about pushing from inside). hex writes a
+  short page in their place; put your own in `~/.config/hex/sandbox.md`.
+- Sign in once per tool and every sandbox has it: Claude Code with
+  `/login` in its first sandboxed session, Codex with
+  `sbx secret set openai --oauth` (its own `/login` stays in one sandbox).
 
 ## Tabs and the grid
 

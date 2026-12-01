@@ -405,6 +405,18 @@ Differences from the design, found while building:
   for later.
 - **Not built yet:** Settings → Sandboxes (a list with sizes), the pane
   menu (shell in the sandbox, stop, remove), and a sidebar marker.
+- **The kits' instructions.** Docker's Claude and Codex kits write ~20 KB
+  to `~/.claude/CLAUDE.md` / `~/.codex/AGENTS.md`, read every turn, and
+  it tells the agent to push and open PRs from inside. A read-only share
+  over the file stops the kit starting (it writes the file at creation),
+  so `hexd sandbox-run` writes hex's short page there after start, each
+  launch (the kit doesn't write it again). The adapter names the file
+  (`guest_instructions`); `sandbox.md` in hex's config folder replaces
+  the text.
+- **Sign-in.** sbx keeps Claude's OAuth globally after one `/login`
+  inside a sandbox (checked: a fresh sandbox answered without asking).
+  Codex's own `/login` stays in that sandbox; `sbx secret set openai
+  --oauth` makes it global.
 - **Transcript reads** check for links on each path part before reading;
   a link swapped in between the check and the read isn't caught. Codex's
   folder walk no longer follows links anywhere.

@@ -45,6 +45,10 @@ impl Tool for Claude {
         "claude"
     }
 
+    fn guest_instructions(&self) -> Option<&'static str> {
+        Some(".claude/CLAUDE.md")
+    }
+
     fn option(&self, option: Opt) -> Option<&'static [&'static str]> {
         Some(match option {
             Opt::Model => &["--model", "{model}"],
