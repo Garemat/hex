@@ -60,6 +60,8 @@ pub struct Session {
     /// Its Docker sandbox, and where its conversation folders are on this
     /// machine (docs/SANDBOX.md).
     sandbox: Option<(String, std::path::PathBuf)>,
+    /// That sandbox is in Docker's cloud.
+    cloud: bool,
     /// For a sandbox: the commit its checkout was on when last looked at.
     head: Mutex<Option<String>>,
 }
@@ -121,7 +123,8 @@ impl Session {
         }
         options.extra = extra;
         let coauthor = crate::gitflow::coauthor(spell.tool().map(|t| t.id()), req.model.as_deref());
-        let (mut cmd, cwd, sandbox) = if req.runtime == Runtime::Sandbox {
+        let cloud = req.runtime == Runtime::Cloud;
+        let (mut cmd, cwd, sandbox) = if matches!(req.runtime, Runtime::Sandbox | Runtime::Cloud) {
             // Teams and checkers call hexd's tools, which a sandbox can't
             // reach yet (docs/SANDBOX.md).
             if req_team || !start.hex_tools.is_empty() {
@@ -144,6 +147,7 @@ impl Session {
                     options: &options,
                     env,
                     size: (req.cols, req.rows),
+                    cloud,
                 },
             )?;
             let mut cmd = CommandBuilder::new(crate::adapters::hexd_exe()?);
@@ -187,6 +191,7 @@ impl Session {
         };
         let info = SessionInfo {
             sandbox: sandbox.as_ref().map(|(name, _)| name.clone()),
+            cloud: cloud && sandbox.is_some(),
             id,
             spell: spell.name.clone(),
             title: spell.name.clone(),
@@ -232,6 +237,7 @@ impl Session {
             output,
             events,
             forgotten: Default::default(),
+            cloud: cloud && sandbox.is_some(),
             sandbox,
             head: Mutex::default(),
         });
@@ -557,7 +563,8 @@ impl Session {
     /// no way to push; docs/SANDBOX.md). Runs git: call it off the async
     /// runtime.
     pub fn push_from_sandbox(&self) {
-        if self.sandbox.is_none() {
+        // A cloud sandbox's commits come back by sync, not here.
+        if self.sandbox.is_none() || self.cloud {
             return;
         }
         let Some(cwd) = self.info.lock().cwd.clone() else {
@@ -575,11 +582,32 @@ impl Session {
 
     /// Where it runs.
     pub fn runtime(&self) -> Runtime {
-        if self.sandbox.is_some() {
+        if self.cloud {
+            Runtime::Cloud
+        } else if self.sandbox.is_some() {
             Runtime::Sandbox
         } else {
             Runtime::Host
         }
+    }
+
+    /// A running cloud session: bring back its commits and transcripts.
+    /// Blocks (sbx, git); call it off the async runtime.
+    pub fn sync_cloud(&self) {
+        if !self.cloud || self.is_exited() {
+            return;
+        }
+        if let Some((name, _)) = &self.sandbox {
+            crate::sandbox::sync_running(name);
+        }
+    }
+
+    /// Its cloud sandbox's name, for a cloud session.
+    pub fn cloud_sandbox(&self) -> Option<&str> {
+        self.sandbox
+            .as_ref()
+            .filter(|_| self.cloud)
+            .map(|(n, _)| n.as_str())
     }
 
     /// For a session in a sandbox: its conversation folders on this

@@ -154,6 +154,7 @@ impl Daemon {
         tokio::spawn(daemon.clone().keep_manifest());
         tokio::spawn(daemon.clone().track_usage());
         tokio::spawn(daemon.clone().ask_network());
+        tokio::spawn(daemon.clone().sync_clouds());
         tokio::spawn(daemon.clone().keep_limits());
         tokio::spawn(daemon.clone().settle_activity());
         daemon.retag_works();
@@ -345,6 +346,31 @@ impl Daemon {
         }
     }
 
+    /// Every 30 s, bring back running cloud sessions' commits and
+    /// transcripts (one at a time per sandbox; a slow one doesn't hold up
+    /// the rest).
+    async fn sync_clouds(self: Arc<Self>) {
+        loop {
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            let clouds: Vec<Arc<Session>> = self
+                .sessions
+                .lock()
+                .values()
+                .filter(|s| s.cloud_sandbox().is_some() && !s.is_exited())
+                .cloned()
+                .collect();
+            for s in clouds {
+                let events = self.events.clone();
+                tokio::task::spawn_blocking(move || {
+                    s.sync_cloud();
+                    if s.refresh_usage(&[]) {
+                        let _ = events.send(DaemonMsg::SessionUpdated { session: s.info() });
+                    }
+                });
+            }
+        }
+    }
+
     /// While sessions run in sandboxes: a host one of them tries to reach
     /// that its policy doesn't cover waits in sbx for an answer; show it as
     /// a card on the session, and pass the answer back.
@@ -355,7 +381,8 @@ impl Daemon {
                 .sessions
                 .lock()
                 .values()
-                .filter(|s| s.info().sandbox.is_some() && !s.is_exited())
+                // The cloud has no approval queue.
+                .filter(|s| s.info().sandbox.is_some() && !s.info().cloud && !s.is_exited())
                 .cloned()
                 .collect();
             if boxed.is_empty() {
@@ -663,19 +690,24 @@ impl Daemon {
         let sbx = crate::sandbox::sbx().ok_or("sbx isn't installed")?;
         let cwd = info.cwd.clone().ok_or("that session has no folder")?;
         let (cols, rows) = s.size();
+        let mut args: Vec<String> = Vec::new();
+        if info.cloud {
+            args.push("--cloud".into());
+        }
+        args.extend([
+            "exec".into(),
+            "-it".into(),
+            "-w".into(),
+            cwd.display().to_string(),
+            name.clone(),
+            "bash".into(),
+            "-l".into(),
+        ]);
         let spell = crate::spells::Spell {
             name: format!("shell in {name}"),
             def: crate::spells::SpellDef {
                 cmd: Some(sbx.display().to_string()),
-                args: vec![
-                    "exec".into(),
-                    "-it".into(),
-                    "-w".into(),
-                    cwd.display().to_string(),
-                    name,
-                    "bash".into(),
-                    "-l".into(),
-                ],
+                args,
                 env: Default::default(),
                 description: None,
                 tool: None,
@@ -922,12 +954,30 @@ impl Daemon {
             // Runs sbx: off the runtime.
             ClientMsg::SandboxStatus { req } => blocking(tx, req, move || {
                 let status = crate::sandbox::status();
+                let cloud = crate::cloud::status();
                 Ok(DaemonMsg::SandboxStatus {
                     req,
                     ready: status.is_ok(),
                     note: status.err(),
+                    cloud_ready: cloud.is_ok(),
+                    cloud_note: cloud.err(),
                 })
             }),
+            ClientMsg::TakeCloudCommits { req, session } => {
+                let Some(s) = self.session(&session) else {
+                    return reply(missing(session));
+                };
+                let info = s.info();
+                blocking(tx, req, move || {
+                    anyhow::ensure!(info.cloud, "that session isn't in Docker's cloud");
+                    let cwd = info
+                        .cwd
+                        .ok_or_else(|| anyhow::anyhow!("that session has no folder"))?;
+                    crate::cloud::take_commits(&cwd, &info.id.to_string())
+                        .map_err(anyhow::Error::msg)?;
+                    Ok(DaemonMsg::Done { req })
+                })
+            }
             ClientMsg::ListSpells => reply(DaemonMsg::Spells {
                 req: None,
                 spells: self.spells().infos(),
@@ -975,7 +1025,7 @@ impl Daemon {
                 })
             }
             // A sandbox runs sbx and git first: off the runtime.
-            ClientMsg::Spawn { req, spawn } if spawn.runtime == hex_protocol::Runtime::Sandbox => {
+            ClientMsg::Spawn { req, spawn } if spawn.runtime != hex_protocol::Runtime::Host => {
                 let daemon = self.clone();
                 blocking(tx, req, move || {
                     daemon

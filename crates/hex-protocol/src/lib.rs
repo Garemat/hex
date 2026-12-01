@@ -107,6 +107,9 @@ pub struct SessionInfo {
     /// The Docker sandbox it runs in, if it does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox: Option<String>,
+    /// That sandbox is in Docker's cloud.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cloud: bool,
 }
 
 /// A session stopped at a plan limit.
@@ -745,6 +748,17 @@ pub struct SpawnRequest {
     pub runtime: Runtime,
 }
 
+impl SessionInfo {
+    /// Where it runs.
+    pub fn runtime(&self) -> Runtime {
+        match (&self.sandbox, self.cloud) {
+            (Some(_), true) => Runtime::Cloud,
+            (Some(_), false) => Runtime::Sandbox,
+            (None, _) => Runtime::Host,
+        }
+    }
+}
+
 /// Where a session runs (docs/SANDBOX.md).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -754,6 +768,9 @@ pub enum Runtime {
     Host,
     /// In a Docker sandbox (`sbx`) of its own.
     Sandbox,
+    /// In a sandbox of its own in Docker's cloud (`sbx --cloud`), which
+    /// shares nothing with this machine.
+    Cloud,
 }
 
 /// A document in a pane: a plan or review an agent wrote, which the user
@@ -869,6 +886,13 @@ pub enum ClientMsg {
     },
     /// Kill a running session, or remove an exited one.
     Kill {
+        session: SessionId,
+    },
+    /// Fast-forward a cloud session's worktree here to the commits hex
+    /// brought back from the cloud (`refs/hex/cloud/<session>`). Replies
+    /// `Done`.
+    TakeCloudCommits {
+        req: u64,
         session: SessionId,
     },
     /// Open a shell in `session`'s Docker sandbox, as a session of its own
@@ -1143,12 +1167,17 @@ pub enum DaemonMsg {
     Sessions {
         sessions: Vec<SessionInfo>,
     },
-    /// Reply to `SandboxStatus`: `note` says why not, when not.
+    /// Reply to `SandboxStatus`: `note` says why not, when not; the same
+    /// for Docker's cloud.
     SandboxStatus {
         req: u64,
         ready: bool,
         #[serde(default)]
         note: Option<String>,
+        #[serde(default)]
+        cloud_ready: bool,
+        #[serde(default)]
+        cloud_note: Option<String>,
     },
     Spells {
         /// Set when answering `SaveSpell`.
@@ -1337,6 +1366,7 @@ mod tests {
     fn info() -> SessionInfo {
         SessionInfo {
             sandbox: None,
+            cloud: false,
             id: SessionId::new(),
             spell: "claude".into(),
             title: "claude".into(),

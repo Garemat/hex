@@ -284,6 +284,45 @@ pub fn push_for_sandbox(dir: &Path) {
     push_after_commit(&ctx, false);
 }
 
+/// From the host, for a commit brought back from a cloud sandbox (it's in
+/// `refs/hex/cloud/…`, not checked out): push exactly `commit` to
+/// `branch`'s remote branch, where the repo pushes after a commit (hex's
+/// workflow, or its own hook), unless the branch is protected. No force,
+/// no hooks: nothing from the cloud runs here. Quiet; failures go to hex's
+/// events.
+pub fn push_commit_for_sandbox(dir: &Path, branch: &str, commit: &str) {
+    let git = Git::at(dir);
+    if git.config_bool("hex.workflow") != Some(true) && !crate::setup::pushes_after_commit(&git) {
+        return;
+    }
+    let Some(root) = git.root() else { return };
+    let ctx = Ctx {
+        git: Git::at(&root),
+        root,
+        settings: Settings::load(),
+    };
+    if ctx.is_protected(branch) {
+        return;
+    }
+    let on = ctx
+        .git
+        .config_bool("hex.push")
+        .or(ctx.settings.push_after_commit)
+        .unwrap_or(true);
+    if !on {
+        return;
+    }
+    if let Err(why) = push::push_as(&ctx.git, branch, commit, false, &[], false) {
+        let one = why.lines().next().unwrap_or_default().to_owned();
+        ctx.event(
+            "push",
+            false,
+            format!("push of the cloud's commits failed: {one}"),
+            Some(why),
+        );
+    }
+}
+
 fn push_after_commit(ctx: &Ctx, verify: bool) {
     let on = ctx
         .git

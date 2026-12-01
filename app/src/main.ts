@@ -234,6 +234,12 @@ const app: App = {
     invoke("end_sessions", { sessions: ids }).catch((e) => status(String(e)));
   },
 
+  takeCloudCommits(session) {
+    invoke("take_cloud_commits", { session })
+      .then(() => status("Brought the cloud's commits here"))
+      .catch((e) => status(String(e)));
+  },
+
   sandboxShell(session) {
     invoke<SessionInfo>("sandbox_shell", { session })
       .then((s) => {

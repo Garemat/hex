@@ -36,6 +36,8 @@ export interface App {
   endSessions(ids: string[]): void;
   /** Open a shell in a session's Docker sandbox, beside it. */
   sandboxShell(session: string): void;
+  /** Fast-forward a cloud session's worktree here to its commits. */
+  takeCloudCommits(session: string): void;
   /** Remove a piece of work: its sessions end; its files stay. */
   removeWork(work: string): void;
 }

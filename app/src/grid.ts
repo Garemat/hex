@@ -109,7 +109,9 @@ export function paneHeader(app: App, node: PaneNode, s: SessionInfo): HTMLElemen
     h("div.title", {}, h("span.proj", {}, projectName(s)), h("span.br", {}, sessionLabel(s))),
     h("div.spacer"),
     s.sandbox
-      ? h("span.boxed", { title: `Runs in Docker sandbox ${s.sandbox}: a VM of its own that sees only this project` }, "sandbox")
+      ? s.cloud
+        ? h("span.boxed", { title: `Runs in Docker's cloud (${s.sandbox}); its commits come back to refs/hex/cloud/${s.id}` }, "cloud")
+        : h("span.boxed", { title: `Runs in Docker sandbox ${s.sandbox}: a VM of its own that sees only this project` }, "sandbox")
       : null,
     chip,
     modelChip(s),
@@ -122,6 +124,7 @@ export function paneHeader(app: App, node: PaneNode, s: SessionInfo): HTMLElemen
     openMenu({ x: e.clientX, y: e.clientY }, [
       { label: "Close pane", run: () => app.closePane(node.id) },
       ...(s.sandbox && s.state.kind !== "exited" ? [{ label: "Shell in the sandbox", run: () => app.sandboxShell(s.id) }] : []),
+      ...(s.cloud ? [{ label: "Bring the cloud's commits here", run: () => app.takeCloudCommits(s.id) }] : []),
       ...handoverItems(app, s),
       s.state.kind === "exited"
         ? { label: "Remove session", run: () => app.kill(s.id), danger: true }

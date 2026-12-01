@@ -39,6 +39,8 @@ export interface SessionInfo {
   limit?: LimitStop | null;
   /** The Docker sandbox it runs in, if it does. */
   sandbox?: string | null;
+  /** That sandbox is in Docker's cloud. */
+  cloud?: boolean;
 }
 
 /** A session stopped at a plan limit. */

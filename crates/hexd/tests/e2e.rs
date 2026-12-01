@@ -56,6 +56,11 @@ endpoint = { url = "https://agent.example.test/v1", key_cmd = "printf sk-boxed; 
 cmd = "/bin/sh"
 args = ["-c", "echo x >> .git/config 2>/dev/null && echo config:written || echo config:readonly; ls -A \"$(git rev-parse --git-common-dir)/hooks\" | wc -l | sed 's/^/hooks:/'; echo boxed > boxed.txt; git add boxed.txt; git -c user.email=b@b -c user.name=b commit -qm boxed && echo commit:ok; echo done:boxed; exec cat"]
 
+# Live in Docker's cloud: commits on the branch it was given.
+[spells.livecloud]
+cmd = "/bin/sh"
+args = ["-c", "git --no-pager log -1 --format=had:%s; echo cloud > cloud.txt; git add cloud.txt; git commit -qm 'from the cloud' && echo commit:ok; echo done:cloud; exec cat"]
+
 # Live: the real Claude Code, from its sandbox kit.
 [spells.liveclaude]
 cmd = "claude"
@@ -2753,6 +2758,7 @@ async fn a_session_runs_in_its_own_sandbox() {
             req: 1,
             ready,
             note,
+            ..
         } => {
             assert!(ready, "{note:?}");
             Some(())
@@ -3252,4 +3258,377 @@ async fn live_sandbox_starts_claude_from_its_kit() {
         "{plan}"
     );
     tokio::time::sleep(Duration::from_secs(5)).await;
+}
+
+/// Live in Docker's cloud (`HEX_LIVE_SBX=1`, a Docker Agentic Platform
+/// account; costs a few seconds of compute): the branch goes in as a
+/// bundle, the commit made there comes back into `refs/hex/cloud/<id>`
+/// (not the worktree), hex pushes that exact commit, and the sandbox goes
+/// with the session.
+#[tokio::test]
+#[ignore]
+async fn live_cloud_brings_commits_back_and_cleans_up() {
+    assert!(
+        std::env::var_os("HEX_LIVE_SBX").is_some(),
+        "set HEX_LIVE_SBX=1"
+    );
+    let base = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("live-cloud");
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let d = start_in(tempfile::tempdir_in(&base).unwrap()).await;
+    let (mut r, mut w) = transport::connect_to(&d.addr).await.unwrap();
+    let root = d.dir.as_ref().unwrap().path().to_path_buf();
+    let repo = root.join("project");
+    let remote = root.join("remote.git");
+    std::fs::create_dir_all(&repo).unwrap();
+    let git = |dir: &std::path::Path, args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .args(["-c", "core.hooksPath=/dev/null"])
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    };
+    git(&root, &["init", "-q", "--bare", remote.to_str().unwrap()]);
+    git(&repo, &["init", "-q", "-b", "base"]);
+    git(&repo, &["config", "user.email", "t@t"]);
+    git(&repo, &["config", "user.name", "t"]);
+    git(
+        &repo,
+        &["commit", "-q", "--allow-empty", "-m", "start here"],
+    );
+    git(&repo, &["switch", "-q", "-c", "feat/cloud"]);
+    git(
+        &repo,
+        &["remote", "add", "origin", remote.to_str().unwrap()],
+    );
+    git(&repo, &["config", "hex.workflow", "true"]);
+    let before = git(&repo, &["rev-parse", "HEAD"]);
+
+    send(
+        &mut w,
+        ClientMsg::Spawn {
+            req: 1,
+            spawn: SpawnRequest {
+                spell: "livecloud".into(),
+                cwd: Some(repo.clone()),
+                cols: 100,
+                rows: 30,
+                runtime: hex_protocol::Runtime::Cloud,
+                ..SpawnRequest::default()
+            },
+        },
+    )
+    .await;
+    let info = expect(&mut r, |m| match m {
+        DaemonMsg::Spawned { req: 1, session } => Some(session),
+        DaemonMsg::Error {
+            req: Some(1),
+            message,
+        } => panic!("{message}"),
+        _ => None,
+    })
+    .await;
+    assert!(info.cloud);
+    let name = info.sandbox.clone().unwrap();
+    // Whatever happens, don't leave it running (it's billed).
+    struct Gone(String);
+    impl Drop for Gone {
+        fn drop(&mut self) {
+            // Just stopped, it settles first: retry for a while.
+            let sbx = dirs::home_dir().unwrap().join(".docker/sbx/bin/sbx");
+            for _ in 0..40 {
+                let out = std::process::Command::new(&sbx)
+                    .args(["--cloud", "rm", "--force", &self.0])
+                    .output()
+                    .unwrap();
+                let text = String::from_utf8_lossy(&out.stderr).into_owned()
+                    + &String::from_utf8_lossy(&out.stdout);
+                if out.status.success() || text.contains("not found") {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_secs(5));
+            }
+        }
+    }
+    let _gone = Gone(name.clone());
+    send(&mut w, ClientMsg::Attach { session: info.id }).await;
+    let mut seen = Vec::new();
+    let got = timeout(Duration::from_secs(300), async {
+        loop {
+            let frame = r.next().await.unwrap().unwrap();
+            if let DaemonMsg::Output { session, data } = transport::decode(&frame).unwrap()
+                && session == info.id
+            {
+                seen.extend(data);
+                if String::from_utf8_lossy(&seen).contains("done:cloud") {
+                    break;
+                }
+            }
+        }
+    })
+    .await;
+    let out = String::from_utf8_lossy(&seen).into_owned();
+    let tail: String = out
+        .chars()
+        .rev()
+        .take(1500)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    assert!(got.is_ok(), "no output from the cloud:\n{tail}");
+    assert!(out.contains("had:start here"), "{tail}");
+    assert!(out.contains("commit:ok"), "{tail}");
+
+    // Ending it syncs once more, then stops it.
+    send(&mut w, ClientMsg::Kill { session: info.id }).await;
+    let ours = format!("refs/hex/cloud/{}", info.id);
+    let mut back = String::new();
+    for _ in 0..120 {
+        let o = std::process::Command::new("git")
+            .args(["log", "-1", "--format=%s", &ours])
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+        back = String::from_utf8_lossy(&o.stdout).trim().to_owned();
+        if back == "from the cloud" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    assert_eq!(
+        back, "from the cloud",
+        "the cloud's commit didn't come back"
+    );
+    // Not checked out here; pushed as that exact commit.
+    assert_eq!(git(&repo, &["rev-parse", "HEAD"]), before);
+    assert!(!repo.join("cloud.txt").exists());
+    let tip = git(&repo, &["rev-parse", &ours]);
+    let mut pushed = String::new();
+    for _ in 0..40 {
+        let o = std::process::Command::new("git")
+            .args(["rev-parse", "-q", "--verify", "refs/heads/feat/cloud"])
+            .current_dir(&remote)
+            .output()
+            .unwrap();
+        pushed = String::from_utf8_lossy(&o.stdout).trim().to_owned();
+        if pushed == tip {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    assert_eq!(pushed, tip, "the remote didn't get the cloud's commit");
+
+    // Brought here when asked.
+    send(
+        &mut w,
+        ClientMsg::TakeCloudCommits {
+            req: 2,
+            session: info.id,
+        },
+    )
+    .await;
+    expect(&mut r, |m| match m {
+        DaemonMsg::Done { req: 2 } => Some(()),
+        DaemonMsg::Error {
+            req: Some(2),
+            message,
+        } => panic!("{message}"),
+        _ => None,
+    })
+    .await;
+    assert!(repo.join("cloud.txt").exists());
+
+    // Removed with the session, record and all.
+    send(
+        &mut w,
+        ClientMsg::EndSessions {
+            req: 3,
+            sessions: vec![info.id],
+        },
+    )
+    .await;
+    let sbx = dirs::home_dir().unwrap().join(".docker/sbx/bin/sbx");
+    let mut gone = false;
+    for _ in 0..400 {
+        let o = std::process::Command::new(&sbx)
+            .args(["--cloud", "ls", "--json"])
+            .output()
+            .unwrap();
+        if !String::from_utf8_lossy(&o.stdout).contains(&name)
+            && !root
+                .join(format!("state/sandbox/{name}/sandbox.json"))
+                .exists()
+        {
+            gone = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    assert!(gone, "{name} wasn't removed");
+}
+
+/// Live in Docker's cloud (`HEX_LIVE_SBX=1`; one tiny prompt on the
+/// user's Claude plan): Claude Code answers there, and its transcript
+/// comes back to the session's folder here, where hex finds it.
+#[tokio::test]
+#[ignore]
+async fn live_cloud_claude_transcript_comes_back() {
+    assert!(
+        std::env::var_os("HEX_LIVE_SBX").is_some(),
+        "set HEX_LIVE_SBX=1"
+    );
+    let base = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("live-cloud-claude");
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let d = start_in(tempfile::tempdir_in(&base).unwrap()).await;
+    let (mut r, mut w) = transport::connect_to(&d.addr).await.unwrap();
+    let root = d.dir.as_ref().unwrap().path().to_path_buf();
+    let repo = root.join("project");
+    std::fs::create_dir_all(&repo).unwrap();
+    for args in [
+        vec!["init", "-q", "-b", "work"],
+        vec![
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "user.email=t@t",
+            "-c",
+            "user.name=t",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "a",
+        ],
+    ] {
+        let ok = std::process::Command::new("git")
+            .args(&args)
+            .current_dir(&repo)
+            .status()
+            .unwrap();
+        assert!(ok.success());
+    }
+    send(
+        &mut w,
+        ClientMsg::Spawn {
+            req: 1,
+            spawn: SpawnRequest {
+                spell: "liveclaude".into(),
+                cwd: Some(repo.clone()),
+                cols: 100,
+                rows: 30,
+                prompt: Some("Reply with just: ok".into()),
+                runtime: hex_protocol::Runtime::Cloud,
+                ..SpawnRequest::default()
+            },
+        },
+    )
+    .await;
+    let info = expect(&mut r, |m| match m {
+        DaemonMsg::Spawned { req: 1, session } => Some(session),
+        DaemonMsg::Error {
+            req: Some(1),
+            message,
+        } => panic!("{message}"),
+        _ => None,
+    })
+    .await;
+    let name = info.sandbox.clone().unwrap();
+    struct Gone(String);
+    impl Drop for Gone {
+        fn drop(&mut self) {
+            // Just stopped, it settles first: retry for a while.
+            let sbx = dirs::home_dir().unwrap().join(".docker/sbx/bin/sbx");
+            for _ in 0..40 {
+                let out = std::process::Command::new(&sbx)
+                    .args(["--cloud", "rm", "--force", &self.0])
+                    .output()
+                    .unwrap();
+                let text = String::from_utf8_lossy(&out.stderr).into_owned()
+                    + &String::from_utf8_lossy(&out.stdout);
+                if out.status.success() || text.contains("not found") {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_secs(5));
+            }
+        }
+    }
+    let _gone = Gone(name.clone());
+    // Its turn ends (idle again), then the session ends: one last sync.
+    send(&mut w, ClientMsg::Attach { session: info.id }).await;
+    let mut working = false;
+    let mut seen = Vec::new();
+    let turn = timeout(Duration::from_secs(180), async {
+        loop {
+            let frame = r.next().await.unwrap().unwrap();
+            match transport::decode(&frame).unwrap() {
+                DaemonMsg::SessionUpdated { session } if session.id == info.id => {
+                    match session.state {
+                        AgentState::Working => working = true,
+                        AgentState::Idle if working => break,
+                        _ => {}
+                    }
+                }
+                DaemonMsg::Output { session, data } if session == info.id => seen.extend(data),
+                _ => {}
+            }
+        }
+    })
+    .await;
+    let screen = String::from_utf8_lossy(&seen).into_owned();
+    let tail: String = screen
+        .chars()
+        .rev()
+        .take(2500)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    assert!(
+        turn.is_ok(),
+        "Claude Code didn't finish a turn in the cloud:\n{tail}"
+    );
+    send(&mut w, ClientMsg::Kill { session: info.id }).await;
+    let home = root.join(format!("state/sandbox/{name}/home/.claude/projects"));
+    let mut found = None;
+    for _ in 0..240 {
+        found = std::fs::read_dir(&home)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .flat_map(|d| std::fs::read_dir(d.path()).into_iter().flatten().flatten())
+            .map(|e| e.path())
+            .find(|p| {
+                p.file_name()
+                    .is_some_and(|n| n.to_string_lossy() == format!("{}.jsonl", info.id))
+            });
+        if found.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    let path = found.expect("the transcript didn't come back");
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        text.contains("Reply with just: ok"),
+        "{}",
+        &text[..text.len().min(400)]
+    );
+    send(
+        &mut w,
+        ClientMsg::EndSessions {
+            req: 2,
+            sessions: vec![info.id],
+        },
+    )
+    .await;
+    tokio::time::sleep(Duration::from_secs(20)).await;
 }

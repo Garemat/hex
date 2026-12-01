@@ -49,6 +49,17 @@ impl Tool for Claude {
         Some(".claude/CLAUDE.md")
     }
 
+    fn guest_trust(&self) -> Option<&'static str> {
+        Some(".claude.json")
+    }
+
+    fn trust_in(&self, file: &Path, folder: &Path) -> anyhow::Result<bool> {
+        if !file.exists() {
+            std::fs::write(file, "{}")?;
+        }
+        trust_claude(file, folder)
+    }
+
     fn option(&self, option: Opt) -> Option<&'static [&'static str]> {
         Some(match option {
             Opt::Model => &["--model", "{model}"],

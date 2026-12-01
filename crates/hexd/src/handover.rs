@@ -421,11 +421,7 @@ impl Daemon {
             _ => None,
         };
         let spawn = SpawnRequest {
-            runtime: if info.sandbox.is_some() {
-                hex_protocol::Runtime::Sandbox
-            } else {
-                hex_protocol::Runtime::Host
-            },
+            runtime: info.runtime(),
             spell: info.spell.clone(),
             cwd: info.cwd.clone(),
             cols: 80,

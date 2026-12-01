@@ -109,6 +109,14 @@ impl Tool for Codex {
         Some(".codex/AGENTS.md")
     }
 
+    fn guest_trust(&self) -> Option<&'static str> {
+        Some(".codex/config.toml")
+    }
+
+    fn trust_in(&self, file: &Path, folder: &Path) -> anyhow::Result<bool> {
+        trust_codex(file, folder)
+    }
+
     fn conversations(&self) -> Option<&dyn Conversations> {
         Some(self)
     }

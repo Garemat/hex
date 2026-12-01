@@ -8,6 +8,7 @@ mod activity;
 mod adapters;
 mod approvals;
 mod assistant;
+mod cloud;
 mod daemon;
 mod docs;
 mod gitflow;

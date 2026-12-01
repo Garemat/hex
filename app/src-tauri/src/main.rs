@@ -52,6 +52,7 @@ async fn spawn_session(
             second_opinion,
             runtime: match runtime.as_deref() {
                 Some("sandbox") => hex_protocol::Runtime::Sandbox,
+                Some("cloud") => hex_protocol::Runtime::Cloud,
                 _ => hex_protocol::Runtime::Host,
             },
             ..SpawnRequest::default()
@@ -170,17 +171,20 @@ async fn sandbox_shell(
     client.sandbox_shell(session).await
 }
 
-/// Whether sessions can run in Docker sandboxes here, or why not.
-#[derive(serde::Serialize)]
-struct SandboxStatus {
-    ready: bool,
-    note: Option<String>,
+/// Whether sessions can run in Docker sandboxes (here and in Docker's
+/// cloud), or why not.
+#[tauri::command]
+async fn sandbox_status(client: State<'_, DaemonClient>) -> CmdResult<daemon::SandboxReadiness> {
+    client.sandbox_status().await
 }
 
+/// Bring a cloud session's commits into its worktree here.
 #[tauri::command]
-async fn sandbox_status(client: State<'_, DaemonClient>) -> CmdResult<SandboxStatus> {
-    let (ready, note) = client.sandbox_status().await?;
-    Ok(SandboxStatus { ready, note })
+async fn take_cloud_commits(
+    client: State<'_, DaemonClient>,
+    session: hex_protocol::SessionId,
+) -> CmdResult<()> {
+    client.take_cloud_commits(session).await
 }
 
 /// Create (or find) the worktree for `branch`; returns its folder.
@@ -441,6 +445,7 @@ fn main() {
             create_worktree,
             sandbox_status,
             sandbox_shell,
+            take_cloud_commits,
             system::open_url,
             system::open_path,
             system::reveal_path,

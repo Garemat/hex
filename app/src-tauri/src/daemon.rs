@@ -588,14 +588,39 @@ impl DaemonClient {
     }
 
     /// Whether sessions can run in Docker sandboxes, or why not.
-    pub async fn sandbox_status(&self) -> Result<(bool, Option<String>), String> {
+    pub async fn sandbox_status(&self) -> Result<SandboxReadiness, String> {
         match self
-            .request(Duration::from_secs(15), |req| ClientMsg::SandboxStatus {
+            .request(Duration::from_secs(45), |req| ClientMsg::SandboxStatus {
                 req,
             })
             .await?
         {
-            DaemonMsg::SandboxStatus { ready, note, .. } => Ok((ready, note)),
+            DaemonMsg::SandboxStatus {
+                ready,
+                note,
+                cloud_ready,
+                cloud_note,
+                ..
+            } => Ok(SandboxReadiness {
+                ready,
+                note,
+                cloud_ready,
+                cloud_note,
+            }),
+            other => Err(unexpected(&other)),
+        }
+    }
+
+    /// Bring a cloud session's commits into its worktree here.
+    pub async fn take_cloud_commits(&self, session: SessionId) -> Result<(), String> {
+        match self
+            .request(Duration::from_secs(60), |req| ClientMsg::TakeCloudCommits {
+                req,
+                session,
+            })
+            .await?
+        {
+            DaemonMsg::Done { .. } => Ok(()),
             other => Err(unexpected(&other)),
         }
     }
@@ -911,4 +936,14 @@ pub fn spawn_daemon() -> anyhow::Result<()> {
 
 fn unexpected(msg: &DaemonMsg) -> String {
     format!("unexpected reply from the daemon: {msg:?}")
+}
+
+/// Whether sessions can run in Docker sandboxes, here and in Docker's
+/// cloud, or why not.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct SandboxReadiness {
+    pub ready: bool,
+    pub note: Option<String>,
+    pub cloud_ready: bool,
+    pub cloud_note: Option<String>,
 }

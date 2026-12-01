@@ -150,11 +150,29 @@ pub fn home_for(name: &str) -> Option<PathBuf> {
 /// hex made this sandbox, for this session: written before any `sbx` call,
 /// so a restart can tidy up after a launch cut short.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-struct Record {
-    name: String,
-    session: SessionId,
-    kit: String,
-    created_ms: u64,
+pub(crate) struct Record {
+    pub name: String,
+    pub session: SessionId,
+    pub kit: String,
+    pub created_ms: u64,
+    /// In Docker's cloud.
+    #[serde(default)]
+    pub cloud: bool,
+    /// Cloud: the branch it works on, and the last commit hex brought back.
+    #[serde(default)]
+    pub branch: Option<String>,
+    #[serde(default)]
+    pub imported: Option<String>,
+    /// Cloud: hex synced it when it stopped it (else it stopped by itself,
+    /// and is resumed briefly to sync before removal).
+    #[serde(default)]
+    pub synced: bool,
+    /// Cloud: the folder here (the same path inside) and the tool's
+    /// conversation folders, for syncing without the session.
+    #[serde(default)]
+    pub cwd: Option<PathBuf>,
+    #[serde(default)]
+    pub folders: Vec<PathBuf>,
 }
 
 /// What `hexd sandbox-run` does.
@@ -179,6 +197,12 @@ pub struct Plan {
     /// the agent's home) before the agent starts.
     #[serde(default)]
     pub instructions: Option<(String, String)>,
+    /// In Docker's cloud: what to bring in, since nothing is shared.
+    #[serde(default)]
+    pub cloud: Option<crate::cloud::CloudPlan>,
+    /// The tool, and the file inside where it records trusted folders.
+    #[serde(default)]
+    pub trust: Option<(String, String)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -208,29 +232,61 @@ pub struct Request<'a> {
     /// hex's variables (session id, co-author).
     pub env: Vec<(String, String)>,
     pub size: (u16, u16),
+    /// In Docker's cloud rather than on this machine.
+    pub cloud: bool,
 }
 
 /// Work out the session's sandbox and write its plan.
 pub fn prepare(spell: &Spell, req: Request) -> anyhow::Result<Prepared> {
-    status().map_err(anyhow::Error::msg)?;
+    if req.cloud {
+        crate::cloud::status()
+    } else {
+        status()
+    }
+    .map_err(anyhow::Error::msg)?;
     let cwd =
         dunce::canonicalize(req.cwd).map_err(|e| anyhow::anyhow!("{}: {e}", req.cwd.display()))?;
     let repo = Repo::of(&cwd);
     let root = repo.as_ref().map_or(cwd.clone(), |r| r.root.clone());
     refuse(&root)?;
+    // The cloud starts from a branch's last commit: it needs one.
+    let branch = match (&repo, req.cloud) {
+        (_, false) => None,
+        (None, true) => anyhow::bail!("a cloud session needs a git project"),
+        (Some(_), true) => Some(
+            crate::cloud::branch(&root)
+                .ok_or_else(|| anyhow::anyhow!("a cloud session needs a branch with a commit"))?,
+        ),
+    };
     let name = name_for(&root, req.id);
     let dir = dir_for(&name).ok_or_else(|| anyhow::anyhow!("no state folder"))?;
     private_dir(&dir)?;
     let kit = spell.tool().map_or("shell", |t| t.sandbox_kit()).to_owned();
-    write_record(
-        &dir,
-        &Record {
+    // Coming back: keep what the record knows (the last import).
+    let mut record = read_record(&dir).filter(|r| r.session == req.id && r.kit == kit);
+    if record.is_none() {
+        record = Some(Record {
             name: name.clone(),
             session: req.id,
             kit: kit.clone(),
             created_ms: crate::session::now_ms(),
-        },
-    )?;
+            cloud: req.cloud,
+            branch: branch.clone(),
+            imported: None,
+            synced: false,
+            cwd: None,
+            folders: Vec::new(),
+        });
+    }
+    let mut record = record.unwrap_or_else(|| unreachable!());
+    record.synced = false;
+    write_record(&dir, &record)?;
+    if req.cloud
+        && let Some(ep) = &spell.def.endpoint
+        && guest_url(&ep.url).0.contains(GUEST_HOST)
+    {
+        anyhow::bail!("an endpoint on this machine can't be reached from Docker's cloud");
+    }
 
     // The endpoint: a stand-in for the key shows where the tool wants it.
     let key = spell.endpoint_key()?;
@@ -310,9 +366,7 @@ pub fn prepare(spell: &Spell, req: Request) -> anyhow::Result<Prepared> {
     argv.extend(spec.args.iter().cloned());
     program_files.sort();
     program_files.dedup();
-    for f in program_files {
-        shares.push(format!("{}:ro", f.display()));
-    }
+    let mut folders = Vec::new();
     for rel in spell
         .tool()
         .map(|t| t.guest_folders(&cwd))
@@ -323,11 +377,38 @@ pub fn prepare(spell: &Spell, req: Request) -> anyhow::Result<Prepared> {
         }
         let host = home.join(&rel);
         std::fs::create_dir_all(&host)?;
-        shares.push(format!(
-            "{}:{}",
-            host.display(),
-            Path::new(GUEST_HOME).join(&rel).display()
-        ));
+        folders.push(rel);
+    }
+    let mut cloud = None;
+    if req.cloud {
+        record.cwd = Some(cwd.clone());
+        record.folders = folders.clone();
+        record.branch = branch.clone();
+        write_record(&dir, &record)?;
+        // Nothing is shared: the branch, hex's programs and the
+        // conversation folders are copied in.
+        shares.clear();
+        cloud = Some(crate::cloud::CloudPlan {
+            branch: branch.clone().unwrap_or_default(),
+            identity: crate::cloud::identity(&root),
+            uploads: program_files,
+            folders,
+            allow: rules
+                .iter()
+                .filter_map(|r| r.rsplit_once(':').map(|(h, _)| h.to_owned()))
+                .collect(),
+        });
+    } else {
+        for f in program_files {
+            shares.push(format!("{}:ro", f.display()));
+        }
+        for rel in folders {
+            shares.push(format!(
+                "{}:{}",
+                home.join(&rel).display(),
+                Path::new(GUEST_HOME).join(&rel).display()
+            ));
+        }
     }
 
     // Only what it needs: no variables from this machine, no git
@@ -370,6 +451,10 @@ pub fn prepare(spell: &Spell, req: Request) -> anyhow::Result<Prepared> {
             .tool()
             .and_then(|t| t.guest_instructions())
             .map(|rel| (rel.to_owned(), instructions())),
+        cloud,
+        trust: spell
+            .tool()
+            .and_then(|t| Some((t.id().to_owned(), t.guest_trust()?.to_owned()))),
     };
     let plan_path = dir.join("launch.json");
     write_private(&plan_path, &serde_json::to_vec_pretty(&plan)?)?;
@@ -571,7 +656,11 @@ fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     std::fs::rename(tmp, path)
 }
 
-fn write_record(dir: &Path, record: &Record) -> anyhow::Result<()> {
+pub(crate) fn read_record(dir: &Path) -> Option<Record> {
+    serde_json::from_slice(&std::fs::read(dir.join("sandbox.json")).ok()?).ok()
+}
+
+pub(crate) fn write_record(dir: &Path, record: &Record) -> anyhow::Result<()> {
     write_private(
         &dir.join("sandbox.json"),
         &serde_json::to_vec_pretty(record)?,
@@ -601,12 +690,51 @@ fn sbx_quiet(args: &[&str]) -> Result<(), String> {
     }
 }
 
-/// The session ended: stop its sandbox (its files stay, for a resume).
-/// Blocks; call it off the async runtime.
+fn is_cloud(name: &str) -> bool {
+    dir_for(name)
+        .and_then(|d| read_record(&d))
+        .is_some_and(|r| r.cloud)
+}
+
+/// While a cloud session runs: bring back its commits and transcripts.
+/// Skipped when another sbx step for it is under way. Blocks.
+pub fn sync_running(name: &str) {
+    let l = lock(name);
+    let Some(_g) = l.try_lock() else { return };
+    if let Err(e) = crate::cloud::sync(name, false) {
+        tracing::warn!(sandbox = name, "syncing from the cloud: {e}");
+    }
+}
+
+/// Bring back what a cloud sandbox has, one last time (it's being stopped
+/// or removed). Notes it in the record.
+fn final_sync(name: &str) {
+    if let Err(e) = crate::cloud::sync(name, true) {
+        tracing::warn!(sandbox = name, "last sync from the cloud: {e}");
+        return;
+    }
+    if let Some(dir) = dir_for(name)
+        && let Some(mut r) = read_record(&dir)
+    {
+        r.synced = true;
+        let _ = write_record(&dir, &r);
+    }
+}
+
+/// The session ended: stop its sandbox (its files stay, for a resume); a
+/// cloud one is synced first. Blocks; call it off the async runtime.
 pub fn stop(name: &str) {
     let l = lock(name);
     let _g = l.lock();
-    if let Err(e) = sbx_quiet(&["stop", name])
+    let cloud = is_cloud(name);
+    if cloud {
+        final_sync(name);
+    }
+    let r = match (cloud, sbx()) {
+        (true, Some(sbx)) => crate::cloud::stop(&sbx, name),
+        _ => sbx_quiet(&["stop", name]),
+    };
+    if let Err(e) = r
         && !e.contains("not found")
     {
         tracing::warn!(sandbox = name, "stopping it: {e}");
@@ -614,21 +742,42 @@ pub fn stop(name: &str) {
 }
 
 /// The session was forgotten: remove its sandbox, its secret and hex's
-/// launch files. Its conversation folders stay, like any transcript.
-/// Blocks; call it off the async runtime.
+/// launch files (a cloud one synced first). Its conversation folders stay,
+/// like any transcript. The record stays until removal is confirmed, so a
+/// failed one is retried at the next start. Blocks.
 pub fn remove(name: &str) {
     let l = lock(name);
     let _g = l.lock();
-    if let Err(e) = sbx_quiet(&["rm", "--force", name])
-        && !e.contains("not found")
-    {
-        tracing::warn!(sandbox = name, "removing it: {e}");
+    let removed = if is_cloud(name) {
+        let Some(sbx) = sbx() else { return };
+        let record = dir_for(name).and_then(|d| read_record(&d));
+        // Stopped by hex: already synced. Running, or stopped by itself
+        // (its TTL cap): sync first (this resumes a stopped one briefly).
+        let synced = record.as_ref().is_some_and(|r| r.synced);
+        if !synced && crate::cloud::state(&sbx, name).is_some() {
+            final_sync(name);
+        }
+        crate::cloud::remove(&sbx, name)
+    } else {
+        match sbx_quiet(&["rm", "--force", name]) {
+            Err(e) if !e.contains("not found") => Err(e),
+            _ => Ok(()),
+        }
+    };
+    if let Err(e) = removed {
+        tracing::warn!(
+            sandbox = name,
+            "removing it (will retry at the next start): {e}"
+        );
+        return;
     }
     if let Some(dir) = dir_for(name) {
         for f in ["sandbox.json", "launch.json"] {
             let _ = std::fs::remove_file(dir.join(f));
         }
-        let _ = std::fs::remove_dir_all(dir.join("git"));
+        for d in ["git", "out", "in", "in-t"] {
+            let _ = std::fs::remove_dir_all(dir.join(d));
+        }
     }
 }
 
@@ -744,7 +893,84 @@ pub fn run() -> i32 {
     let Some(sbx) = sbx() else {
         return fail("sbx isn't installed".into());
     };
-    let exists = Command::new(&sbx)
+    let cloud = plan.cloud.is_some();
+    let ready = if cloud {
+        crate::cloud::ready(&sbx, &plan, key.as_deref())
+    } else {
+        ready_here(&sbx, &plan, key.as_deref())
+    };
+    if let Err(e) = ready {
+        return fail(e);
+    }
+    write_instructions(&sbx, &plan, cloud);
+    if let Err(e) = trust_inside(&sbx, &plan, cloud) {
+        eprintln!("hex: couldn't mark the folder trusted inside ({e}); the agent may ask");
+    }
+    exec_agent(&sbx, &plan, cloud)
+}
+
+/// Mark the session's folder trusted in the tool's own file inside, as hex
+/// does here: copied out, changed by the adapter, copied back.
+fn trust_inside(sbx: &Path, plan: &Plan, cloud: bool) -> Result<(), String> {
+    let Some((tool, rel)) = &plan.trust else {
+        return Ok(());
+    };
+    let tool = crate::adapters::get(tool).ok_or("unknown tool")?;
+    let dir = dir_for(&plan.name).ok_or("no state folder")?;
+    let staging = dir.join("trust");
+    let _ = std::fs::remove_dir_all(&staging);
+    std::fs::create_dir_all(&staging).map_err(|e| e.to_string())?;
+    let local = staging.join("file");
+    let guest = Path::new(GUEST_HOME).join(rel);
+    let from = format!("{}:{}", plan.name, guest.display());
+    let quiet = |c: &mut Command| {
+        c.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    };
+    // Not there yet is fine: the adapter starts one.
+    if quiet(sbx_cmd(sbx, cloud).args(["cp", &from, &local.display().to_string()])) {
+        let meta = std::fs::symlink_metadata(&local).map_err(|e| e.to_string())?;
+        if !meta.file_type().is_file() || meta.len() > 16 * 1024 * 1024 {
+            return Err("its settings file isn't a plain file of a sensible size".into());
+        }
+    }
+    if !tool
+        .trust_in(&local, &plan.cwd)
+        .map_err(|e| e.to_string())?
+    {
+        return Ok(());
+    }
+    if let Some(parent) = guest.parent() {
+        quiet(
+            sbx_cmd(sbx, cloud)
+                .args(["exec", &plan.name, "mkdir", "-p"])
+                .arg(parent),
+        );
+    }
+    let ok = quiet(sbx_cmd(sbx, cloud).args(["cp", &local.display().to_string(), &from]));
+    let _ = std::fs::remove_dir_all(&staging);
+    if ok {
+        Ok(())
+    } else {
+        Err("copying it back failed".into())
+    }
+}
+
+/// `sbx`, for Docker's cloud when `cloud`.
+pub(crate) fn sbx_cmd(sbx: &Path, cloud: bool) -> Command {
+    let mut c = Command::new(sbx);
+    if cloud {
+        c.arg("--cloud");
+    }
+    c
+}
+
+/// A local sandbox: create it if needed, its network rules and secret.
+fn ready_here(sbx: &Path, plan: &Plan, key: Option<&str>) -> Result<(), String> {
+    let exists = Command::new(sbx)
         .args(["ls", "--json", "--no-input"])
         .stdin(Stdio::null())
         .output()
@@ -754,18 +980,18 @@ pub fn run() -> i32 {
         .is_some_and(|all| all.iter().any(|s| s["name"] == plan.name.as_str()));
     if !exists {
         println!("hex: creating sandbox {}…", plan.name);
-        let ok = Command::new(&sbx)
+        let ok = Command::new(sbx)
             .args(["create", "--name", &plan.name, &plan.kit])
             .args(&plan.shares)
             .status()
             .is_ok_and(|s| s.success());
         if !ok {
-            return fail(format!("couldn't create sandbox {}", plan.name));
+            return Err(format!("couldn't create sandbox {}", plan.name));
         }
     }
     for rule in &plan.rules {
         // Already there on a restart: fine.
-        let _ = Command::new(&sbx)
+        let _ = Command::new(sbx)
             .args(["policy", "allow", "network", "--sandbox", &plan.name, rule])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -776,14 +1002,14 @@ pub fn run() -> i32 {
         use std::io::Write;
         // Coming back: sbx keeps one secret per variable, so replace it
         // (the key may have changed).
-        let _ = Command::new(&sbx)
+        let _ = Command::new(sbx)
             .args(["secret", "rm", "--sandbox", &plan.name])
             .args(["--placeholder", &s.placeholder, "-f"])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status();
-        let child = Command::new(&sbx)
+        let child = Command::new(sbx)
             .args([
                 "secret",
                 "set-custom",
@@ -809,46 +1035,56 @@ pub fn run() -> i32 {
             wrote && c.wait_with_output().is_ok_and(|o| o.status.success())
         });
         if !ok {
-            return fail("couldn't give the sandbox the endpoint key".into());
+            return Err("couldn't give the sandbox the endpoint key".into());
         }
     }
     // Start it now, so its banner doesn't land in the agent's screen.
-    let _ = Command::new(&sbx)
+    let _ = Command::new(sbx)
         .args(["exec", &plan.name, "true"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
-    // hex's instructions over the kit's (it writes its own only when the
-    // sandbox is made, so this lasts; written each launch for edits).
-    if let Some((rel, text)) = &plan.instructions {
-        use std::io::Write;
-        let wrote = Command::new(&sbx)
-            .args(["exec", "-i", &plan.name, "sh", "-c"])
-            .arg("mkdir -p \"$(dirname \"$HOME/$1\")\" && cat > \"$HOME/$1\"")
-            .args(["hex", rel])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .is_ok_and(|mut c| {
-                let ok = c
-                    .stdin
-                    .take()
-                    .is_some_and(|mut i| i.write_all(text.as_bytes()).is_ok());
-                c.wait().is_ok_and(|s| s.success()) && ok
-            });
-        if !wrote {
-            eprintln!("hex: couldn't replace the sandbox's instructions; the kit's own stay");
-        }
+    Ok(())
+}
+
+/// hex's instructions over the kit's (it writes its own only when the
+/// sandbox is made, so this lasts; written each launch for edits).
+fn write_instructions(sbx: &Path, plan: &Plan, cloud: bool) {
+    let Some((rel, text)) = &plan.instructions else {
+        return;
+    };
+    use std::io::Write;
+    let wrote = sbx_cmd(sbx, cloud)
+        .args(["exec", "-i", &plan.name, "sh", "-c"])
+        .arg("mkdir -p \"$(dirname \"$HOME/$1\")\" && cat > \"$HOME/$1\"")
+        .args(["hex", rel])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .is_ok_and(|mut c| {
+            let ok = c
+                .stdin
+                .take()
+                .is_some_and(|mut i| i.write_all(text.as_bytes()).is_ok());
+            c.wait().is_ok_and(|s| s.success()) && ok
+        });
+    if !wrote {
+        eprintln!("hex: couldn't replace the sandbox's instructions; the kit's own stay");
     }
-    let mut cmd = Command::new(&sbx);
+}
+
+/// Become `sbx exec` for the agent.
+fn exec_agent(sbx: &Path, plan: &Plan, cloud: bool) -> i32 {
+    let mut cmd = sbx_cmd(sbx, cloud);
     cmd.args(["exec", "-it", "-w"]).arg(&plan.cwd);
     for (k, v) in &plan.env {
         cmd.arg("-e").arg(format!("{k}={v}"));
     }
-    // sbx doesn't set the placeholder in a sandbox that already exists.
-    if let Some(s) = &plan.secret {
+    // sbx doesn't set the placeholder in a local sandbox that already
+    // exists (the cloud's is set before create, and sbx sets it).
+    if !cloud && let Some(s) = &plan.secret {
         cmd.arg("-e").arg(format!("{}={}", s.env, s.placeholder));
     }
     cmd.arg("-e")
@@ -869,12 +1105,14 @@ pub fn run() -> i32 {
     {
         use std::os::unix::process::CommandExt;
         let e = cmd.exec();
-        fail(format!("couldn't run sbx: {e}"))
+        eprintln!("hex: couldn't run sbx: {e}");
+        1
     }
     #[cfg(not(unix))]
     {
         let _ = cmd;
-        fail("Docker sandboxes are Linux-only in hex for now".into())
+        eprintln!("hex: Docker sandboxes need Linux or macOS in hex for now");
+        1
     }
 }
 

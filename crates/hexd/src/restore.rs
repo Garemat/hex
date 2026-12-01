@@ -61,11 +61,7 @@ impl Saved {
             effort: options.effort.clone(),
             team: options.team.clone(),
             second_opinion: options.second_opinion,
-            runtime: if info.sandbox.is_some() {
-                hex_protocol::Runtime::Sandbox
-            } else {
-                hex_protocol::Runtime::Host
-            },
+            runtime: info.runtime(),
             sandbox: info.sandbox.clone(),
         }
     }

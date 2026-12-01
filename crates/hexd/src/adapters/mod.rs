@@ -393,6 +393,16 @@ pub trait Tool: Send + Sync {
     fn guest_instructions(&self) -> Option<&'static str> {
         None
     }
+    /// In a sandbox: the file (relative to the agent's home) where it
+    /// records trusted folders, so hex can mark the session's folder as on
+    /// this machine (else it stops at a "do you trust this folder?" screen).
+    fn guest_trust(&self) -> Option<&'static str> {
+        None
+    }
+    /// Mark `folder` trusted in `file` (a copy of the sandbox's).
+    fn trust_in(&self, _file: &Path, _folder: &Path) -> anyhow::Result<bool> {
+        Ok(false)
+    }
     /// Record `folder` (canonical) as trusted, so the tool doesn't ask.
     /// Returns whether it did.
     fn trust(&self, _folder: &Path) -> anyhow::Result<bool> {

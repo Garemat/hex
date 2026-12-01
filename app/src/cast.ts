@@ -69,9 +69,9 @@ export function openCast(app: App, onCast: (s: SessionInfo) => void) {
     /** For a team: a second opinion on its plan (null: ask when it's ready). */
     second: null as boolean | null,
     /** Where it runs: this machine, or a Docker sandbox of its own. */
-    runtime: "host" as "host" | "sandbox",
-    /** Whether sandboxes work here (null: still asking hexd). */
-    sandbox: null as { ready: boolean; note: string | null } | null,
+    runtime: "host" as "host" | "sandbox" | "cloud",
+    /** Whether sandboxes work, here and in Docker's cloud (null: still asking hexd). */
+    sandbox: null as { ready: boolean; note: string | null; cloud_ready: boolean; cloud_note: string | null } | null,
     busy: "",
     error: "",
   };
@@ -306,24 +306,48 @@ export function openCast(app: App, onCast: (s: SessionInfo) => void) {
           : state.folder === null
             ? "Pick a project folder"
             : "";
-    if (why) state.runtime = "host";
+    if (why && state.runtime === "sandbox") state.runtime = "host";
     const boxed = pick("Docker sandbox", why || "A VM of its own; sees only this project", state.runtime === "sandbox", () => {
       state.runtime = "sandbox";
       render();
     }, why || undefined);
     boxed.disabled = !!why;
+    // The cloud starts from a branch's last commit: it needs a git project.
+    const cloudWhy = !state.sandbox
+      ? "Checking…"
+      : !state.sandbox.cloud_ready
+        ? (state.sandbox.cloud_note ?? "Not available")
+        : state.team
+          ? "Teams run on your machine for now"
+          : !state.repo
+            ? "Pick a git project"
+            : "";
+    if (cloudWhy && state.runtime === "cloud") state.runtime = "host";
+    const inCloud = pick(
+      "Docker cloud",
+      cloudWhy || "Its own VM in Docker's cloud; starts from the branch's last commit",
+      state.runtime === "cloud",
+      () => {
+        state.runtime = "cloud";
+        render();
+      },
+      cloudWhy || undefined,
+    );
+    inCloud.disabled = !!cloudWhy;
     runtime.replaceChildren(
       pick("Host", "Your machine", state.runtime === "host", () => {
         state.runtime = "host";
         render();
       }),
       boxed,
+      inCloud,
     );
+    cloudNote.hidden = state.runtime !== "cloud";
 
     error.textContent = state.error;
     error.hidden = !state.error;
     const label = repo?.name ?? (state.folder ? basename(state.folder) : "~");
-    go.textContent = state.busy || `Cast ${state.spell}${state.team ? ` (${state.team} team)` : ""} into ${label}${state.runtime === "sandbox" ? " (sandbox)" : ""}`;
+    go.textContent = state.busy || `Cast ${state.spell}${state.team ? ` (${state.team} team)` : ""} into ${label}${state.runtime === "sandbox" ? " (sandbox)" : state.runtime === "cloud" ? " (cloud)" : ""}`;
     go.disabled = !ready || !!state.busy;
   }
 
@@ -384,9 +408,15 @@ export function openCast(app: App, onCast: (s: SessionInfo) => void) {
   const close = h("button.icon-btn", { type: "button", "aria-label": "Close" }, "×");
   close.addEventListener("click", () => dlg.close());
   const runtime = h("div.chips", { role: "radiogroup", "aria-label": "Runtime" });
-  invoke<{ ready: boolean; note: string | null }>("sandbox_status")
+  // Said every time the cloud is picked: what leaves this machine.
+  const cloudNote = h(
+    "div.preview",
+    { hidden: true },
+    "The branch's history and this session's transcripts go to Docker's cloud. Uncommitted changes don't. Billed per second while it runs; it stops when the session ends.",
+  );
+  invoke<{ ready: boolean; note: string | null; cloud_ready: boolean; cloud_note: string | null }>("sandbox_status")
     .then((s) => (state.sandbox = s))
-    .catch((e) => (state.sandbox = { ready: false, note: String(e) }))
+    .catch((e) => (state.sandbox = { ready: false, note: String(e), cloud_ready: false, cloud_note: String(e) }))
     .finally(render);
   const form = h("form", { method: "dialog" });
   form.append(
@@ -398,7 +428,7 @@ export function openCast(app: App, onCast: (s: SessionInfo) => void) {
       h("fieldset", {}, h("legend", {}, "Branch"), modes, detail),
       h("fieldset", {}, h("legend", {}, "Spell"), spells, routeNote),
       teamSet,
-      h("fieldset", {}, h("legend", {}, "Runtime"), runtime),
+      h("fieldset", {}, h("legend", {}, "Runtime"), runtime, cloudNote),
       error,
     ),
     h("div.cast-foot", {}, h("span.hint", {}, "Opens beside the focused pane · ", h("kbd", {}, "Esc"), " to cancel"), go),
