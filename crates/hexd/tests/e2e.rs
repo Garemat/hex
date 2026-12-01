@@ -61,6 +61,11 @@ args = ["-c", "echo x >> .git/config 2>/dev/null && echo config:written || echo 
 cmd = "/bin/sh"
 args = ["-c", "git --no-pager log -1 --format=had:%s; echo cloud > cloud.txt; git add cloud.txt; git commit -qm 'from the cloud' && echo commit:ok; echo done:cloud; exec cat"]
 
+# Live in Docker's cloud: says it's up, then waits (paused when idle).
+[spells.livepause]
+cmd = "/bin/sh"
+args = ["-c", "echo up:cloud; exec cat"]
+
 # Live: the real Claude Code, from its sandbox kit.
 [spells.liveclaude]
 cmd = "claude"
@@ -3258,6 +3263,176 @@ async fn live_sandbox_starts_claude_from_its_kit() {
         "{plan}"
     );
     tokio::time::sleep(Duration::from_secs(5)).await;
+}
+
+/// Live, in Docker's cloud (billed; micro, about two minutes): an idle
+/// session is paused (its sandbox stopped), and a key brings it back.
+#[tokio::test]
+#[ignore]
+async fn live_cloud_pauses_when_idle_and_a_key_resumes_it() {
+    assert!(
+        std::env::var_os("HEX_LIVE_SBX").is_some(),
+        "set HEX_LIVE_SBX=1"
+    );
+    let base = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("live-pause");
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let d = start_in(tempfile::tempdir_in(&base).unwrap()).await;
+    let root = d.dir.as_ref().unwrap().path().to_path_buf();
+    // Idle for 6 seconds is enough here.
+    let settings = root.join("hex/settings.toml");
+    let mut text = std::fs::read_to_string(&settings).unwrap();
+    text.push_str("\n[sandbox]\ncloud_idle_minutes = 0.1\n");
+    std::fs::write(&settings, text).unwrap();
+    let (mut r, mut w) = transport::connect_to(&d.addr).await.unwrap();
+    let repo = root.join("project");
+    std::fs::create_dir_all(&repo).unwrap();
+    for args in [
+        &["init", "-q", "-b", "work"][..],
+        &[
+            "-c",
+            "user.email=t@t",
+            "-c",
+            "user.name=t",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "start",
+        ],
+    ] {
+        let ok = std::process::Command::new("git")
+            .args(["-c", "core.hooksPath=/dev/null"])
+            .args(args)
+            .current_dir(&repo)
+            .status()
+            .unwrap();
+        assert!(ok.success());
+    }
+    send(
+        &mut w,
+        ClientMsg::Spawn {
+            req: 1,
+            spawn: SpawnRequest {
+                spell: "livepause".into(),
+                cwd: Some(repo.clone()),
+                cols: 100,
+                rows: 30,
+                runtime: hex_protocol::Runtime::Cloud,
+                cloud_size: Some("micro".into()),
+                ..SpawnRequest::default()
+            },
+        },
+    )
+    .await;
+    let info = expect(&mut r, |m| match m {
+        DaemonMsg::Spawned { req: 1, session } => Some(session),
+        DaemonMsg::Error {
+            req: Some(1),
+            message,
+        } => panic!("{message}"),
+        _ => None,
+    })
+    .await;
+    let name = info.sandbox.clone().unwrap();
+    let sbx = dirs::home_dir().unwrap().join(".docker/sbx/bin/sbx");
+    struct Gone(std::path::PathBuf, String);
+    impl Drop for Gone {
+        fn drop(&mut self) {
+            for _ in 0..40 {
+                let out = std::process::Command::new(&self.0)
+                    .args(["--cloud", "rm", "--force", &self.1])
+                    .output()
+                    .unwrap();
+                let text = String::from_utf8_lossy(&out.stderr).into_owned()
+                    + &String::from_utf8_lossy(&out.stdout);
+                if out.status.success() || text.contains("not found") {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_secs(5));
+            }
+        }
+    }
+    let _gone = Gone(sbx.clone(), name.clone());
+    send(&mut w, ClientMsg::Attach { session: info.id }).await;
+    let state = |sbx: &std::path::Path, name: &str| {
+        let out = std::process::Command::new(sbx)
+            .args(["--cloud", "inspect", name, "--format", "json"])
+            .output()
+            .unwrap();
+        serde_json::from_slice::<serde_json::Value>(&out.stdout)
+            .map(|v| v["state"].as_str().unwrap_or_default().to_owned())
+            .unwrap_or_default()
+    };
+    // Up, then paused once idle, with the sandbox stopped.
+    let mut seen = Vec::new();
+    let mut paused = false;
+    let mut states = Vec::new();
+    let waited = timeout(Duration::from_secs(240), async {
+        loop {
+            let frame = r.next().await.unwrap().unwrap();
+            match transport::decode(&frame).unwrap() {
+                DaemonMsg::Output { session, data } if session == info.id => seen.extend(data),
+                DaemonMsg::SessionUpdated { session } if session.id == info.id => {
+                    paused = session.paused;
+                    states.push(format!("{:?} paused={}", session.state, session.paused));
+                }
+                _ => {}
+            }
+            if paused && String::from_utf8_lossy(&seen).contains("Press any key") {
+                break;
+            }
+        }
+    })
+    .await;
+    let out = String::from_utf8_lossy(&seen).into_owned();
+    let tail: String = out
+        .chars()
+        .rev()
+        .take(800)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    assert!(
+        waited.is_ok(),
+        "never paused (sandbox {:?}); updates: {states:?}\n{tail}",
+        state(&sbx, &name)
+    );
+    assert_eq!(out.matches("up:cloud").count(), 1, "{out}");
+    let now = state(&sbx, &name);
+    assert!(now.contains("stop"), "the sandbox is {now:?}");
+
+    // A key: it's back, and the agent started again.
+    send(
+        &mut w,
+        ClientMsg::Input {
+            session: info.id,
+            data: b"x".to_vec(),
+        },
+    )
+    .await;
+    let back = timeout(Duration::from_secs(180), async {
+        loop {
+            let frame = r.next().await.unwrap().unwrap();
+            match transport::decode(&frame).unwrap() {
+                DaemonMsg::Output { session, data } if session == info.id => seen.extend(data),
+                DaemonMsg::SessionUpdated { session } if session.id == info.id => {
+                    paused = session.paused;
+                }
+                _ => {}
+            }
+            if !paused && String::from_utf8_lossy(&seen).matches("up:cloud").count() == 2 {
+                break;
+            }
+        }
+    })
+    .await;
+    let out = String::from_utf8_lossy(&seen).into_owned();
+    assert!(back.is_ok(), "didn't come back:\n{out}");
+    assert_eq!(state(&sbx, &name), "running");
+    send(&mut w, ClientMsg::Kill { session: info.id }).await;
+    // Removing it is the drop's job (it's billed while it runs).
 }
 
 /// Live in Docker's cloud (`HEX_LIVE_SBX=1`, a Docker Agentic Platform

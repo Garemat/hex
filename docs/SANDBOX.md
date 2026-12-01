@@ -567,3 +567,28 @@ Found while building:
   left), so a sandbox whose hexd went away (quit, crash, reboot) stops
   within half an hour rather than two hours. A hexd restart resumes it
   at once, so hex doesn't stop cloud sandboxes on `Shutdown`.
+- **Paused when idle** (added after). A cloud session that has waited on
+  you (idle, or at a question) for `[sandbox] cloud_idle_minutes` (5 by
+  default; 0 never) is synced one last time and its sandbox stopped, so
+  it isn't billed. hexd leaves a `paused` file (holding the
+  conversation's id) in the session's folder before stopping it; `hexd
+  sandbox-run`, which now runs `sbx exec` as a child in the cloud rather
+  than becoming it, sees the file when the exec ends, prints "Press any
+  key to carry on" and waits. The key starts the sandbox again (`exec`
+  resumes a stopped one) and runs the agent with its resume arguments
+  (the plan's `resume_args`, with the conversation's id put in), at the
+  terminal's size now. A tool hex can't resume starts again, without its
+  first prompt. "Quiet" counts from the latest of the state change, the
+  last hook activity, the transcript's last request and the last key
+  typed (for a session with no state, its last output); a working
+  session is never paused. The 30 s sync loop checks, so a pause lands
+  within half a minute of the limit, and syncing skips a paused session
+  (a sync would start it again). The pane's tag reads "cloud · paused".
+  - **Cache.** Pausing doesn't cool the prompt cache, which the provider
+    keeps, not the sandbox; the session carries on with the same
+    conversation, so a pause inside the cache's life still reads from
+    it. hex doesn't shorten the cache to match (Claude on a subscription
+    asks for an hour): a longer cache only saves tokens on a resume.
+  - **hex counts on files, not processes, surviving a stop**: the agent
+    is started again, and anything it left running in the background
+    (a dev server) has to be started again too.

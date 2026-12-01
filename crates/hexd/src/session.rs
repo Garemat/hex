@@ -10,6 +10,7 @@ use hex_protocol::{
 };
 use parking_lot::Mutex;
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
+use std::sync::atomic::Ordering;
 use std::{
     io::{self, Read, Write},
     sync::Arc,
@@ -64,6 +65,12 @@ pub struct Session {
     cloud: bool,
     /// For a sandbox: the commit its checkout was on when last looked at.
     head: Mutex<Option<String>>,
+    /// When something was last typed into it, or it last printed (Unix
+    /// ms), for pausing an idle cloud session.
+    last_input_ms: std::sync::atomic::AtomicU64,
+    last_output_ms: std::sync::atomic::AtomicU64,
+    /// Its cloud sandbox is being paused.
+    pausing: std::sync::atomic::AtomicBool,
 }
 
 /// Which session a spawn creates: a new one, or one coming back after a
@@ -193,6 +200,7 @@ impl Session {
         let info = SessionInfo {
             sandbox: sandbox.as_ref().map(|(name, _)| name.clone()),
             cloud: cloud && sandbox.is_some(),
+            paused: false,
             id,
             spell: spell.name.clone(),
             title: spell.name.clone(),
@@ -241,6 +249,9 @@ impl Session {
             cloud: cloud && sandbox.is_some(),
             sandbox,
             head: Mutex::default(),
+            last_input_ms: now.into(),
+            last_output_ms: now.into(),
+            pausing: Default::default(),
         });
 
         let s = session.clone();
@@ -295,6 +306,7 @@ impl Session {
                         screen.feed(&chunk);
                         let _ = self.output.send(chunk);
                     }
+                    self.last_output_ms.store(now_ms(), Ordering::Relaxed);
                     self.note_output(n);
                 }
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
@@ -527,6 +539,18 @@ impl Session {
 
     pub fn write(&self, data: &[u8]) -> io::Result<()> {
         self.activity.lock().input(std::time::Instant::now());
+        self.last_input_ms.store(now_ms(), Ordering::Relaxed);
+        // Paused: this key starts its sandbox again (`hexd sandbox-run`
+        // waits for it).
+        let resumed = {
+            let mut info = self.info.lock();
+            std::mem::replace(&mut info.paused, false)
+        };
+        if resumed {
+            let _ = self.events.send(DaemonMsg::SessionUpdated {
+                session: self.info(),
+            });
+        }
         let mut w = self.writer.lock();
         w.write_all(data)?;
         w.flush()
@@ -595,12 +619,68 @@ impl Session {
     /// A running cloud session: bring back its commits and transcripts.
     /// Blocks (sbx, git); call it off the async runtime.
     pub fn sync_cloud(&self) {
-        if !self.cloud || self.is_exited() {
+        if !self.cloud || self.is_exited() || self.is_paused() {
             return;
         }
         if let Some((name, _)) = &self.sandbox {
             crate::sandbox::sync_running(name);
         }
+    }
+
+    /// A cloud session that has sat idle for `limit_ms` (waiting on you, or
+    /// no sign of work): bring back what it has and stop its sandbox until
+    /// a key is typed. Blocks. `true` when it paused.
+    pub fn pause_if_idle(&self, limit_ms: u64) -> bool {
+        let Some(name) = self.cloud_sandbox().map(str::to_owned) else {
+            return false;
+        };
+        let info = self.info();
+        let quiet_since = match info.state {
+            AgentState::Idle | AgentState::NeedsAttention { .. } => info.state_since_ms,
+            // No state from it: its own output is the only sign of work.
+            AgentState::Untracked => self.last_output_ms.load(Ordering::Relaxed),
+            AgentState::Starting | AgentState::Working | AgentState::Exited { .. } => {
+                return false;
+            }
+        };
+        let quiet_since = [
+            quiet_since,
+            info.last_activity_ms.unwrap_or(0),
+            info.usage.as_ref().map_or(0, |u| u.last_request_ms),
+            self.last_input_ms.load(Ordering::Relaxed),
+        ]
+        .into_iter()
+        .max()
+        .unwrap_or(0);
+        if info.paused || now_ms().saturating_sub(quiet_since) < limit_ms {
+            return false;
+        }
+        if self.pausing.swap(true, Ordering::SeqCst) {
+            return false;
+        }
+        tracing::info!(id = %info.id, sandbox = %name, "pausing an idle cloud session");
+        let r = crate::sandbox::pause(&name, info.agent_session_id.as_deref());
+        self.pausing.store(false, Ordering::SeqCst);
+        if let Err(e) = r {
+            tracing::warn!(sandbox = %name, "pausing it: {e}");
+            return false;
+        }
+        {
+            let mut i = self.info.lock();
+            if matches!(i.state, AgentState::Exited { .. }) {
+                return false;
+            }
+            i.paused = true;
+        }
+        let _ = self.events.send(DaemonMsg::SessionUpdated {
+            session: self.info(),
+        });
+        true
+    }
+
+    /// Paused while idle (its cloud sandbox stopped).
+    pub fn is_paused(&self) -> bool {
+        self.pausing.load(Ordering::SeqCst) || self.info.lock().paused
     }
 
     /// Its cloud sandbox's name, for a cloud session.

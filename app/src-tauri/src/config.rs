@@ -550,12 +550,16 @@ pub struct SandboxSettings {
     /// The size a cloud session starts at when the spell names none:
     /// micro, small, medium, large or xl.
     pub cloud_size: String,
+    /// Minutes a cloud session sits idle before hex pauses it (stops its
+    /// sandbox until a key is typed); 0 never.
+    pub cloud_idle_minutes: u32,
 }
 
 impl Default for SandboxSettings {
     fn default() -> Self {
         Self {
             cloud_size: "small".into(),
+            cloud_idle_minutes: 5,
         }
     }
 }

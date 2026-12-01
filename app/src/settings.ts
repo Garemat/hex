@@ -3,7 +3,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { type AgentDef, type AgentInfo, agents as agentList, loadAgents, onAgents, saveAgent } from "./agents";
-import { type AssistantSettings, CLOUD_SIZES, config, DEFAULT_ROUTES, type Route, type GestureId, isLinux, isMac, type Nav, onConfigChange, type Provider, updateSettings } from "./config";
+import { type AssistantSettings, CLOUD_IDLE, CLOUD_SIZES, config, DEFAULT_ROUTES, type Route, type GestureId, isLinux, isMac, type Nav, onConfigChange, type Provider, updateSettings } from "./config";
 import { allEfforts, loadProviders, modelSelect, onProviders, provider as providerOf, providerLabel, providers } from "./catalog";
 import { ACTIONS, type Action, comboOf, conflicts, defaults, pretty } from "./keys";
 import { h, tilde, toast } from "./ui";
@@ -720,6 +720,11 @@ function agentsSection(): HTMLElement[] {
         "Size",
         "What a cloud session starts at, unless its spell sets cloud_size or you pick another when casting. Billed per second by size while it runs; fixed for the session's life",
         select(config.settings.sandbox?.cloud_size ?? "small", CLOUD_SIZES, "Docker cloud size", (v) => save((s) => (s.sandbox = { ...s.sandbox, cloud_size: v }))),
+      ),
+      row(
+        "Pause when idle",
+        "A cloud session waiting on you this long has its sandbox stopped, so it isn't billed; the next key you type starts it again and carries on the conversation. Pausing doesn't touch the prompt cache, which is kept by the provider",
+        select(String(config.settings.sandbox?.cloud_idle_minutes ?? 5), CLOUD_IDLE, "Pause an idle cloud session after", (v) => save((s) => (s.sandbox = { ...s.sandbox, cloud_idle_minutes: Number(v) }))),
       ),
     ),
     h(

@@ -409,6 +409,11 @@ Design and reasons: docs/SANDBOX.md.
   large (8, 16) or xl (16, 32), billed per second by size. The cast
   dialog picks it; the default comes from the spell's `cloud_size`, else
   Settings → Agents → Docker cloud (small). Fixed for the session's life.
+- **Paused when idle**: a cloud session waiting on you for 5 minutes
+  (Settings → Agents → Docker cloud → Pause when idle) is synced and its
+  sandbox stopped, so it isn't billed; the pane shows "cloud · paused"
+  and the next key you type starts it again and carries on the same
+  conversation.
 - Sign in once per tool and every sandbox has it: Claude Code with
   `/login` in its first sandboxed session, Codex with
   `sbx secret set openai --oauth` (its own `/login` stays in one sandbox).

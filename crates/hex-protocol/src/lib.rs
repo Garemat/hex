@@ -110,6 +110,10 @@ pub struct SessionInfo {
     /// That sandbox is in Docker's cloud.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cloud: bool,
+    /// Its cloud sandbox is stopped while it sits idle (not billed); a key
+    /// typed into it starts it again and continues the conversation.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub paused: bool,
 }
 
 /// A session stopped at a plan limit.
@@ -1374,6 +1378,7 @@ mod tests {
         SessionInfo {
             sandbox: None,
             cloud: false,
+            paused: false,
             id: SessionId::new(),
             spell: "claude".into(),
             title: "claude".into(),

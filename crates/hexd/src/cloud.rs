@@ -64,6 +64,16 @@ pub fn size(asked: Option<&str>, spell: Option<&str>) -> Result<String, String> 
     }
 }
 
+/// How long a cloud session sits idle before hex pauses it (stops its
+/// sandbox until a key is typed): settings' `[sandbox] cloud_idle_minutes`,
+/// else 5; 0 never pauses.
+pub fn idle_limit_ms() -> Option<u64> {
+    let minutes = crate::approvals::setting_value(&["sandbox", "cloud_idle_minutes"])
+        .and_then(|v| v.as_float().or_else(|| v.as_integer().map(|i| i as f64)))
+        .unwrap_or(5.0);
+    (minutes > 0.0).then_some((minutes * 60_000.0) as u64)
+}
+
 /// What a cloud session needs brought in.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CloudPlan {
@@ -195,8 +205,22 @@ pub fn ready(sbx: &Path, plan: &Plan, key: Option<&str>) -> Result<(), String> {
     let name = &plan.name;
     if state(sbx, name).is_some() {
         println!("hex: resuming cloud sandbox {name}…");
-        exec(sbx, name, "true", &[], 120).map_err(|e| format!("couldn't resume {name}: {e}"))?;
-        return Ok(());
+        // Just paused, it may still be stopping: sbx says to retry.
+        let deadline = Instant::now() + Duration::from_secs(180);
+        loop {
+            match exec(sbx, name, "true", &[], 120) {
+                Ok(_) => return Ok(()),
+                Err(e)
+                    if (e.contains("stopping")
+                        || e.contains("hibernating")
+                        || e.contains("retry"))
+                        && Instant::now() < deadline =>
+                {
+                    std::thread::sleep(Duration::from_secs(3));
+                }
+                Err(e) => return Err(format!("couldn't resume {name}: {e}")),
+            }
+        }
     }
     // The key first: a cloud secret only reaches a sandbox created after
     // it, and sbx sets its placeholder there.

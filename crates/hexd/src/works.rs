@@ -215,6 +215,7 @@ mod tests {
         SessionInfo {
             sandbox: None,
             cloud: false,
+            paused: false,
             id: SessionId::new(),
             spell: "claude".into(),
             title: "claude".into(),

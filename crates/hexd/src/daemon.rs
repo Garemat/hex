@@ -360,12 +360,17 @@ impl Daemon {
                 .filter(|s| s.cloud_sandbox().is_some() && !s.is_exited())
                 .cloned()
                 .collect();
+            let idle = crate::cloud::idle_limit_ms();
             for s in clouds {
                 let events = self.events.clone();
                 tokio::task::spawn_blocking(move || {
                     s.sync_cloud();
                     if s.refresh_usage(&[]) {
                         let _ = events.send(DaemonMsg::SessionUpdated { session: s.info() });
+                    }
+                    // Sat idle long enough: stop it until a key is typed.
+                    if let Some(limit) = idle {
+                        s.pause_if_idle(limit);
                     }
                 });
             }

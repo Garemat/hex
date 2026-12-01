@@ -110,7 +110,9 @@ export function paneHeader(app: App, node: PaneNode, s: SessionInfo): HTMLElemen
     h("div.spacer"),
     s.sandbox
       ? s.cloud
-        ? h("span.boxed", { title: `Runs in Docker's cloud (${s.sandbox}); its commits come back to refs/hex/cloud/${s.id}` }, "cloud")
+        ? s.paused
+          ? h("span.boxed.paused", { title: `Paused while idle: its cloud sandbox (${s.sandbox}) is stopped and not billed. Type in the pane to carry on` }, "cloud · paused")
+          : h("span.boxed", { title: `Runs in Docker's cloud (${s.sandbox}); its commits come back to refs/hex/cloud/${s.id}` }, "cloud")
         : h("span.boxed", { title: `Runs in Docker sandbox ${s.sandbox}: a VM of its own that sees only this project` }, "sandbox")
       : null,
     chip,

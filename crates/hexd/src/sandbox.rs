@@ -206,7 +206,14 @@ pub struct Plan {
     /// The tool, and the file inside where it records trusted folders.
     #[serde(default)]
     pub trust: Option<(String, String)>,
+    /// Cloud: the agent's arguments to carry on after a pause, with
+    /// [`CONVERSATION`] for its conversation's id (`None`: start it again).
+    #[serde(default)]
+    pub resume_args: Option<Vec<String>>,
 }
+
+/// Stands for the conversation's id in [`Plan::resume_args`].
+pub const CONVERSATION: &str = "{hex-conversation}";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Secret {
@@ -291,6 +298,7 @@ pub fn prepare(spell: &Spell, req: Request) -> anyhow::Result<Prepared> {
     let mut record = record.unwrap_or_else(|| unreachable!());
     record.synced = false;
     write_record(&dir, &record)?;
+    let _ = std::fs::remove_file(dir.join(PAUSED));
     if req.cloud
         && let Some(ep) = &spell.def.endpoint
         && guest_url(&ep.url).0.contains(GUEST_HOST)
@@ -317,6 +325,34 @@ pub fn prepare(spell: &Spell, req: Request) -> anyhow::Result<Prepared> {
             "this tool takes the endpoint key as an argument, which would put it inside the sandbox"
         );
     }
+    // After an idle pause (cloud): the same agent, carrying on with its
+    // conversation where the tool can, without the first prompt again.
+    let again = Options {
+        prompt: None,
+        ..req.options.clone()
+    };
+    let resume_args = match spell.resume() {
+        crate::spells::Resume::Native => {
+            spell
+                .launch_spec(
+                    Launch::Resume { id: CONVERSATION },
+                    &again,
+                    key.as_ref().map(|_| KEY_STAND_IN),
+                    |url| guest_url(url).0,
+                )?
+                .args
+        }
+        _ => {
+            spell
+                .launch_spec(
+                    req.launch,
+                    &again,
+                    key.as_ref().map(|_| KEY_STAND_IN),
+                    |url| guest_url(url).0,
+                )?
+                .args
+        }
+    };
     let secret_env: Vec<String> = spec
         .env
         .iter()
@@ -473,6 +509,7 @@ pub fn prepare(spell: &Spell, req: Request) -> anyhow::Result<Prepared> {
         trust: spell
             .tool()
             .and_then(|t| Some((t.id().to_owned(), t.guest_trust()?.to_owned()))),
+        resume_args: req.cloud.then_some(resume_args),
     };
     let plan_path = dir.join("launch.json");
     write_private(&plan_path, &serde_json::to_vec_pretty(&plan)?)?;
@@ -739,13 +776,48 @@ fn final_sync(name: &str) {
     }
 }
 
+/// A cloud session sat idle: bring back what it has, then leave word for
+/// its `hexd sandbox-run` to end its exec and stop the sandbox (an
+/// attached exec would start it again), wait for a key and carry on with
+/// `conversation`. Blocks until the sandbox is stopped.
+pub fn pause(name: &str, conversation: Option<&str>) -> Result<(), String> {
+    let l = lock(name);
+    let _g = l.lock();
+    let dir = dir_for(name).ok_or("no state folder")?;
+    let sbx = sbx().ok_or("sbx isn't installed")?;
+    final_sync(name);
+    write_private(
+        &dir.join(PAUSED),
+        conversation.unwrap_or_default().as_bytes(),
+    )
+    .map_err(|e| e.to_string())?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    while std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        // "stopping" first, then "stopped".
+        if crate::cloud::state(&sbx, name)
+            .is_some_and(|s| s.contains("stop") && !s.contains("stopping"))
+        {
+            return Ok(());
+        }
+    }
+    Err("it didn't stop within two minutes".into())
+}
+
 /// The session ended: stop its sandbox (its files stay, for a resume); a
-/// cloud one is synced first. Blocks; call it off the async runtime.
+/// cloud one is synced first (unless it already was, paused). Blocks; call
+/// it off the async runtime.
 pub fn stop(name: &str) {
     let l = lock(name);
     let _g = l.lock();
     let cloud = is_cloud(name);
-    if cloud {
+    if let Some(dir) = dir_for(name) {
+        let _ = std::fs::remove_file(dir.join(PAUSED));
+    }
+    let synced = dir_for(name)
+        .and_then(|d| read_record(&d))
+        .is_some_and(|r| r.synced);
+    if cloud && !synced {
         final_sync(name);
     }
     let r = match (cloud, sbx()) {
@@ -924,7 +996,116 @@ pub fn run() -> i32 {
     if let Err(e) = trust_inside(&sbx, &plan, cloud) {
         eprintln!("hex: couldn't mark the folder trusted inside ({e}); the agent may ask");
     }
-    exec_agent(&sbx, &plan, cloud)
+    if !cloud {
+        return exec_agent(&sbx, &plan);
+    }
+    // In the cloud, hexd may stop the sandbox while the session sits idle
+    // (`pause`): then wait here for a key, start it again and carry on.
+    let marker = dir_for(&plan.name).map(|d| d.join(PAUSED));
+    let mut args = plan.argv.clone();
+    let mut size = (plan.cols, plan.rows);
+    loop {
+        let mut child = match agent_cmd(&sbx, &plan, true, size, &args).spawn() {
+            Ok(c) => c,
+            Err(e) => return fail(format!("couldn't run sbx: {e}")),
+        };
+        // An attached `sbx exec` starts a stopped sandbox again, so the
+        // exec ends here first, then the sandbox stops.
+        let conversation = loop {
+            if let Ok(Some(st)) = child.try_wait() {
+                return st.code().unwrap_or(1);
+            }
+            if let Some(c) = marker
+                .as_deref()
+                .and_then(|m| std::fs::read_to_string(m).ok())
+            {
+                let _ = child.kill();
+                let _ = child.wait();
+                if let Err(e) = crate::cloud::stop(&sbx, &plan.name) {
+                    eprintln!("hex: couldn't stop the cloud sandbox ({e})");
+                }
+                break c;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        };
+        print!(
+            "\r\n\x1b[2mhex: paused while idle; the cloud sandbox is stopped and not billed.\x1b[0m\r\n\
+             Press any key to carry on.\r\n"
+        );
+        let _ = std::io::Write::flush(&mut std::io::stdout());
+        if !wait_for_key() {
+            return 0;
+        }
+        if let Some(m) = &marker {
+            let _ = std::fs::remove_file(m);
+        }
+        if let Err(e) = crate::cloud::ready(&sbx, &plan, key.as_deref()) {
+            return fail(e);
+        }
+        if let Some(dir) = dir_for(&plan.name)
+            && let Some(mut r) = read_record(&dir)
+        {
+            r.synced = false;
+            let _ = write_record(&dir, &r);
+        }
+        args = resumed_argv(&plan, conversation.trim());
+        size = terminal_size().unwrap_or(size);
+    }
+}
+
+/// Written (with the conversation's id) while hexd pauses a cloud session.
+const PAUSED: &str = "paused";
+
+/// The agent again after a pause: carrying on with its conversation where
+/// hex knows it, else started as it first was (without its first prompt).
+fn resumed_argv(plan: &Plan, conversation: &str) -> Vec<String> {
+    let Some(args) = &plan.resume_args else {
+        return plan.argv.clone();
+    };
+    let wants_id = args.iter().any(|a| a.contains(CONVERSATION));
+    if wants_id && conversation.is_empty() {
+        return plan.argv.clone();
+    }
+    let mut argv: Vec<String> = plan.argv.iter().take(1).cloned().collect();
+    argv.extend(args.iter().map(|a| a.replace(CONVERSATION, conversation)));
+    argv
+}
+
+/// Wait for one key on the terminal; `false` when input has ended.
+fn wait_for_key() -> bool {
+    use std::io::Read;
+    let stty = |args: &[&str]| {
+        Command::new("stty")
+            .args(args)
+            .stdin(Stdio::inherit())
+            .stderr(Stdio::null())
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+    };
+    let saved = stty(&["-g"]);
+    stty(&["-icanon", "-echo", "min", "1"]);
+    let mut b = [0u8; 1];
+    let got = std::io::stdin().read(&mut b).is_ok_and(|n| n == 1);
+    if let Some(s) = saved {
+        stty(&[&s]);
+    }
+    got
+}
+
+/// The terminal's size now (it may have changed while paused).
+fn terminal_size() -> Option<(u16, u16)> {
+    let out = Command::new("stty")
+        .arg("size")
+        .stdin(Stdio::inherit())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut it = text.split_whitespace().map(|n| n.parse::<u16>().ok());
+    let (rows, cols) = (it.next()??, it.next()??);
+    (rows > 0 && cols > 0).then_some((cols, rows))
 }
 
 /// Mark the session's folder trusted in the tool's own file inside, as hex
@@ -1094,7 +1275,25 @@ fn write_instructions(sbx: &Path, plan: &Plan, cloud: bool) {
 }
 
 /// Become `sbx exec` for the agent.
-fn exec_agent(sbx: &Path, plan: &Plan, cloud: bool) -> i32 {
+fn exec_agent(sbx: &Path, plan: &Plan) -> i32 {
+    let mut cmd = agent_cmd(sbx, plan, false, (plan.cols, plan.rows), &plan.argv);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        let e = cmd.exec();
+        eprintln!("hex: couldn't run sbx: {e}");
+        1
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = cmd;
+        eprintln!("hex: Docker sandboxes need Linux or macOS in hex for now");
+        1
+    }
+}
+
+/// `sbx exec` for the agent: `argv` in the session's folder, at `size`.
+fn agent_cmd(sbx: &Path, plan: &Plan, cloud: bool, size: (u16, u16), argv: &[String]) -> Command {
     let mut cmd = sbx_cmd(sbx, cloud);
     cmd.args(["exec", "-it", "-w"]).arg(&plan.cwd);
     for (k, v) in &plan.env {
@@ -1117,21 +1316,9 @@ fn exec_agent(sbx: &Path, plan: &Plan, cloud: bool) -> i32 {
          stty cols \"$1\" rows \"$2\" 2>/dev/null; shift 2; exec \"$@\"",
         "hex",
     ]);
-    cmd.arg(plan.cols.to_string()).arg(plan.rows.to_string());
-    cmd.args(&plan.argv);
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        let e = cmd.exec();
-        eprintln!("hex: couldn't run sbx: {e}");
-        1
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = cmd;
-        eprintln!("hex: Docker sandboxes need Linux or macOS in hex for now");
-        1
-    }
+    cmd.arg(size.0.to_string()).arg(size.1.to_string());
+    cmd.args(argv);
+    cmd
 }
 
 #[cfg(test)]
@@ -1181,6 +1368,37 @@ mod tests {
         assert_eq!(got[0].id, "network:abc");
         assert_eq!(got[0].title, "pypi.org:443");
         assert!(parse_pending(b"not json").is_empty());
+    }
+
+    #[test]
+    fn a_paused_session_carries_on_with_its_conversation() {
+        let mut plan = Plan {
+            name: "hex-p-1".into(),
+            kit: "claude".into(),
+            shares: vec![],
+            rules: vec![],
+            secret: None,
+            cwd: "/w".into(),
+            env: vec![],
+            unset: vec![],
+            argv: vec![
+                "claude".into(),
+                "--session-id".into(),
+                "abc".into(),
+                "fix it".into(),
+            ],
+            cols: 80,
+            rows: 24,
+            instructions: None,
+            cloud: None,
+            trust: None,
+            resume_args: Some(vec!["--resume".into(), CONVERSATION.into()]),
+        };
+        assert_eq!(resumed_argv(&plan, "abc"), ["claude", "--resume", "abc"]);
+        // No id known: started as it first was.
+        assert_eq!(resumed_argv(&plan, ""), plan.argv);
+        plan.resume_args = None;
+        assert_eq!(resumed_argv(&plan, "abc"), plan.argv);
     }
 
     #[test]

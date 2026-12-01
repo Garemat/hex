@@ -41,6 +41,8 @@ export interface SessionInfo {
   sandbox?: string | null;
   /** That sandbox is in Docker's cloud. */
   cloud?: boolean;
+  /** Its cloud sandbox is stopped while it sits idle; a key carries on. */
+  paused?: boolean;
 }
 
 /** A session stopped at a plan limit. */
