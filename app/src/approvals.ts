@@ -97,7 +97,11 @@ export function showApproval(a: Approval) {
   cards.set(a.id, card);
   if (inline(a, card)) card.classList.add("inline");
   else host().append(card);
-  allow.focus();
+  // Only when nothing else has focus: taking it from a terminal or a box
+  // you're typing in would lose what you type, or let an Enter meant for
+  // them answer the card.
+  const at = document.activeElement;
+  if (!at || at === document.body) allow.focus({ preventScroll: true });
 }
 
 export function resolveApproval(id: number) {
