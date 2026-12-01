@@ -18,10 +18,13 @@ use std::{
 };
 
 /// How long a cloud sandbox lives without hex extending it; it stops (not
-/// deleted) when it lapses, so nothing in it is lost.
-const TTL: &str = "2h";
-/// Extend the TTL when less than this is left (seconds).
-const TTL_LOW: u64 = 20 * 60;
+/// deleted) when it lapses, so nothing in it is lost. Short, so one hexd
+/// can't extend (it quit, crashed, the machine went down) isn't billed
+/// for long.
+const TTL: &str = "30m";
+/// Extend the TTL by this much when less than [`TTL_LOW`] is left.
+const TTL_MORE: &str = "+30m";
+const TTL_LOW: u64 = 15 * 60;
 /// The most hex copies out at once (a bundle, a transcript folder).
 const MAX_COPY: u64 = 512 * 1024 * 1024;
 /// Where hex keeps its files inside.
@@ -590,7 +593,7 @@ fn keep_alive(sbx: &Path, name: &str) {
     let left = v["expires_in_seconds"].as_u64().unwrap_or(u64::MAX);
     let room = v["max_remaining_seconds"].as_u64().unwrap_or(0);
     if left < TTL_LOW && room > left && !v["stopped"].as_bool().unwrap_or(false) {
-        let _ = cloud(sbx, &["ttl", "+1h", name], 30);
+        let _ = cloud(sbx, &["ttl", TTL_MORE, name], 30);
     }
 }
 

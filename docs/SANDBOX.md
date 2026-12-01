@@ -563,3 +563,7 @@ Found while building:
   passed as `--cpus`/`--memory` and kept in the record, so a session
   coming back to a new sandbox keeps its size. Checked live (micro: 1
   vCPU, 2 GiB).
+- **TTL 30 minutes**, extended by 30 while hexd runs (when under 15 are
+  left), so a sandbox whose hexd went away (quit, crash, reboot) stops
+  within half an hour rather than two hours. A hexd restart resumes it
+  at once, so hex doesn't stop cloud sandboxes on `Shutdown`.

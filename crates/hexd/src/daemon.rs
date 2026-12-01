@@ -948,6 +948,9 @@ impl Daemon {
                 tracing::info!("shutting down on request");
                 // Record every session as live so the next hexd restores them.
                 self.save_manifest();
+                // Cloud sessions keep running (a restart resumes them at
+                // once); if no hexd comes back, their 30-minute TTL, which
+                // only a running hexd extends, stops them.
                 std::process::exit(0);
             }
             ClientMsg::ListSessions => reply(DaemonMsg::Sessions {
