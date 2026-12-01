@@ -380,7 +380,8 @@ pane header says **sandbox**. Design and reasons: docs/SANDBOX.md.
   `.git`), with git's config and hooks covered by read-only copies, so
   nothing inside can make git on your machine run a program.
 - The agent commits inside; hex pushes the commit from your machine (with
-  hex's git workflow on). Opening a PR happens on your machine too.
+  hex's git workflow on, or where the repo's own post-commit hook pushes
+  after each commit). Opening a PR happens on your machine too.
 - An endpoint key stays in sbx's store: the agent sees a placeholder that
   sbx swaps for the key on its way out. An endpoint on your machine
   (`localhost`) is reached as `host.docker.internal`, without a key.

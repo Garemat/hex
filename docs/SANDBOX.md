@@ -395,10 +395,10 @@ Differences from the design, found while building:
   key in a sandbox.
 - **localhost rules** are added without asking: the endpoint is the
   spell's own, which the user set up.
-- **Pushing after a commit** happens only where hex's git workflow is on
-  for the repo (it's hex-git's step, run from the host without the
-  repo's hooks). A repo that relies on its own post-commit hook to push
-  gets no push from a sandbox.
+- **Pushing after a commit** happens where hex's git workflow is on for
+  the repo, or where the repo's own post-commit hook pushes after each
+  commit (a template auto-push, which doesn't run inside). Either way
+  it's hex-git's push step, run from the host without the repo's hooks.
 - **Publishing** from inside a sandbox (`hex-git pr`) says to publish
   from the host. Host-side publishing of a sandbox's branch still runs
   the push checks on the host; running them through `sbx exec` is left

@@ -55,6 +55,18 @@ fn replaces_loosely(hook: &str, text: &str) -> bool {
     }
 }
 
+/// Whether the repo's own post-commit hook pushes after each commit (the
+/// user's template auto-push): hex does that job for a Docker sandbox,
+/// where the hook doesn't run.
+pub fn pushes_after_commit(git: &Git) -> bool {
+    let Some(hooks) = git.ok(&["rev-parse", "--path-format=absolute", "--git-path", "hooks"])
+    else {
+        return false;
+    };
+    std::fs::read_to_string(Path::new(&hooks).join("post-commit"))
+        .is_ok_and(|t| replaces_loosely("post-commit", &t))
+}
+
 #[derive(Debug, Default)]
 pub struct Enabled {
     /// Old hooks moved aside (their new names).

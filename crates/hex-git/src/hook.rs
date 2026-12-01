@@ -267,10 +267,12 @@ fn post_commit(ctx: &Ctx) -> i32 {
 
 /// From the host, for a Docker sandbox's commit in `dir`: push it as the
 /// post-commit step would, without running the repo's hooks (the sandbox
-/// could have changed what they run). Quiet; failures go to hex's events.
+/// could have changed what they run). Where hex's workflow is on, or the
+/// repo's own post-commit hook pushes after each commit (it doesn't run
+/// in the sandbox). Quiet; failures go to hex's events.
 pub fn push_for_sandbox(dir: &Path) {
     let git = Git::at(dir);
-    if git.config_bool("hex.workflow") != Some(true) {
+    if git.config_bool("hex.workflow") != Some(true) && !crate::setup::pushes_after_commit(&git) {
         return;
     }
     let Some(root) = git.root() else { return };
@@ -423,6 +425,60 @@ pub fn ctx_at(dir: &Path, settings: Settings) -> Option<Ctx> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A sandbox's commit is pushed from the host where the repo's own
+    /// post-commit hook would have pushed it, or hex's workflow is on;
+    /// otherwise not. The repo's hooks don't run for that push.
+    #[test]
+    fn a_sandbox_commit_is_pushed_from_the_host_where_the_repo_would() {
+        use std::process::Command;
+        let remote = tempfile::tempdir().unwrap();
+        assert!(
+            Command::new("git")
+                .args(["init", "--quiet", "--bare", "--template="])
+                .arg(remote.path())
+                .status()
+                .unwrap()
+                .success()
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let git = crate::git::test_repo(dir.path());
+        git.run(&["remote", "add", "origin", remote.path().to_str().unwrap()])
+            .unwrap();
+        git.run(&["commit", "--quiet", "--allow-empty", "-m", "a"])
+            .unwrap();
+        let pushed = || {
+            Command::new("git")
+                .args(["rev-parse", "--verify", "--quiet", "refs/heads/feat/x"])
+                .current_dir(remote.path())
+                .output()
+                .unwrap()
+                .status
+                .success()
+        };
+        // Nothing would push it here.
+        push_for_sandbox(dir.path());
+        assert!(!pushed());
+        // The repo's own auto-push hook (which would fail the push if run).
+        let hooks = dir.path().join(".git/hooks");
+        std::fs::create_dir_all(&hooks).unwrap();
+        std::fs::write(
+            hooks.join("post-commit"),
+            "#!/bin/sh\ngit push -u origin HEAD\n",
+        )
+        .unwrap();
+        std::fs::write(hooks.join("pre-push"), "#!/bin/sh\nexit 1\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for h in ["post-commit", "pre-push"] {
+                std::fs::set_permissions(hooks.join(h), std::fs::Permissions::from_mode(0o755))
+                    .unwrap();
+            }
+        }
+        push_for_sandbox(dir.path());
+        assert!(pushed(), "not pushed (or the pre-push hook ran)");
+    }
 
     #[test]
     fn subjects_are_checked() {
