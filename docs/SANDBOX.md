@@ -295,19 +295,123 @@ Later, a broker would add them back, with:
 - **Settings → Sandboxes.** hex's sandboxes (`sbx ls --json`, only the
   ones hex recorded), with size and state, and a remove button.
 
-### Cloud later
+### Cloud sandboxes (Docker's cloud)
 
-`sbx --cloud` shares no folders. A cloud session would work on a clone
-in the sandbox, push to a branch, and hex would fetch the results (the
-clone-mode shape). These parts carry over:
+Status: built 2026-12-01 (see "As built, cloud" at the end), from a probe
+of `sbx --cloud` v0.54.1 on a Docker Agentic Platform account
+(pay-as-you-go, $250 new-user credit).
+Runtime `Cloud`: the session runs in a cloud sandbox of its own, which
+shares nothing with this machine.
 
-- the runtime choice;
-- kits named by the adapter;
-- launch specs;
-- network approvals;
-- secrets by placeholder.
+**What the probe showed**
 
-`Runtime` is an enum in the protocol (`Host`, `Sandbox`, later `Cloud`).
+| Question | Finding |
+| --- | --- |
+| Create | `sbx --cloud create --name N --ttl D --on-timeout stop KIT`: about 8 s. Shapes micro to xl; default small (2 vCPU, 4 GiB). |
+| Code in and out | No host folders. `sbx --cloud cp` copies files or folders each way (2–3 s). A `git bundle` copied in clones; one made inside and copied out fetches cleanly here. |
+| Terminal | `sbx --cloud exec -it`: OSC 7501 both ways; starts at 0×0 (the same `stty` fix). |
+| Network | Account default shown as deny-all, yet pypi, github, npm and example.com were all reachable from the shell kit. No approval queue (`policy approval` isn't supported with `--cloud`). `--allow-network` at creation. |
+| Stop / resume | `stop` in ~1 s, not billed while stopped. `exec` on a stopped sandbox resumes it (~4 s), files kept, TTL restarted. |
+| TTL | Default 1 h; `sbx --cloud ttl +30m`; never past 24 h from creation. `ttl --json` gives `expires_in_seconds`, `max_remaining_seconds`. |
+| Sign-in | `sbx --cloud secret set openai|anthropic --oauth` once; Claude Code and Codex both answered on the user's own plans. |
+| Instructions | The cloud kits don't write `~/.claude/CLAUDE.md` / `~/.codex/AGENTS.md`; hex's page is simply added. |
+| Machine-readable | `inspect --format json` (state, expiry), `ttl --json`. |
+
+**Shape**
+
+- **One cloud sandbox per session**, named as locally. Created at the
+  first launch with `--ttl 2h --on-timeout stop` (never deleted by
+  timeout: its commits and transcripts may not be out yet) and the
+  small shape.
+- **Same path as on this machine.** The repo is cloned at the session's
+  folder path inside (`sudo mkdir -p`, owned by the agent), so Claude's
+  project key, Codex's cwd matching and anything the agent says about
+  paths line up with the host.
+- **Code in: a git bundle.** At each launch hex bundles the session's
+  branch here, copies it in, and inside either clones it (first launch)
+  or fast-forwards to it (the branch moved on here meanwhile; if it
+  can't, it says so and leaves the clone). No git credentials go to the
+  cloud, so any host (GitHub, Azure) works. Uncommitted changes here
+  don't go: a cloud session starts from the branch's last commit (the
+  cast dialog says so).
+- **Git identity inside**: `user.name`/`user.email` copied from the repo's
+  effective config here (not secrets). Nothing else from the config:
+  hex-git's hooks and checks don't run in the cloud.
+- **Commits out: bundles, then the host's push.** While the session
+  runs, hexd asks the sandbox for its branch tip every 10 s (`exec git
+  rev-parse`). When it moves, hex bundles the new commits inside
+  (`<branch> ^<tip here>`), copies the bundle out, fetches it into
+  `refs/hex/cloud/<session>`, and fast-forwards the worktree's branch
+  with `git merge --ff-only` in the worktree, hooks off
+  (`-c core.hooksPath=/dev/null`). A bundle is data: fetching it runs
+  nothing from the sandbox. Then the local sandbox path takes over: hex
+  pushes from here where the repo pushes after a commit. If the
+  worktree here has uncommitted changes or has moved on, the commits
+  stay in `refs/hex/cloud/<session>` and the session shows a notice.
+- **Transcripts.** The adapter's guest folders (as locally) are copied
+  in before each launch from the session's folder here, and copied out
+  every 30 s while it runs and once more before stop or removal. Read
+  as untrusted, as locally.
+- **Lifecycle.** Session ends: final sync (commits, transcripts), then
+  `stop`. Removed: final sync, `rm`. hexd extends the TTL while the
+  session runs (`ttl +1h` when under 20 min are left); at the 24 h cap
+  the sandbox stops and the session says why. After a restart, hex
+  resumes it (exec resumes a stopped sandbox) or reconciles: records
+  whose session is gone are synced once and removed.
+- **Endpoints.** The key as a cloud custom secret
+  (`--name hex-key-<name> --host H --env E --sandbox N`), set before
+  create; hosts must be exact DNS names. A localhost endpoint can't be
+  reached from the cloud: refused at cast time.
+- **Network.** `--allow-network` for the endpoint host at create. No
+  approval cards (the cloud has no queue); the account's policy rules.
+- **Starting it.** `hexd sandbox-run` with a cloud plan: create or
+  resume, copy in bundle and transcripts, write the instructions, then
+  `sbx --cloud exec -it -w <path> ... sh -c <launcher>`.
+- **UI.** Runtime choice **Docker cloud**, offered when `sbx --cloud ls`
+  works: "Its own VM in Docker's cloud; starts from the branch's last
+  commit; billed per second while running". The pane tag says **cloud**;
+  "Shell in the sandbox" works the same.
+- **Cost.** Billed per second while running, stopped when the session
+  ends, small shape by default. hex never creates a cloud sandbox
+  without the user choosing the cloud runtime.
+
+`Runtime` gains `Cloud`.
+
+**After the second opinion (Codex), 2026-12-01**
+
+Changed before building:
+
+- **No automatic merge here.** Cloud commits are fetched into
+  `refs/hex/cloud/<session>` only; nothing from the cloud is checked out
+  in the developer's worktree (a checkout can run filters that cloud
+  files select). Where the repo pushes after a commit, hex pushes that
+  exact commit (`<sha>:refs/heads/<branch>`, no force, hooks off) from
+  here; pushing writes nothing to the checkout. "Bring the cloud's
+  commits here" on the pane fast-forwards the worktree when the
+  developer asks.
+- **Bundles are untrusted input.** Copied to hex's staging folder,
+  fetched with `fetch.fsckObjects` and hooks off into the session's ref
+  only, and accepted only if the ref is the commit the sandbox reported.
+  The export base is the last commit hex imported (kept in the record),
+  not the host branch; if that isn't an ancestor inside (a rewrite), the
+  whole branch is bundled and the old ref kept as
+  `refs/hex/cloud/<session>-<time>`.
+- **Transcripts are checked before they land.** Copied out into a staging
+  folder; only plain files under the expected folders (no links, no
+  `..`, size-capped) move into place, each by rename. Seeded into a
+  sandbox only when it's new, never over newer history on resume.
+- **Lifecycle is durable.** The record (name, session, kit, cloud, last
+  import, whether hex synced it at stop) stays until `rm` and the
+  secret's removal are confirmed; a failed removal is retried at the
+  next start. A sandbox is synced before hex stops or removes it; one
+  that stopped by itself (the 24 h cap) is resumed briefly to sync before
+  removal. Syncs are bounded in time.
+- **Polling every 30 s** while the session runs (tip, transcripts, TTL).
+- **Cloud secrets** are scoped to the sandbox, set before create, and
+  removed explicitly (they outlive the sandbox otherwise: checked).
+- **The cast dialog says what leaves this machine** every time the cloud
+  is picked: the branch's history and the session's transcripts go to
+  Docker's cloud, billed per second while running.
 
 ## Steps
 
@@ -424,3 +528,33 @@ Differences from the design, found while building:
 - **Transcript reads** check for links on each path part before reading;
   a link swapped in between the check and the read isn't caught. Codex's
   folder walk no longer follows links anywhere.
+
+## As built, cloud (2026-12-01)
+
+Built as designed after the second opinion: `crates/hexd/src/cloud.rs`,
+`Runtime::Cloud`, the cast dialog's **Docker cloud**, the pane's **cloud**
+tag and "Bring the cloud's commits here". Live tests against the real
+cloud (`HEX_LIVE_SBX=1 cargo test -p hexd --test e2e -- --ignored
+live_cloud`): a commit made there comes back into
+`refs/hex/cloud/<session>` (the worktree untouched), is pushed as that
+exact commit, and is brought here on request, with the sandbox and its
+record removed; Claude Code answers there and its transcript comes back.
+Each costs under a minute of the small shape.
+
+Found while building:
+
+- **Removal right after a stop is refused** ("hibernating; retry after
+  the workflow settles"): `remove` retries for up to 3 minutes, then
+  leaves the record for the next start.
+- **Trust.** Claude Code stopped at "do you trust this folder?" in the
+  cloud (the folder is hex's, not the kit's). `hexd sandbox-run` now
+  marks the session's folder trusted in the tool's own file inside
+  (`guest_trust`: `~/.claude.json`, `~/.codex/config.toml`; copied out,
+  changed by the adapter's code, copied back), locally too.
+- **Secrets** scoped to a cloud sandbox outlive it; hex removes them with
+  it. A cloud custom secret set before create gets its placeholder from
+  sbx (no `-e` needed, unlike local).
+- **`cp` of a folder skips symlinks** (checked), and hex checks what
+  arrives anyway.
+- **No hooks or checks inside**: the clone has none of the repo's config
+  beyond the identity.

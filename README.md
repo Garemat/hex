@@ -369,7 +369,7 @@ A session that ends on its own (you typed `exit`) isn't brought back.
 
 The new session opens in the focused pane if it's empty, otherwise beside it.
 
-### Docker sandboxes
+### Docker sandboxes (on your machine or in Docker's cloud)
 
 On Linux, with [Docker Sandboxes](https://docs.docker.com/ai/sandboxes/)
 installed (`sbx`, signed in), a session can run in a microVM of its own
@@ -396,6 +396,15 @@ Design and reasons: docs/SANDBOX.md.
 - Docker's kits give Claude Code and Codex about 20 KB of instructions,
   read every turn (much of it about pushing from inside). hex writes a
   short page in their place; put your own in `~/.config/hex/sandbox.md`.
+- **Docker cloud** (a Docker Agentic Platform account; billed per second
+  while it runs): the session runs in a cloud sandbox that shares
+  nothing with your machine. Its branch goes in as a git bundle (not
+  your uncommitted changes); its commits come back to
+  `refs/hex/cloud/<session>`, pushed from your machine where the repo
+  pushes after a commit, and **Bring the cloud's commits here** on the
+  pane brings them into your worktree. Its transcript comes back too.
+  Sign agents in once for the cloud:
+  `sbx --cloud secret set anthropic --oauth` (and `openai`).
 - Sign in once per tool and every sandbox has it: Claude Code with
   `/login` in its first sandboxed session, Codex with
   `sbx secret set openai --oauth` (its own `/login` stays in one sandbox).

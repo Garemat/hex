@@ -162,7 +162,8 @@ back to `last_activity_ms` and 5 minutes.
 - [x] Docker sandboxes (Linux): a session can run in a Docker Sandbox
       (`sbx`) of its own, sharing only its repo, with git's configuration
       covered, keys kept in sbx's store, commits pushed from the host and
-      network requests asked about on the session (docs/SANDBOX.md)
+      network requests asked about on the session; or in Docker's cloud,
+      with commits brought back as bundles (docs/SANDBOX.md)
 
 **Later**
 
@@ -198,6 +199,6 @@ back to `last_activity_ms` and 5 minutes.
 - Plugins: user-added pane-header / terminal buttons and actions (e.g. a
   copy-last-output or paste-snippet button)
 - Sandboxes: teams and hex's tools inside them (a narrow broker, not
-  hexd's socket), macOS and Windows, cloud sandboxes (docs/SANDBOX.md)
+  hexd's socket), macOS and Windows (docs/SANDBOX.md)
 - Cross-device manifest sync (folder-based, e.g. OneDrive)
 - SSH runtime
