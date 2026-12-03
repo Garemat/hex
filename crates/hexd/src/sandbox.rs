@@ -180,6 +180,9 @@ pub(crate) struct Record {
     /// Cloud: the size it was made at (kept for a remake on resume).
     #[serde(default)]
     pub size: Option<String>,
+    /// The project kit it was made with, if any.
+    #[serde(default)]
+    pub project_kit: Option<crate::kit::Applied>,
 }
 
 /// What `hexd sandbox-run` does.
@@ -218,7 +221,24 @@ pub struct Plan {
     /// machine for it (`sbx mcp add`), the sandbox's only MCP server.
     #[serde(default)]
     pub mcp: Option<(PathBuf, Vec<String>)>,
+    /// The project's sandbox kit as it is now (approved), for a sandbox
+    /// made from this plan: hex's staged copy and what it installs.
+    #[serde(default)]
+    pub project_kit: Option<(PathBuf, crate::kit::Applied)>,
+    /// Said in the terminal before the agent starts.
+    #[serde(default)]
+    pub notes: Vec<String>,
 }
+
+/// Where a project's kit and approvals are keyed: the worktree's top, or
+/// the folder itself outside git.
+pub fn project_root(cwd: &Path) -> PathBuf {
+    let cwd = dunce::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+    Repo::of(&cwd).map_or(cwd, |r| r.root)
+}
+
+/// What a spawn says when the project's kit needs the developer's yes.
+pub const KIT_UNAPPROVED: &str = "this project's sandbox kit hasn't been approved";
 
 /// The MCP server hex registers with sbx for a sandbox's session.
 pub fn mcp_name(sandbox: &str) -> String {
@@ -296,6 +316,9 @@ pub fn prepare(spell: &Spell, req: Request) -> anyhow::Result<Prepared> {
     let kit = spell.tool().map_or("shell", |t| t.sandbox_kit()).to_owned();
     // Coming back: keep what the record knows (the last import).
     let mut record = read_record(&dir).filter(|r| r.session == req.id && r.kit == kit);
+    // Made before (coming back): its sandbox keeps the kit it was made
+    // with.
+    let made = record.clone();
     if record.is_none() {
         record = Some(Record {
             name: name.clone(),
@@ -309,12 +332,50 @@ pub fn prepare(spell: &Spell, req: Request) -> anyhow::Result<Prepared> {
             cwd: None,
             folders: Vec::new(),
             size: None,
+            project_kit: None,
         });
     }
     let mut record = record.unwrap_or_else(|| unreachable!());
     record.synced = false;
     write_record(&dir, &record)?;
     let _ = std::fs::remove_file(dir.join(PAUSED));
+    // The project's sandbox kit, staged as it is now (docs/KITS.md).
+    let mut notes = Vec::new();
+    let current = if req.cloud {
+        if crate::kit::find(&root).is_some() {
+            notes.push("this project's sandbox kit isn't used in Docker's cloud yet".to_owned());
+        }
+        None
+    } else {
+        crate::kit::stage(&root, &dir.join("kit"))?
+    };
+    let approved = current
+        .as_ref()
+        .is_some_and(|k| crate::kit::is_approved(&root, &k.hash));
+    if let Some(k) = &current
+        && !approved
+        && made.is_none()
+    {
+        anyhow::bail!("{KIT_UNAPPROVED} ({})", k.source.display());
+    }
+    if let Some(m) = &made {
+        let then = m.project_kit.as_ref().map(|a| a.hash.as_str());
+        let now = current.as_ref().map(|k| k.hash.as_str());
+        if then != now {
+            notes.push(
+                match (then, now) {
+                    (None, Some(_)) => "this project has a sandbox kit now, but this session's sandbox was made without it",
+                    (Some(_), None) => "this project no longer has a sandbox kit; this session's sandbox keeps the tools it was made with",
+                    _ => "this project's sandbox kit has changed since this session's sandbox was made; it keeps the old tools",
+                }
+                .to_owned()
+                    + ": start a new session to use the kit as it is now",
+            );
+        }
+    }
+    let kit_plan = current
+        .filter(|_| approved)
+        .map(|k| (k.staged.clone(), k.applied()));
     if req.cloud
         && let Some(ep) = &spell.def.endpoint
         && guest_url(&ep.url).0.contains(GUEST_HOST)
@@ -526,6 +587,8 @@ pub fn prepare(spell: &Spell, req: Request) -> anyhow::Result<Prepared> {
             .tool()
             .and_then(|t| Some((t.id().to_owned(), t.guest_trust()?.to_owned()))),
         resume_args: req.cloud.then_some(resume_args),
+        project_kit: kit_plan,
+        notes,
         mcp: match req.tools {
             Some((scope, socket)) => Some((
                 crate::adapters::hexd_exe()?,
@@ -1139,6 +1202,9 @@ pub fn run() -> i32 {
     if let Err(e) = ready {
         return fail(e);
     }
+    for note in &plan.notes {
+        println!("hex: {note}");
+    }
     write_instructions(&sbx, &plan, cloud);
     if let Err(e) = trust_inside(&sbx, &plan, cloud) {
         eprintln!("hex: couldn't mark the folder trusted inside ({e}); the agent may ask");
@@ -1349,18 +1415,34 @@ fn ready_here(sbx: &Path, plan: &Plan, key: Option<&str>) -> Result<(), String> 
     };
     if !exists {
         println!("hex: creating sandbox {}…", plan.name);
-        let ok = Command::new(sbx)
-            .args([
-                "create",
-                "--name",
-                &plan.name,
-                "--static-mcp",
-                static_mcp,
-                &plan.kit,
-            ])
+        let mut create = Command::new(sbx);
+        create.args(["create", "--name", &plan.name, "--static-mcp", static_mcp]);
+        if let Some((staged, applied)) = &plan.project_kit {
+            println!(
+                "hex: with this project's sandbox kit ({}); the first build takes a minute or two",
+                if applied.tools.is_empty() {
+                    "its tools".to_owned()
+                } else {
+                    applied.tools.join(", ")
+                }
+            );
+            // Built in sbx's builder sandbox, never with Docker on this
+            // machine: the recipe is the repo's.
+            create.env("SBX_KIT_BUILDER", "sandbox");
+            create.arg("--kit").arg(staged);
+        }
+        let ok = create
+            .arg(&plan.kit)
             .args(&plan.shares)
             .status()
             .is_ok_and(|s| s.success());
+        if ok
+            && let Some(dir) = dir_for(&plan.name)
+            && let Some(mut r) = read_record(&dir)
+        {
+            r.project_kit = plan.project_kit.as_ref().map(|(_, a)| a.clone());
+            let _ = write_record(&dir, &r);
+        }
         if !ok {
             return Err(format!("couldn't create sandbox {}", plan.name));
         }
@@ -1434,6 +1516,16 @@ fn write_instructions(sbx: &Path, plan: &Plan, cloud: bool) {
     let Some((rel, text)) = &plan.instructions else {
         return;
     };
+    // What the project's kit installed in this sandbox (as it was made,
+    // which a resumed one keeps).
+    let mut text = text.clone();
+    if let Some(extra) = dir_for(&plan.name)
+        .and_then(|d| read_record(&d))
+        .and_then(|r| r.project_kit)
+        .and_then(|a| crate::kit::instructions(&a))
+    {
+        text.push_str(&extra);
+    }
     use std::io::Write;
     let wrote = sbx_cmd(sbx, cloud)
         .args(["exec", "-i", &plan.name, "sh", "-c"])
@@ -1575,6 +1667,8 @@ mod tests {
             trust: None,
             resume_args: Some(vec!["--resume".into(), CONVERSATION.into()]),
             mcp: None,
+            project_kit: None,
+            notes: Vec::new(),
         };
         assert_eq!(resumed_argv(&plan, "abc"), ["claude", "--resume", "abc"]);
         // No id known: started as it first was.

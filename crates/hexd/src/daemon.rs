@@ -165,6 +165,55 @@ impl Daemon {
         daemon
     }
 
+    /// Before a session in a local sandbox: if its project has a sandbox
+    /// kit hex hasn't been told to use, as it is now, ask (docs/KITS.md).
+    async fn approve_kit(self: &Arc<Self>, cwd: Option<std::path::PathBuf>) -> Result<(), String> {
+        let Some(cwd) = cwd else { return Ok(()) };
+        let found = tokio::task::spawn_blocking(move || {
+            let root = crate::sandbox::project_root(&cwd);
+            let check = crate::workspace::state_dir()
+                .unwrap_or_else(std::env::temp_dir)
+                .join("kit-check")
+                .join(SessionId::new().to_string());
+            let kit = crate::kit::stage(&root, &check);
+            let _ = std::fs::remove_dir_all(&check);
+            kit.map(|k| k.map(|k| (root, k)))
+        })
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| format!("this project's sandbox kit can't be used: {e:#}"))?;
+        let Some((root, kit)) = found else {
+            return Ok(());
+        };
+        if crate::kit::is_approved(&root, &kit.hash) {
+            return Ok(());
+        }
+        let (_keep, gone) = tokio::sync::watch::channel(false);
+        let labels = hex_protocol::CardLabels {
+            allow: "Build and use it".into(),
+            reject: "Don't use it".into(),
+        };
+        let name = root
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        self.approvals
+            .ask_labeled(
+                &self.events,
+                "this project",
+                format!("Use {name}'s sandbox kit?"),
+                kit.details(),
+                labels,
+                gone,
+            )
+            .await
+            .map_err(|_| {
+                "The project's sandbox kit wasn't allowed, so the session wasn't started."
+                    .to_owned()
+            })?;
+        crate::kit::approve(&root, &kit.hash).map_err(|e| format!("{e:#}"))
+    }
+
     /// Respawn saved sessions under their old ids.
     fn restore(&self, saved: &[Saved]) {
         for s in saved {
@@ -1080,13 +1129,26 @@ impl Daemon {
             }
             // A sandbox runs sbx and git first: off the runtime.
             ClientMsg::Spawn { req, spawn } if spawn.runtime != hex_protocol::Runtime::Host => {
+                // A project's sandbox kit gets the developer's yes first.
                 let daemon = self.clone();
-                blocking(tx, req, move || {
-                    daemon
-                        .spawn_session(spawn)
-                        .map(|session| DaemonMsg::Spawned { req, session })
-                        .map_err(anyhow::Error::msg)
-                })
+                let tx = tx.clone();
+                tokio::spawn(async move {
+                    if spawn.runtime == hex_protocol::Runtime::Sandbox
+                        && let Err(message) = daemon.approve_kit(spawn.cwd.clone()).await
+                    {
+                        let _ = tx.send(DaemonMsg::Error {
+                            req: Some(req),
+                            message,
+                        });
+                        return;
+                    }
+                    blocking(&tx, req, move || {
+                        daemon
+                            .spawn_session(spawn)
+                            .map(|session| DaemonMsg::Spawned { req, session })
+                            .map_err(anyhow::Error::msg)
+                    });
+                });
             }
             ClientMsg::Spawn { req, spawn } => reply(match self.spawn_session(spawn) {
                 Ok(session) => DaemonMsg::Spawned { req, session },

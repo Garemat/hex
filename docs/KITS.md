@@ -1,6 +1,6 @@
 # Dev tools in sandboxes (kits): handover brief
 
-Status: **to plan**. Written 2026-12-01 at the end of the Claude session
+Status: **Phase 1 built** (local project kits, 2026-12-03); Phases 2 (signed org layer) and 3 (cloud) planned in PLAN.md. Written 2026-12-01 at the end of the Claude session
 that built Docker sandboxes (local and cloud), idle pause, the sandboxes
 panel and teams in local sandboxes. Read `docs/SANDBOX.md` first: it
 records the design, both reviews, what was probed and what was built.
@@ -141,3 +141,98 @@ shares (the old devbox image), with each project adding its own on top.
 - **State:** v0.2 is on branch `release/v0.2` (draft PR #20). Merging
   waits on GitHub Actions minutes (billing) and the user's go-ahead;
   bump the version to 0.2.0 before tagging.
+
+## Phase 1, as built (2026-12-03)
+
+**Layout.** One sbx v3 kit mixin in `.hex/sandbox/` at the top of the
+worktree:
+- a single `<name>.yaml` descriptor at the top of that folder;
+- a `<name>.dockerfile` beside it, or an inline `build:` block, or a
+  `dockerfile:` path inside the folder;
+- any files the recipe copies.
+
+A starter is in `docs/examples/sandbox-kit/`: it installs a pinned
+`just`, lets sandboxes reach `github.com:443`, and gives the agent one
+line about `just --list`. The same folder works with plain sbx:
+`sbx create claude --kit ./.hex/sandbox/ .`
+
+**What hex accepts.** Before anything runs, hex stages a copy of the
+folder:
+- plain files only (a link or special file is refused);
+- at most 64 files and 8 MB.
+
+It hashes the copy (paths, contents, the executable bit) and reads the
+descriptor:
+- `schemaVersion: "3"` and `kind: mixin`;
+- only the fields `displayName`, `description`, `sourceUrl`,
+  `licenses`, `version`, `args`, `provides`, `requires`,
+  `capabilities`, `dockerfile` and `build`;
+- only these capabilities:
+  - `network-policy@1` with exact `runtime.allow` `host:port` rules (no
+    wildcards);
+  - `agent-context@1`/`@2` with a body only (no destination of its own).
+
+Anything else (lifecycle hooks, credentials, mounts, MCP, a kit set) is
+refused with a message saying what isn't supported. `${{ kit.args.X }}`
+in `provides` and guidance takes the argument's default; hex passes no
+`--kit-arg`.
+
+**Approval.** Before a local sandboxed session starts, hex shows a card:
+- what the kit installs (`provides`);
+- the hosts sandboxes may reach because of it;
+- that sbx can't restrict network access while it builds;
+- the kit's guidance for the agent;
+- the files' hash.
+
+"Build and use it" records the hash for that project
+(`<state>/kits.json`); the same files aren't asked about again, and any
+change is. "Don't use it" means no session. Sessions hex starts itself
+(a builder, a checker) don't ask: an unapproved kit stops them with an
+error, for a new sandbox only.
+
+**Building.** `sbx create … --kit <hex's staged copy>` with
+`SBX_KIT_BUILDER=sandbox`, so a repo's recipe is always built in sbx's
+builder sandbox, never with Docker on this machine. Probed on sbx
+v0.54.1:
+- the builder has none of this machine's folders;
+- its network policy allows all hosts, which hex can't narrow because
+  it's shared;
+- its output shows in the session's terminal;
+- sbx caches builds by content (`sbx-kit-src:<name>-<hash>`).
+
+Timings: the first build was about 1.5 minutes, including a 230 MB
+builder image download; the starter's build was 10 s; a warm Claude
+sandbox with the kit took 9 s.
+
+**Resume.** The sandbox's record keeps the kit it was made with. Coming
+back to it with the kit changed, added or removed prints a note in the
+terminal ("start a new session to use the kit as it is now"); the
+sandbox keeps its tools. If the sandbox is gone, a new one is made with
+the kit as it is now.
+
+**Telling the agent.** hex's short instructions inside get a "This
+project's tools" section: what the kit installed ("already installed;
+use them, don't install them again") and its guidance (up to 2,000
+characters). Kits deliver their own guidance to the same file
+(`~/.claude/CLAUDE.md`, Codex's `AGENTS.md`), which hex replaces, so
+hex carries it. It's taken from the record, so a resumed agent sees what
+its sandbox has.
+
+**Cloud:** not yet (Phase 3). A cloud session in a project with a kit
+says so in the terminal and starts without it.
+
+**Tests:**
+- unit (`kit::tests`): staging, hashing, refusals, links, argument
+  defaults;
+- e2e with the stand-in sbx (`a_project_kit_is_approved_then_used`):
+  the card, `--kit` and `SBX_KIT_BUILDER=sandbox`, no second card for
+  the same files, a card again after a change, refusal;
+- live and free (`live_sandbox_project_kit_tools_are_ready`): the
+  starter, Claude's kit, `just` inside, hex's instructions listing it.
+
+**Changed from the plan:**
+- hex reads the kit's own `provides` and agent guidance instead of a
+  separate `tools.toml`, so the kit stays plain sbx;
+- approval is all or nothing per kit, with each host listed. Ticking
+  hosts one by one would mean rewriting the kit, and a kit missing the
+  hosts its tools need fails in ways that are hard to follow.

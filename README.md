@@ -420,6 +420,11 @@ Design and reasons: docs/SANDBOX.md.
   plan, finishing a build, a second opinion) reach the agent through
   sbx's MCP gateway, from a server hex registers for that session only.
   Not yet in Docker's cloud.
+- **Project kits**: put an sbx kit in `.hex/sandbox/` (start from
+  `docs/examples/sandbox-kit/`) and every local sandbox for the project
+  starts with its tools installed, built once and cached, so agents
+  don't spend turns installing them. hex asks before building a kit and
+  again whenever it changes (docs/KITS.md).
 - **Sandboxes list** (`Ctrl+Shift+D`): every Docker sandbox, on this
   machine and in the cloud, with its state (running ones in the cloud
   marked as billed), size, age and the session it belongs to. A running

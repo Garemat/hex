@@ -190,6 +190,7 @@ async fn start_with(dir: tempfile::TempDir, real_claude: bool) -> Daemon {
         r#"#!/bin/sh
 d=$(dirname "$0")
 echo "$@" >> "$d/sbx-calls"
+[ -n "$SBX_KIT_BUILDER" ] && echo "env SBX_KIT_BUILDER=$SBX_KIT_BUILDER" >> "$d/sbx-calls"
 case "$1" in
   ls) cat "$d/sbx-ls" 2>/dev/null || echo '[]';;
   secret) cat > "$d/sbx-secret";;
@@ -3151,6 +3152,142 @@ async fn a_session_runs_in_its_own_sandbox() {
     .await;
 }
 
+/// A project's sandbox kit (docs/KITS.md): asked about before its first
+/// use and whenever it changes, then built in sbx's builder sandbox and
+/// layered over the agent's kit.
+#[tokio::test]
+async fn a_project_kit_is_approved_then_used() {
+    let d = start().await;
+    let (mut r, mut w) = transport::connect_to(&d.addr).await.unwrap();
+    let root = d.dir.as_ref().unwrap().path().to_path_buf();
+    let repo = root.join("kitted");
+    let kit = repo.join(".hex/sandbox");
+    std::fs::create_dir_all(&kit).unwrap();
+    test_git(&repo, &["init", "--quiet", "--template=", "-b", "work"]);
+    std::fs::write(
+        kit.join("tools.yaml"),
+        "schemaVersion: \"3\"\nkind: mixin\ndisplayName: Node tools\nprovides: [\"node@22.11.0\"]\ncapabilities:\n  - type: com.docker.sandbox/network-policy@1\n    config:\n      runtime:\n        allow: [registry.npmjs.org:443]\n",
+    )
+    .unwrap();
+    std::fs::write(kit.join("tools.dockerfile"), "FROM scratch\n").unwrap();
+    let spawn = |req: u64| ClientMsg::Spawn {
+        req,
+        spawn: SpawnRequest {
+            spell: "boxed".into(),
+            cwd: Some(repo.clone()),
+            cols: 80,
+            rows: 24,
+            runtime: hex_protocol::Runtime::Sandbox,
+            ..SpawnRequest::default()
+        },
+    };
+    let answer = |id: u64, allow: bool| ClientMsg::Approve {
+        id,
+        allow,
+        choices: Default::default(),
+        reason: None,
+    };
+
+    // First use: a card that says what it installs and what it may reach.
+    send(&mut w, spawn(1)).await;
+    let a = expect(&mut r, |m| match m {
+        DaemonMsg::ApprovalRequest { approval } => Some(approval),
+        DaemonMsg::Spawned { .. } => panic!("started without asking"),
+        _ => None,
+    })
+    .await;
+    let shown = format!("{} {:?}", a.title, a.details);
+    assert!(a.title.contains("kitted's sandbox kit"), "{shown}");
+    assert!(shown.contains("node@22.11.0"), "{shown}");
+    assert!(shown.contains("registry.npmjs.org:443"), "{shown}");
+    assert!(shown.contains("can't restrict network access"), "{shown}");
+    send(&mut w, answer(a.id, true)).await;
+    let first = expect(&mut r, |m| match m {
+        DaemonMsg::Spawned { req: 1, session } => Some(session),
+        DaemonMsg::Error { message, .. } => panic!("{message}"),
+        _ => None,
+    })
+    .await;
+    let name = first.sandbox.clone().unwrap();
+    let calls_with = |what: String| {
+        let root = root.clone();
+        async move {
+            for _ in 0..50 {
+                let calls = std::fs::read_to_string(root.join("bin/sbx-calls")).unwrap_or_default();
+                if let Some(i) = calls.lines().position(|l| l.starts_with(&what)) {
+                    return (
+                        calls.lines().nth(i).unwrap().to_owned(),
+                        calls.lines().nth(i + 1).map(str::to_owned),
+                    );
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            panic!("sbx wasn't asked to {what}");
+        }
+    };
+    let (create, next) = calls_with(format!("create --name {name} ")).await;
+    let staged = root.join(format!("state/sandbox/{name}/kit"));
+    assert!(
+        create.contains(&format!("--kit {} shell ", staged.display())),
+        "{create}"
+    );
+    assert_eq!(next.as_deref(), Some("env SBX_KIT_BUILDER=sandbox"));
+    assert!(staged.join("tools.dockerfile").is_file());
+
+    // The same kit again: no card.
+    send(&mut w, spawn(2)).await;
+    expect(&mut r, |m| match m {
+        DaemonMsg::Spawned { req: 2, .. } => Some(()),
+        DaemonMsg::ApprovalRequest { .. } => panic!("asked again about the same kit"),
+        DaemonMsg::Error { message, .. } => panic!("{message}"),
+        _ => None,
+    })
+    .await;
+
+    // Changed: asked again; turned down, no session.
+    std::fs::write(kit.join("tools.dockerfile"), "FROM scratch\nCOPY x /x\n").unwrap();
+    send(&mut w, spawn(3)).await;
+    let a = expect(&mut r, |m| match m {
+        DaemonMsg::ApprovalRequest { approval } => Some(approval),
+        DaemonMsg::Spawned { .. } => panic!("started without asking"),
+        _ => None,
+    })
+    .await;
+    send(&mut w, answer(a.id, false)).await;
+    expect(&mut r, |m| match m {
+        DaemonMsg::Error {
+            req: Some(3),
+            message,
+        } => {
+            assert!(message.contains("wasn't allowed"), "{message}");
+            Some(())
+        }
+        DaemonMsg::Spawned { req: 3, .. } => panic!("started anyway"),
+        _ => None,
+    })
+    .await;
+
+    // What hex doesn't support is refused before anything runs.
+    std::fs::write(
+        kit.join("tools.yaml"),
+        "schemaVersion: \"3\"\nkind: mixin\ncapabilities:\n  - type: com.docker.sandbox/lifecycle@1\n    config: {}\n",
+    )
+    .unwrap();
+    send(&mut w, spawn(4)).await;
+    expect(&mut r, |m| match m {
+        DaemonMsg::Error {
+            req: Some(4),
+            message,
+        } => {
+            assert!(message.contains("lifecycle@1"), "{message}");
+            Some(())
+        }
+        DaemonMsg::ApprovalRequest { .. } => panic!("asked about a kit hex can't use"),
+        _ => None,
+    })
+    .await;
+}
+
 /// A plan made in a sandbox is built in one: the builder runs where its
 /// planner did, with its own registered tools server.
 #[tokio::test]
@@ -3435,6 +3572,139 @@ async fn live_sandbox_commits_in_a_worktree_and_is_cleaned_up() {
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
     assert!(gone, "{name} wasn't removed");
+}
+
+/// Live, in a real local sandbox (no prompt sent): a project with the
+/// starter kit (docs/examples/sandbox-kit) is asked about, built in sbx's
+/// builder sandbox, and its tool is there for the agent, which hex's
+/// instructions tell about it.
+#[tokio::test]
+#[ignore]
+async fn live_sandbox_project_kit_tools_are_ready() {
+    assert!(
+        std::env::var_os("HEX_LIVE_SBX").is_some(),
+        "set HEX_LIVE_SBX=1"
+    );
+    let base = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("live-sbx-kit");
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let d = start_in(tempfile::tempdir_in(&base).unwrap()).await;
+    let (mut r, mut w) = transport::connect_to(&d.addr).await.unwrap();
+    let root = d.dir.as_ref().unwrap().path().to_path_buf();
+    let project = root.join("project");
+    let kit = project.join(".hex/sandbox");
+    std::fs::create_dir_all(&kit).unwrap();
+    let starter =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/examples/sandbox-kit");
+    for f in ["tools.yaml", "tools.dockerfile"] {
+        std::fs::copy(starter.join(f), kit.join(f)).unwrap();
+    }
+    let out = std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&project)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    send(
+        &mut w,
+        ClientMsg::Spawn {
+            req: 1,
+            spawn: SpawnRequest {
+                spell: "liveclaude".into(),
+                cwd: Some(project.clone()),
+                cols: 100,
+                rows: 30,
+                runtime: hex_protocol::Runtime::Sandbox,
+                ..SpawnRequest::default()
+            },
+        },
+    )
+    .await;
+    let card = expect(&mut r, |m| match m {
+        DaemonMsg::ApprovalRequest { approval } => Some(approval),
+        DaemonMsg::Error { message, .. } => panic!("{message}"),
+        _ => None,
+    })
+    .await;
+    assert!(format!("{:?}", card.details).contains("just@1.36.0"));
+    send(
+        &mut w,
+        ClientMsg::Approve {
+            id: card.id,
+            allow: true,
+            choices: Default::default(),
+            reason: None,
+        },
+    )
+    .await;
+    let started = std::time::Instant::now();
+    let info = expect(&mut r, |m| match m {
+        DaemonMsg::Spawned { req: 1, session } => Some(session),
+        DaemonMsg::Error { message, .. } => panic!("{message}"),
+        _ => None,
+    })
+    .await;
+    let name = info.sandbox.clone().unwrap();
+    send(&mut w, ClientMsg::Attach { session: info.id }).await;
+    let mut seen = Vec::new();
+    let up = timeout(Duration::from_secs(600), async {
+        loop {
+            let frame = r.next().await.unwrap().unwrap();
+            if let DaemonMsg::Output { session, data } = transport::decode(&frame).unwrap()
+                && session == info.id
+            {
+                seen.extend(data);
+                if String::from_utf8_lossy(&seen).contains("\x1b]7501;state=") {
+                    break;
+                }
+            }
+        }
+    })
+    .await;
+    let took = started.elapsed();
+    let sbx = dirs::home_dir().unwrap().join(".docker/sbx/bin/sbx");
+    let inside = std::process::Command::new(&sbx)
+        .args([
+            "exec",
+            &name,
+            "sh",
+            "-c",
+            "just --version; cat ~/.claude/CLAUDE.md",
+        ])
+        .output()
+        .unwrap();
+    let inside = String::from_utf8_lossy(&inside.stdout).into_owned();
+    send(
+        &mut w,
+        ClientMsg::EndSessions {
+            req: 2,
+            sessions: vec![info.id],
+        },
+    )
+    .await;
+    // Removed with the session (wait, or the test ends first).
+    for _ in 0..60 {
+        let ls = std::process::Command::new(&sbx)
+            .args(["ls"])
+            .output()
+            .unwrap();
+        if !String::from_utf8_lossy(&ls.stdout).contains(&name) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    eprintln!("kit sandbox ready in {took:?}");
+    assert!(
+        up.is_ok(),
+        "Claude Code didn't show up:\n{:?}",
+        String::from_utf8_lossy(&seen)
+    );
+    assert!(inside.contains("just 1.36.0"), "{inside}");
+    assert!(
+        inside.contains("Already installed by the project's sandbox kit: just 1.36.0"),
+        "{inside}"
+    );
+    assert!(inside.contains("just --list"), "{inside}");
 }
 
 /// Live, in a real local sandbox (no prompt sent, so no model tokens): a

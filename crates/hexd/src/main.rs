@@ -21,6 +21,7 @@ mod mcp;
 mod osc;
 mod plans;
 
+mod kit;
 mod repo;
 mod restore;
 mod routing;

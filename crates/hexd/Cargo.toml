@@ -25,6 +25,8 @@ tokio = { workspace = true, features = ["process", "io-std"] }
 toml.workspace = true
 toml_edit = "0.25"
 regex = "1"
+serde_yaml_ng = "0.10"
+sha2 = "0.10"
 jiff = "0.2"
 tracing.workspace = true
 tracing-subscriber.workspace = true
