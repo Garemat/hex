@@ -390,12 +390,20 @@ fn as_text(v: &Value) -> Option<String> {
     }
 }
 
-/// A line or two for hex's instructions inside: what the kit installed.
-pub fn instructions(applied: &Applied) -> Option<String> {
-    if applied.tools.is_empty() && applied.guidance.is_none() {
+/// A line or two for hex's instructions inside: what the kits installed
+/// (the org's, then the project's).
+pub fn instructions(org: Option<&OrgApplied>, applied: Option<&Applied>) -> Option<String> {
+    let none = Applied::default();
+    let applied = applied.unwrap_or(&none);
+    let org_guidance = org.and_then(|o| o.guidance.as_deref());
+    if applied.tools.is_empty() && applied.guidance.is_none() && org_guidance.is_none() {
         return None;
     }
     let mut text = String::from("\n## This project's tools\n\n");
+    if let Some(g) = org_guidance {
+        text.push_str(g);
+        text.push_str("\n\n");
+    }
     if !applied.tools.is_empty() {
         let shown: Vec<String> = applied.tools.iter().map(|t| t.replace('@', " ")).collect();
         text.push_str(&format!(
@@ -411,11 +419,237 @@ pub fn instructions(applied: &Applied) -> Option<String> {
     Some(text)
 }
 
-/// Kits the developer approved, by project (the worktree's top) and hash.
+/* ---------- the org's kit (Phase 2) ---------- */
+
+/// The org's base kit from settings (`[sandbox.org_kit]`): a published,
+/// signed kit every project's sandboxes start from, beneath the project's
+/// own. Pinned by digest, so what's approved is what's used.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OrgKit {
+    pub reference: String,
+    pub trust: Trust,
+}
+
+/// Who must have signed it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Trust {
+    /// A PEM public key (key-based signing).
+    Key(PathBuf),
+    /// Keyless (Sigstore): the exact signer identity and OIDC issuer.
+    Identity { identity: String, issuer: String },
+}
+
+/// What a sandbox was made with from the org's kit.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OrgApplied {
+    pub reference: String,
+    pub name: String,
+    #[serde(default)]
+    pub network: Vec<String>,
+    #[serde(default)]
+    pub guidance: Option<String>,
+}
+
+/// The org kit for a project (the worktree's top), from settings: `None`
+/// when there's none, or the project opts out (`"off"`); a project may
+/// name another reference.
+pub fn org_for(root: &Path) -> Result<Option<OrgKit>, String> {
+    let Some(v) = crate::approvals::setting_value(&["sandbox", "org_kit"]) else {
+        return Ok(None);
+    };
+    org_from(&v, root)
+}
+
+fn org_from(v: &toml::Value, root: &Path) -> Result<Option<OrgKit>, String> {
+    let text = |k: &str| {
+        v.get(k)
+            .and_then(toml::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+    };
+    let mut reference = text("ref");
+    if let Some(own) = v
+        .get("projects")
+        .and_then(|p| p.get(root.display().to_string().as_str()))
+        .and_then(toml::Value::as_str)
+        .map(str::trim)
+    {
+        if own == "off" {
+            return Ok(None);
+        }
+        if !own.is_empty() {
+            reference = Some(own.to_owned());
+        }
+    }
+    let Some(reference) = reference else {
+        return Ok(None);
+    };
+    if !reference.contains("@sha256:") {
+        return Err(format!(
+            "the org sandbox kit {reference} isn't pinned: name it by digest (…@sha256:…), so what's approved is what's used"
+        ));
+    }
+    let trust = match (text("key"), text("identity"), text("issuer")) {
+        (Some(key), _, _) => Trust::Key(match key.strip_prefix("~/") {
+            Some(rest) => dirs::home_dir().unwrap_or_default().join(rest),
+            None => PathBuf::from(key),
+        }),
+        (None, Some(identity), Some(issuer)) => Trust::Identity { identity, issuer },
+        _ => {
+            return Err(
+                "the org sandbox kit needs a signer: a public `key`, or the signer's `identity` and `issuer`"
+                    .into(),
+            );
+        }
+    };
+    Ok(Some(OrgKit { reference, trust }))
+}
+
+/// Check the org kit's signature with sbx, then read what it declares
+/// (from the published kit; nothing is built). Blocks.
+pub fn check_org(org: &OrgKit) -> Result<OrgApplied, String> {
+    let sbx = crate::sandbox::sbx().ok_or("sbx isn't installed")?;
+    let mut verify = std::process::Command::new(&sbx);
+    verify.args(["kit", "verify", &org.reference, "--json"]);
+    match &org.trust {
+        Trust::Key(key) => {
+            verify.arg("--key").arg(key);
+        }
+        Trust::Identity { identity, issuer } => {
+            verify.args([
+                "--certificate-identity",
+                identity,
+                "--certificate-oidc-issuer",
+                issuer,
+            ]);
+        }
+    }
+    let out = run(&mut verify)?;
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);
+    if v["verified"] != true {
+        let why = v["error"]
+            .as_str()
+            .map(str::to_owned)
+            .unwrap_or_else(|| String::from_utf8_lossy(&out.stderr).trim().to_owned());
+        return Err(format!(
+            "the org sandbox kit {} didn't pass its signature check: {why}",
+            org.reference
+        ));
+    }
+    let out =
+        run(std::process::Command::new(&sbx).args(["kit", "inspect", &org.reference, "--json"]))?;
+    let v: Value = serde_json::from_slice(&out.stdout).map_err(|_| {
+        format!(
+            "couldn't read the org sandbox kit {}: {}",
+            org.reference,
+            String::from_utf8_lossy(&out.stderr).trim()
+        )
+    })?;
+    if v["kind"] != "mixin" {
+        return Err(format!(
+            "the org sandbox kit {} isn't a mixin (it's {})",
+            org.reference, v["kind"]
+        ));
+    }
+    Ok(OrgApplied {
+        reference: org.reference.clone(),
+        name: v["displayName"]
+            .as_str()
+            .or(v["name"].as_str())
+            .unwrap_or("org kit")
+            .to_owned(),
+        network: v["permissions"]["network"]["allow"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|h| h.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default(),
+        guidance: v["agentInstructions"]["content"]
+            .as_str()
+            .map(|c| c.trim().chars().take(MAX_GUIDANCE).collect()),
+    })
+}
+
+/// `cmd` with its output, within two minutes (a registry can be slow).
+fn run(cmd: &mut std::process::Command) -> Result<std::process::Output, String> {
+    let mut child = cmd
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("couldn't run sbx: {e}"))?;
+    let start = std::time::Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => return child.wait_with_output().map_err(|e| e.to_string()),
+            Ok(None) if start.elapsed() < std::time::Duration::from_secs(120) => {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("sbx took too long checking the org sandbox kit".into());
+            }
+        }
+    }
+}
+
+impl OrgApplied {
+    /// The approval card's lines for it.
+    pub fn details(&self) -> Vec<(String, String)> {
+        let mut d = vec![
+            (
+                "Org kit".into(),
+                format!("{} ({}), signature checked", self.name, self.reference),
+            ),
+            (
+                "Org kit may reach".into(),
+                if self.network.is_empty() {
+                    "nothing more".into()
+                } else {
+                    self.network.join(", ")
+                },
+            ),
+        ];
+        if let Some(g) = &self.guidance {
+            d.push(("Org kit tells the agent".into(), g.clone()));
+        }
+        d
+    }
+}
+
+/// Kits the developer approved: by project (the worktree's top) and hash,
+/// and org kits by their pinned reference.
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Approved {
     #[serde(default)]
     projects: std::collections::BTreeMap<String, Vec<String>>,
+    #[serde(default)]
+    org: Vec<String>,
+}
+
+pub fn org_approved(reference: &str) -> bool {
+    approved_list().org.iter().any(|r| r == reference)
+}
+
+pub fn approve_org(reference: &str) -> anyhow::Result<()> {
+    let mut all = approved_list();
+    if !all.org.iter().any(|r| r == reference) {
+        all.org.push(reference.to_owned());
+    }
+    save(&all)
+}
+
+fn save(all: &Approved) -> anyhow::Result<()> {
+    let file = approvals_file().ok_or_else(|| anyhow::anyhow!("no state folder"))?;
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(file, serde_json::to_vec_pretty(all)?)?;
+    Ok(())
 }
 
 fn approvals_file() -> Option<PathBuf> {
@@ -437,17 +671,12 @@ pub fn is_approved(root: &Path, hash: &str) -> bool {
 }
 
 pub fn approve(root: &Path, hash: &str) -> anyhow::Result<()> {
-    let file = approvals_file().ok_or_else(|| anyhow::anyhow!("no state folder"))?;
     let mut all = approved_list();
     let list = all.projects.entry(root.display().to_string()).or_default();
     if !list.iter().any(|x| x == hash) {
         list.push(hash.to_owned());
     }
-    if let Some(dir) = file.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    std::fs::write(file, serde_json::to_vec_pretty(&all)?)?;
-    Ok(())
+    save(&all)
 }
 
 #[cfg(test)]
@@ -522,8 +751,45 @@ capabilities:
                 .is_none()
         );
         // The note inside lists what's installed.
-        let text = instructions(&k.applied()).unwrap();
+        let text = instructions(None, Some(&k.applied())).unwrap();
         assert!(text.contains("node 22.11.0, pnpm 9.12.0"), "{text}");
+    }
+
+    #[test]
+    fn the_org_kit_is_read_from_settings() {
+        let root = Path::new("/p/app");
+        let v: toml::Value = toml::from_str(
+            "ref = \"docker.io/acme/devbox@sha256:abc\"\nkey = \"/k/org.pub\"\n[projects]\n\"/p/other\" = \"off\"\n\"/p/own\" = \"docker.io/acme/web@sha256:def\"\n",
+        )
+        .unwrap();
+        let org = org_from(&v, root).unwrap().unwrap();
+        assert_eq!(org.reference, "docker.io/acme/devbox@sha256:abc");
+        assert_eq!(org.trust, Trust::Key("/k/org.pub".into()));
+        assert!(org_from(&v, Path::new("/p/other")).unwrap().is_none());
+        assert_eq!(
+            org_from(&v, Path::new("/p/own"))
+                .unwrap()
+                .unwrap()
+                .reference,
+            "docker.io/acme/web@sha256:def"
+        );
+        // A tag can move: refused. So is a kit nobody has to have signed.
+        let tag: toml::Value =
+            toml::from_str("ref = \"docker.io/acme/devbox:1\"\nkey = \"/k\"\n").unwrap();
+        assert!(org_from(&tag, root).unwrap_err().contains("pinned"));
+        let unsigned: toml::Value =
+            toml::from_str("ref = \"docker.io/acme/devbox@sha256:abc\"\n").unwrap();
+        assert!(org_from(&unsigned, root).unwrap_err().contains("signer"));
+        let keyless: toml::Value = toml::from_str(
+            "ref = \"docker.io/acme/devbox@sha256:abc\"\nidentity = \"https://github.com/acme/kits/.github/workflows/publish.yml@refs/heads/main\"\nissuer = \"https://token.actions.githubusercontent.com\"\n",
+        )
+        .unwrap();
+        assert!(matches!(
+            org_from(&keyless, root).unwrap().unwrap().trust,
+            Trust::Identity { .. }
+        ));
+        let empty: toml::Value = toml::from_str("ref = \"\"\n").unwrap();
+        assert!(org_from(&empty, root).unwrap().is_none());
     }
 
     #[test]

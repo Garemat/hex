@@ -425,6 +425,9 @@ Design and reasons: docs/SANDBOX.md.
   starts with its tools installed, built once and cached, so agents
   don't spend turns installing them. hex asks before building a kit and
   again whenever it changes (docs/KITS.md).
+- **Org sandbox kit**: a signed, digest-pinned kit your org publishes
+  (Settings → Agents → Org sandbox kit) goes beneath every project's
+  kit; hex checks its signature before each new sandbox.
 - **Sandboxes list** (`Ctrl+Shift+D`): every Docker sandbox, on this
   machine and in the cloud, with its state (running ones in the cloud
   marked as billed), size, age and the session it belongs to. A running

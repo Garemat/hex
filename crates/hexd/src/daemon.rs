@@ -165,11 +165,12 @@ impl Daemon {
         daemon
     }
 
-    /// Before a session in a local sandbox: if its project has a sandbox
-    /// kit hex hasn't been told to use, as it is now, ask (docs/KITS.md).
+    /// Before a session in a local sandbox: if its project's kit, or the
+    /// org's kit beneath it, isn't one hex has been told to use, as it is
+    /// now, check it and ask (docs/KITS.md).
     async fn approve_kit(self: &Arc<Self>, cwd: Option<std::path::PathBuf>) -> Result<(), String> {
         let Some(cwd) = cwd else { return Ok(()) };
-        let found = tokio::task::spawn_blocking(move || {
+        let found = tokio::task::spawn_blocking(move || -> Result<_, String> {
             let root = crate::sandbox::project_root(&cwd);
             let check = crate::workspace::state_dir()
                 .unwrap_or_else(std::env::temp_dir)
@@ -177,16 +178,30 @@ impl Daemon {
                 .join(SessionId::new().to_string());
             let kit = crate::kit::stage(&root, &check);
             let _ = std::fs::remove_dir_all(&check);
-            kit.map(|k| k.map(|k| (root, k)))
+            let kit = kit
+                .map_err(|e| format!("this project's sandbox kit can't be used: {e:#}"))?
+                .filter(|k| !crate::kit::is_approved(&root, &k.hash));
+            // The org's: its signature checked before it's shown.
+            let org = match crate::kit::org_for(&root)? {
+                Some(o) if !crate::kit::org_approved(&o.reference) => {
+                    Some(crate::kit::check_org(&o)?)
+                }
+                _ => None,
+            };
+            Ok((root, kit, org))
         })
         .await
-        .map_err(|e| e.to_string())?
-        .map_err(|e| format!("this project's sandbox kit can't be used: {e:#}"))?;
-        let Some((root, kit)) = found else {
+        .map_err(|e| e.to_string())??;
+        let (root, kit, org) = found;
+        if kit.is_none() && org.is_none() {
             return Ok(());
-        };
-        if crate::kit::is_approved(&root, &kit.hash) {
-            return Ok(());
+        }
+        let mut details = Vec::new();
+        if let Some(o) = &org {
+            details.extend(o.details());
+        }
+        if let Some(k) = &kit {
+            details.extend(k.details());
         }
         let (_keep, gone) = tokio::sync::watch::channel(false);
         let labels = hex_protocol::CardLabels {
@@ -197,21 +212,24 @@ impl Daemon {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
+        let title = match (&org, &kit) {
+            (Some(_), Some(_)) => format!("Use the org's and {name}'s sandbox kits?"),
+            (Some(_), None) => format!("Use the org sandbox kit for {name}?"),
+            _ => format!("Use {name}'s sandbox kit?"),
+        };
         self.approvals
-            .ask_labeled(
-                &self.events,
-                "this project",
-                format!("Use {name}'s sandbox kit?"),
-                kit.details(),
-                labels,
-                gone,
-            )
+            .ask_labeled(&self.events, "this project", title, details, labels, gone)
             .await
             .map_err(|_| {
-                "The project's sandbox kit wasn't allowed, so the session wasn't started."
-                    .to_owned()
+                "The sandbox kit wasn't allowed, so the session wasn't started.".to_owned()
             })?;
-        crate::kit::approve(&root, &kit.hash).map_err(|e| format!("{e:#}"))
+        if let Some(o) = &org {
+            crate::kit::approve_org(&o.reference).map_err(|e| format!("{e:#}"))?;
+        }
+        if let Some(k) = &kit {
+            crate::kit::approve(&root, &k.hash).map_err(|e| format!("{e:#}"))?;
+        }
+        Ok(())
     }
 
     /// Respawn saved sessions under their old ids.

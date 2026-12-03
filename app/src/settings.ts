@@ -402,6 +402,32 @@ function defaultTool(): string {
   return config.settings.default_tool || providers().find((p) => p.teams)?.id || providers()[0]?.id || "";
 }
 
+/** The org's sandbox kit: a signed base every project's sandboxes start
+ * from, beneath the project's own kit. */
+function orgKit(row: (label: string, sub: string, ...controls: HTMLElement[]) => HTMLElement): HTMLElement {
+  const org = config.settings.sandbox?.org_kit ?? {};
+  const set = (change: (o: NonNullable<typeof org>) => void) =>
+    save((s) => {
+      const next = { ...(s.sandbox.org_kit ?? {}) };
+      change(next);
+      s.sandbox = { ...s.sandbox, org_kit: next };
+    });
+  const field = (value: string | undefined, label: string, placeholder: string, apply: (v: string) => void) => {
+    const el = h("input.settext", { type: "text", value: value ?? "", placeholder, "aria-label": label, spellcheck: false }) as HTMLInputElement;
+    el.addEventListener("change", () => apply(el.value.trim()));
+    return el;
+  };
+  return h(
+    "fieldset",
+    {},
+    h("legend", {}, "Org sandbox kit"),
+    h("div.preview", {}, "A signed kit your org publishes (the tools, certificates and settings everyone's sandboxes need), layered beneath each project's own kit in local sandboxes. hex checks its signature before each new sandbox and asks you the first time. A project can opt out in settings.toml ([sandbox.org_kit.projects], \"off\")."),
+    row("Kit", "Pinned by digest, so what you approve is what's used", field(org.ref, "Org kit reference", "docker.io/acme/devbox@sha256:…", (v) => set((o) => (o.ref = v)))),
+    row("Public key", "A PEM file, if the kit is signed with a key", field(org.key, "Org kit public key", "~/.config/hex/acme-kit.pub", (v) => set((o) => (o.key = v)))),
+    row("Or signer", "For keyless signing: the signer's identity and OIDC issuer", field(org.identity, "Org kit signer identity", "https://github.com/acme/kits/.github/workflows/publish.yml@refs/heads/main", (v) => set((o) => (o.identity = v))), field(org.issuer, "Org kit signer issuer", "https://token.actions.githubusercontent.com", (v) => set((o) => (o.issuer = v)))),
+  );
+}
+
 /** The routing rules: what to start for which kind of work. */
 function routing(): HTMLElement {
   const routes = config.settings.assistant.routes;
@@ -727,6 +753,7 @@ function agentsSection(): HTMLElement[] {
         select(String(config.settings.sandbox?.cloud_idle_minutes ?? 5), CLOUD_IDLE, "Pause an idle cloud session after", (v) => save((s) => (s.sandbox = { ...s.sandbox, cloud_idle_minutes: Number(v) }))),
       ),
     ),
+    orgKit(row),
     h(
       "fieldset",
       {},

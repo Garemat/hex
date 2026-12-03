@@ -194,6 +194,14 @@ echo "$@" >> "$d/sbx-calls"
 case "$1" in
   ls) cat "$d/sbx-ls" 2>/dev/null || echo '[]';;
   secret) cat > "$d/sbx-secret";;
+  kit)
+    if [ "$2" = verify ]; then
+      if [ -e "$d/sbx-kit-unsigned" ]; then echo '{"verified":false,"error":"kit is not signed"}'; exit 1; fi
+      echo '{"verified":true}'
+    fi
+    if [ "$2" = inspect ]; then
+      echo '{"kind":"mixin","displayName":"Acme devbox","permissions":{"network":{"allow":["git.acme.test:443"]}},"agentInstructions":{"content":"Acme tools are in /opt/acme."}}'
+    fi;;
   policy)
     if [ "$2" = approval ] && [ "$3" = ls ]; then cat "$d/sbx-approvals" 2>/dev/null || echo '[]'; fi
     if [ "$2" = approval ] && [ "$3" = respond ]; then rm -f "$d/sbx-approvals"; fi;;
@@ -3286,6 +3294,159 @@ async fn a_project_kit_is_approved_then_used() {
         _ => None,
     })
     .await;
+}
+
+/// The org's kit (docs/KITS.md, Phase 2): pinned and signed, checked with
+/// sbx, asked about with the project's on one card, and layered beneath
+/// it; a project can opt out, and an unsigned one stops the session.
+#[tokio::test]
+async fn the_org_kit_is_checked_and_layered_beneath_the_project_kit() {
+    let d = start().await;
+    let (mut r, mut w) = transport::connect_to(&d.addr).await.unwrap();
+    let root = d.dir.as_ref().unwrap().path().to_path_buf();
+    let repo = root.join("orgapp");
+    let kit = repo.join(".hex/sandbox");
+    std::fs::create_dir_all(&kit).unwrap();
+    test_git(&repo, &["init", "--quiet", "--template=", "-b", "work"]);
+    std::fs::write(
+        kit.join("tools.yaml"),
+        "schemaVersion: \"3\"\nkind: mixin\nprovides: [\"just@1.36.0\"]\n",
+    )
+    .unwrap();
+    let reference = "docker.io/acme/devbox@sha256:0123abcd";
+    let settings = root.join("hex/settings.toml");
+    let base = std::fs::read_to_string(&settings).unwrap();
+    std::fs::write(
+        &settings,
+        format!("{base}\n[sandbox.org_kit]\nref = \"{reference}\"\nkey = \"/keys/acme.pub\"\n"),
+    )
+    .unwrap();
+    let spawn = |req: u64| ClientMsg::Spawn {
+        req,
+        spawn: SpawnRequest {
+            spell: "boxed".into(),
+            cwd: Some(repo.clone()),
+            cols: 80,
+            rows: 24,
+            runtime: hex_protocol::Runtime::Sandbox,
+            ..SpawnRequest::default()
+        },
+    };
+    send(&mut w, spawn(1)).await;
+    let a = expect(&mut r, |m| match m {
+        DaemonMsg::ApprovalRequest { approval } => Some(approval),
+        DaemonMsg::Error { message, .. } => panic!("{message}"),
+        DaemonMsg::Spawned { .. } => panic!("started without asking"),
+        _ => None,
+    })
+    .await;
+    let shown = format!("{} {:?}", a.title, a.details);
+    assert!(a.title.contains("org's and orgapp's"), "{shown}");
+    assert!(
+        shown.contains("Acme devbox") && shown.contains("signature checked"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("git.acme.test:443") && shown.contains("just@1.36.0"),
+        "{shown}"
+    );
+    send(
+        &mut w,
+        ClientMsg::Approve {
+            id: a.id,
+            allow: true,
+            choices: Default::default(),
+            reason: None,
+        },
+    )
+    .await;
+    let info = expect(&mut r, |m| match m {
+        DaemonMsg::Spawned { req: 1, session } => Some(session),
+        DaemonMsg::Error { message, .. } => panic!("{message}"),
+        _ => None,
+    })
+    .await;
+    let name = info.sandbox.unwrap();
+    let calls = || std::fs::read_to_string(root.join("bin/sbx-calls")).unwrap_or_default();
+    let mut create = None;
+    for _ in 0..50 {
+        create = calls()
+            .lines()
+            .find(|l| l.starts_with(&format!("create --name {name} ")))
+            .map(str::to_owned);
+        if create.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let create = create.expect("it made the sandbox");
+    let staged = root.join(format!("state/sandbox/{name}/kit"));
+    assert!(
+        create.contains(&format!(
+            "--kit {reference} --kit {} shell ",
+            staged.display()
+        )),
+        "the org's kit, then the project's: {create}"
+    );
+    assert!(
+        calls().contains(&format!(
+            "kit verify {reference} --json --key /keys/acme.pub"
+        )),
+        "{}",
+        calls()
+    );
+
+    // Approved now: no card. Unsigned: no session.
+    std::fs::write(root.join("bin/sbx-kit-unsigned"), "").unwrap();
+    send(&mut w, spawn(2)).await;
+    expect(&mut r, |m| match m {
+        DaemonMsg::Error {
+            req: Some(2),
+            message,
+        } => {
+            assert!(message.contains("signature check"), "{message}");
+            Some(())
+        }
+        DaemonMsg::Spawned { req: 2, .. } => panic!("started with an unsigned org kit"),
+        DaemonMsg::ApprovalRequest { .. } => panic!("asked again"),
+        _ => None,
+    })
+    .await;
+
+    // The project opts out: no org kit, no check.
+    let canonical = dunce::canonicalize(&repo).unwrap();
+    std::fs::write(
+        &settings,
+        format!(
+            "{base}\n[sandbox.org_kit]\nref = \"{reference}\"\nkey = \"/keys/acme.pub\"\n[sandbox.org_kit.projects]\n\"{}\" = \"off\"\n",
+            canonical.display()
+        ),
+    )
+    .unwrap();
+    send(&mut w, spawn(3)).await;
+    let other = expect(&mut r, |m| match m {
+        DaemonMsg::Spawned { req: 3, session } => Some(session),
+        DaemonMsg::Error { message, .. } => panic!("{message}"),
+        DaemonMsg::ApprovalRequest { .. } => panic!("asked about an org kit it opted out of"),
+        _ => None,
+    })
+    .await;
+    let other = other.sandbox.unwrap();
+    for _ in 0..50 {
+        if calls()
+            .lines()
+            .any(|l| l.starts_with(&format!("create --name {other} ")))
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let create = calls()
+        .lines()
+        .find(|l| l.starts_with(&format!("create --name {other} ")))
+        .unwrap()
+        .to_owned();
+    assert!(!create.contains(reference), "{create}");
 }
 
 /// A plan made in a sandbox is built in one: the builder runs where its

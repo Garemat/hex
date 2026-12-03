@@ -69,7 +69,19 @@ export interface Settings {
   routing: Routing;
   /** Docker sandboxes: the size a cloud session starts at when its spell
    * names none, and the minutes it sits idle before it's paused (0 never). */
-  sandbox: { cloud_size: CloudSize; cloud_idle_minutes: number };
+  sandbox: { cloud_size: CloudSize; cloud_idle_minutes: number; org_kit?: OrgKit };
+}
+
+/** The org's signed sandbox kit, beneath every project's (docs/KITS.md). */
+export interface OrgKit {
+  /** Pinned by digest: registry/repo@sha256:… */
+  ref?: string;
+  /** A PEM public key file, or the keyless signer's identity and issuer. */
+  key?: string;
+  identity?: string;
+  issuer?: string;
+  /** By project folder: "off", or another reference. */
+  projects?: Record<string, string>;
 }
 
 /** Docker's cloud sizes, smallest first. */

@@ -553,6 +553,35 @@ pub struct SandboxSettings {
     /// Minutes a cloud session sits idle before hex pauses it (stops its
     /// sandbox until a key is typed); 0 never.
     pub cloud_idle_minutes: u32,
+    /// The org's sandbox kit, beneath every project's (docs/KITS.md).
+    #[serde(skip_serializing_if = "OrgKitSettings::is_empty")]
+    pub org_kit: OrgKitSettings,
+}
+
+/// The org's signed sandbox kit. hexd reads this.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OrgKitSettings {
+    /// Pinned by digest: `registry/repo@sha256:…`.
+    #[serde(rename = "ref", skip_serializing_if = "String::is_empty")]
+    pub reference: String,
+    /// A PEM public key file, for key-based signatures...
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub key: String,
+    /// ...or the keyless signer's identity and OIDC issuer.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub identity: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub issuer: String,
+    /// By project (the worktree's top): "off", or another reference.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub projects: std::collections::BTreeMap<String, String>,
+}
+
+impl OrgKitSettings {
+    fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 impl Default for SandboxSettings {
@@ -560,6 +589,7 @@ impl Default for SandboxSettings {
         Self {
             cloud_size: "small".into(),
             cloud_idle_minutes: 5,
+            org_kit: OrgKitSettings::default(),
         }
     }
 }

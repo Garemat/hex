@@ -1,6 +1,6 @@
 # Dev tools in sandboxes (kits): handover brief
 
-Status: **Phase 1 built** (local project kits, 2026-12-03); Phases 2 (signed org layer) and 3 (cloud) planned in PLAN.md. Written 2026-12-01 at the end of the Claude session
+Status: **Phases 1 and 2 built** (local project kits and the signed org kit, 2026-12-03); Phase 3 (cloud) planned in PLAN.md. Written 2026-12-01 at the end of the Claude session
 that built Docker sandboxes (local and cloud), idle pause, the sandboxes
 panel and teams in local sandboxes. Read `docs/SANDBOX.md` first: it
 records the design, both reviews, what was probed and what was built.
@@ -236,3 +236,77 @@ says so in the terminal and starts without it.
 - approval is all or nothing per kit, with each host listed. Ticking
   hosts one by one would mean rewriting the kit, and a kit missing the
   hosts its tools need fails in ways that are hard to follow.
+
+## Phase 2, as built (2026-12-03): the org's kit
+
+**Settings** (`settings.toml`; the first three are also in Settings →
+Agents → Org sandbox kit):
+
+```toml
+[sandbox.org_kit]
+ref = "docker.io/acme/devbox@sha256:…"   # pinned by digest; a tag is refused
+key = "~/.config/hex/acme-kit.pub"         # key-based signature, or:
+# identity = "https://github.com/acme/kits/.github/workflows/publish.yml@refs/heads/main"
+# issuer = "https://token.actions.githubusercontent.com"
+
+[sandbox.org_kit.projects]
+"/home/me/src/legacy" = "off"                          # no org kit here
+"/home/me/src/web" = "docker.io/acme/web@sha256:…"   # another one here
+```
+
+The `projects` keys are the project's top folder (the worktree's top),
+as hex shows it.
+
+**Checks.** Whenever a new local sandbox is made, hex runs
+`sbx kit verify <ref> --json` with the key (or the identity and issuer)
+and refuses the session unless it reports `verified: true`. It then reads
+`sbx kit inspect <ref> --json`, which gives the kind, name, network rules
+and agent guidance without building anything; a kit that isn't a mixin
+is refused. A reference without a digest, or with no signer configured,
+is an error before anything runs.
+
+**Approval.** One card covers both kits when either is new:
+- the org kit's name and reference ("signature checked");
+- the hosts it may reach;
+- its guidance;
+- then the project kit's lines.
+
+Approved org references are kept in `<state>/kits.json` (`org`).
+Because a reference is pinned, a new digest is a new approval.
+
+**Layering.** `sbx create … --kit <org ref> --kit <project kit> <agent
+kit>`: the org's beneath the project's. The record keeps the org kit a
+sandbox was made with; resuming one whose org kit has changed prints
+the same kind of note as a changed project kit. hex's instructions
+inside start with the org kit's guidance, then the project's tools.
+
+**Publishing an org kit** (for whoever owns it):
+- v3 kits are built and pushed with Docker Buildx (`docker buildx build
+  -f kit.yaml --output type=registry,…`);
+- they're signed with `sbx kit sign --key cosign.key <ref>`, or keyless
+  in CI, which is best (GitHub Actions mints the identity token);
+- `sbx kit push` only takes older `spec.yaml` kits.
+
+sbx itself only allows kits from `docker.io/` and `dhi.io/` by default:
+add the org's registry with `sbx settings set kit.allowedSources …`.
+Private registries use `sbx secret set --registry` (hex stores no
+credentials).
+
+**Tests:**
+- unit (`the_org_kit_is_read_from_settings`): pinning, signer required,
+  key or identity, per-project off or another reference;
+- e2e with the stand-in sbx
+  (`the_org_kit_is_checked_and_layered_beneath_the_project_kit`): the
+  verify call with the key, one card for both kits, `--kit` order, no
+  session when the signature check fails, opt-out.
+
+**Not checked live:** no signed v3 kit could be published from this
+machine (it has no Docker Buildx), and none of Docker's own published
+kits are signed. Real `sbx kit verify` was run against those unsigned
+kits and printed exactly what hex reads (`{"verified": false, "error":
+"kit is not signed"}`). The first real org kit published from CI is the
+live test.
+
+**Not yet:** org kits in Docker's cloud (Phase 3). Coming back to a
+sandbox that was removed meanwhile makes a new one without the org kit,
+until the next new session.

@@ -183,6 +183,9 @@ pub(crate) struct Record {
     /// The project kit it was made with, if any.
     #[serde(default)]
     pub project_kit: Option<crate::kit::Applied>,
+    /// The org's kit it was made with, if any.
+    #[serde(default)]
+    pub org_kit: Option<crate::kit::OrgApplied>,
 }
 
 /// What `hexd sandbox-run` does.
@@ -225,6 +228,9 @@ pub struct Plan {
     /// made from this plan: hex's staged copy and what it installs.
     #[serde(default)]
     pub project_kit: Option<(PathBuf, crate::kit::Applied)>,
+    /// The org's kit (signature checked, approved), beneath the project's.
+    #[serde(default)]
+    pub org_kit: Option<crate::kit::OrgApplied>,
     /// Said in the terminal before the agent starts.
     #[serde(default)]
     pub notes: Vec<String>,
@@ -333,6 +339,7 @@ pub fn prepare(spell: &Spell, req: Request) -> anyhow::Result<Prepared> {
             folders: Vec::new(),
             size: None,
             project_kit: None,
+            org_kit: None,
         });
     }
     let mut record = record.unwrap_or_else(|| unreachable!());
@@ -376,6 +383,32 @@ pub fn prepare(spell: &Spell, req: Request) -> anyhow::Result<Prepared> {
     let kit_plan = current
         .filter(|_| approved)
         .map(|k| (k.staged.clone(), k.applied()));
+    // The org's kit beneath it: its signature checked each time a sandbox
+    // is made from it.
+    let org = if req.cloud {
+        None
+    } else {
+        crate::kit::org_for(&root).map_err(anyhow::Error::msg)?
+    };
+    let org_plan = match &org {
+        Some(o) if made.is_none() => {
+            if !crate::kit::org_approved(&o.reference) {
+                anyhow::bail!("{KIT_UNAPPROVED} (the org kit {})", o.reference);
+            }
+            Some(crate::kit::check_org(o).map_err(anyhow::Error::msg)?)
+        }
+        _ => None,
+    };
+    if let Some(m) = &made {
+        let then = m.org_kit.as_ref().map(|o| o.reference.as_str());
+        let now = org.as_ref().map(|o| o.reference.as_str());
+        if then != now {
+            notes.push(
+                "the org sandbox kit for this project has changed since this session's sandbox was made; it keeps the old one: start a new session to use the kit as it is now"
+                    .to_owned(),
+            );
+        }
+    }
     if req.cloud
         && let Some(ep) = &spell.def.endpoint
         && guest_url(&ep.url).0.contains(GUEST_HOST)
@@ -588,6 +621,7 @@ pub fn prepare(spell: &Spell, req: Request) -> anyhow::Result<Prepared> {
             .and_then(|t| Some((t.id().to_owned(), t.guest_trust()?.to_owned()))),
         resume_args: req.cloud.then_some(resume_args),
         project_kit: kit_plan,
+        org_kit: org_plan,
         notes,
         mcp: match req.tools {
             Some((scope, socket)) => Some((
@@ -1417,6 +1451,14 @@ fn ready_here(sbx: &Path, plan: &Plan, key: Option<&str>) -> Result<(), String> 
         println!("hex: creating sandbox {}…", plan.name);
         let mut create = Command::new(sbx);
         create.args(["create", "--name", &plan.name, "--static-mcp", static_mcp]);
+        // The org's kit first, then the project's over it.
+        if let Some(org) = &plan.org_kit {
+            println!(
+                "hex: with the org sandbox kit {} ({})",
+                org.name, org.reference
+            );
+            create.arg("--kit").arg(&org.reference);
+        }
         if let Some((staged, applied)) = &plan.project_kit {
             println!(
                 "hex: with this project's sandbox kit ({}); the first build takes a minute or two",
@@ -1441,6 +1483,7 @@ fn ready_here(sbx: &Path, plan: &Plan, key: Option<&str>) -> Result<(), String> 
             && let Some(mut r) = read_record(&dir)
         {
             r.project_kit = plan.project_kit.as_ref().map(|(_, a)| a.clone());
+            r.org_kit = plan.org_kit.clone();
             let _ = write_record(&dir, &r);
         }
         if !ok {
@@ -1521,8 +1564,7 @@ fn write_instructions(sbx: &Path, plan: &Plan, cloud: bool) {
     let mut text = text.clone();
     if let Some(extra) = dir_for(&plan.name)
         .and_then(|d| read_record(&d))
-        .and_then(|r| r.project_kit)
-        .and_then(|a| crate::kit::instructions(&a))
+        .and_then(|r| crate::kit::instructions(r.org_kit.as_ref(), r.project_kit.as_ref()))
     {
         text.push_str(&extra);
     }
@@ -1668,6 +1710,7 @@ mod tests {
             resume_args: Some(vec!["--resume".into(), CONVERSATION.into()]),
             mcp: None,
             project_kit: None,
+            org_kit: None,
             notes: Vec::new(),
         };
         assert_eq!(resumed_argv(&plan, "abc"), ["claude", "--resume", "abc"]);
