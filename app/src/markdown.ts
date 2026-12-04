@@ -72,7 +72,7 @@ export function renderMarkdown(text: string, memory: SectionMemory, openLink: (h
     if (!a) return;
     e.preventDefault();
     const href = a.getAttribute("href") ?? "";
-    if (/^(https?|mailto):/i.test(href)) openLink(href);
+    if (/^(https?|mailto):/i.test(href) || href.startsWith("#session-")) openLink(href);
   });
   return root;
 }

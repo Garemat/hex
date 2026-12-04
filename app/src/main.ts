@@ -1,4 +1,6 @@
 import "@fontsource/ibm-plex-sans/400.css";
+import { loadAgents } from "./agents";
+import { loadProviders } from "./catalog";
 import "@fontsource/ibm-plex-sans/500.css";
 import "@fontsource/ibm-plex-sans/600.css";
 import "@fontsource/jetbrains-mono/400.css";
@@ -22,9 +24,18 @@ import { Terminals } from "./terminals";
 import { config, type GestureId, loadConfig, onConfigChange, watchConfig } from "./config";
 import { GLOBAL_ACTIONS, actionFor } from "./keys";
 import { initInstructions, instructionsFocusChanged, toggleInstructions } from "./instructions";
+import { clearApprovals, resolveApproval, showApproval, showTask } from "./approvals";
+import { docChanged, initDocPanes, refreshDocPanes } from "./docpane";
+import { setDocOpener } from "./termlinks";
+import { initAssistant, toggleAssistant } from "./assistant";
+import { openSearch } from "./search";
+import { toggleSandboxes } from "./sandboxes";
 import { openSettings } from "./settings";
 import { renderUsageFoot } from "./usagefoot";
-import { cacheOf, fmtDuration, h, hexmark, setHome, stateText, toast, updateCache } from "./ui";
+import { renderLimitsFoot, setLimits } from "./limitsfoot";
+import { noteResets } from "./handover";
+import { onSpellsSaved, spellsChanged } from "./endpoints";
+import { cacheOf, fmtDuration, h, hexmark, sessionLabel, setHome, stateText, toast, updateCache } from "./ui";
 
 /** Identifies this window's workspace writes so it can ignore their echo. */
 const CLIENT_ID = L.newId("gui");
@@ -37,6 +48,13 @@ const tabsEl = $<HTMLElement>("#tabs");
 const summaryEl = $<HTMLElement>("#summary");
 const statusEl = $<HTMLElement>("#status");
 const connEl = $<HTMLElement>("#conn");
+/** The cog's dot and label say whether hexd is there; Settings listens too. */
+function showConnection(ok: boolean) {
+  connEl.className = `cog-dot ${ok ? "ok" : "warn"}`;
+  $<HTMLButtonElement>("#settingsBtn").setAttribute("aria-label", `Settings (${ok ? "hexd connected" : "reconnecting to hexd"})`);
+  $<HTMLButtonElement>("#settingsBtn").title = `Settings (Ctrl+,) · ${ok ? "hexd connected" : "reconnecting to hexd…"}`;
+  window.dispatchEvent(new Event("hex-connection"));
+}
 
 const sessions = new Map<string, SessionInfo>();
 /** Don't write the workspace back until we've seen the daemon's copy. */
@@ -67,6 +85,7 @@ function renderSummary() {
 function renderChrome() {
   renderSummary();
   renderUsageFoot($<HTMLElement>("#usageFoot"), sessions.values());
+  renderLimitsFoot($<HTMLElement>("#limitsFoot"));
   renderTabs(tabsEl, app);
   renderSidebar(sidebarEl, app);
 }
@@ -80,6 +99,7 @@ function renderAll(slide = 0) {
 /** Keep elapsed times and cache timers moving without re-rendering. */
 function tick() {
   const now = Date.now();
+  noteResets(sessions.values(), now);
   for (const el of document.querySelectorAll<HTMLElement>("[data-since]")) {
     const s = sessions.get(el.dataset.since!);
     if (s) el.textContent = stateText(s, now);
@@ -105,9 +125,15 @@ function focusedSession(): string | null {
 const app: App = {
   sessions,
   spells: [],
+  teams: [],
+  works: new Map(),
   ws: L.sanitize(null),
   unseen: new Set(),
   terminals: new Terminals(status, (id) => sessions.get(id)?.cwd ?? null),
+
+  openDocument(path, session) {
+    openDocument(path, session);
+  },
 
   show(session) {
     const before = app.ws.active;
@@ -211,7 +237,43 @@ const app: App = {
   kill(session) {
     invoke("kill_session", { session }).catch((e) => status(String(e)));
   },
+
+  endSessions(ids) {
+    invoke("end_sessions", { sessions: ids }).catch((e) => status(String(e)));
+  },
+
+  keepAwake(session, on) {
+    invoke("keep_awake", { session, on })
+      .then(() => status(on ? "Kept awake while idle (billed while it runs)" : "Pauses again when idle"))
+      .catch((e) => status(String(e)));
+  },
+
+  takeCloudCommits(session) {
+    invoke("take_cloud_commits", { session })
+      .then(() => status("Brought the cloud's commits here"))
+      .catch((e) => status(String(e)));
+  },
+
+  sandboxShell(session) {
+    invoke<SessionInfo>("sandbox_shell", { session })
+      .then((s) => {
+        sessions.set(s.id, s);
+        const tab = L.activeTab(app.ws);
+        L.place(app.ws, s.id, tab.focused ?? null, tab.focused ? "right" : "center");
+        persist();
+        renderAll();
+      })
+      .catch((e) => status(String(e)));
+  },
+
+  removeWork(work) {
+    invoke("remove_work", { work }).catch((e) => status(String(e)));
+  },
 };
+onSpellsSaved((list) => {
+  app.spells = list;
+  void loadProviders(true);
+});
 
 /* ---------- navigation ---------- */
 
@@ -281,6 +343,18 @@ function onKey(e: KeyboardEvent) {
     case "instructions":
       toggleInstructions();
       break;
+    case "assistant":
+      toggleAssistant();
+      break;
+    case "sandboxes":
+      toggleSandboxes(app);
+      break;
+    case "search": {
+      // Start from the terminal's selection, if there is one.
+      const selected = s ? app.terminals.selection(s) : "";
+      openSearch(app, selected.includes("\n") ? "" : selected);
+      break;
+    }
     case "copy":
       if (!s) return;
       void app.terminals.copy(s);
@@ -310,6 +384,11 @@ function onDaemon(ev: DaemonEvent) {
   switch (ev.type) {
     case "spells":
       app.spells = ev.spells;
+      spellsChanged(ev.spells);
+      app.teams = ev.teams ?? [];
+      // Connected (again): the agents, for cards that name who runs them.
+      void loadAgents().catch(() => {});
+      void loadProviders(true);
       break;
     case "sessions": {
       sessions.clear();
@@ -328,7 +407,9 @@ function onDaemon(ev: DaemonEvent) {
       sessions.set(ev.session.id, ev.session);
       noteStateChange(prev, ev.session);
       renderChrome();
-      if (prev) updatePane(stage, app, ev.session);
+      // A piece of work's slot shows its sessions' state in its own way.
+      if (ev.session.work && prev?.state.kind !== ev.session.state.kind) renderGrid(stage, app);
+      else if (prev) updatePane(stage, app, ev.session);
       else renderGrid(stage, app); // a pane may already be waiting for it
       break;
     }
@@ -352,17 +433,77 @@ function onDaemon(ev: DaemonEvent) {
     case "error":
       status(ev.message);
       break;
+    case "approval_request":
+      showApproval(ev.approval);
+      break;
+    case "approval_resolved":
+      resolveApproval(ev.id);
+      break;
+    case "show_session":
+      // Work the assistant started opens beside what you're looking at.
+      if (sessions.has(ev.session) && L.tabShowing(app.ws, ev.session) < 0) {
+        app.place(ev.session, L.activeTab(app.ws).focused, L.activeTab(app.ws).layout ? "right" : "center");
+      } else if (sessions.has(ev.session)) app.show(ev.session);
+      break;
+    case "works":
+      app.works = new Map(ev.works.map((w) => [w.id, w]));
+      if (ev.works.map((w) => L.attachWork(app.ws, w)).some(Boolean)) persist();
+      renderAll();
+      break;
+    case "limits":
+      setLimits(ev.limits);
+      renderLimitsFoot($<HTMLElement>("#limitsFoot"));
+      break;
+    case "work_removed":
+      app.works.delete(ev.work);
+      L.forgetWork(app.ws, ev.work);
+      persist();
+      renderAll();
+      break;
+    case "work_updated":
+      app.works.set(ev.work.id, ev.work);
+      if (L.attachWork(app.ws, ev.work)) persist();
+      renderAll();
+      break;
+    case "doc_updated":
+      // A new plan or review opens beside its session when that's on
+      // screen (else a card offers it); edits just refresh open panes.
+      // A piece of work shows its own documents in its slot.
+      if (ev.kind !== "edit" && !(ev.session && sessions.get(ev.session)?.work)) {
+        if (ev.session && L.tabShowing(app.ws, ev.session) >= 0) openDocument(ev.path, ev.session);
+        else if (!L.paneShowingDoc(app.ws, ev.path)) {
+          const s = ev.session ? sessions.get(ev.session) : undefined;
+          const name = ev.path.split(/[\\/]/).pop() ?? ev.path;
+          showTask(
+            {
+              id: [...ev.path].reduce((a, c) => (a * 31 + c.charCodeAt(0)) >>> 0, 7),
+              title: `${s ? sessionLabel(s) : "A session"} wrote ${name}`,
+              detail: ev.kind === "plan" ? "A new plan revision." : "A second opinion on the plan.",
+              state: "done",
+              path: ev.path,
+              session: ev.session,
+            },
+            openDocument,
+          );
+        }
+      }
+      docChanged(ev.path, ev.kind);
+      break;
+    case "task":
+      showTask(ev.task, openDocument);
+      break;
     case "connected":
+      clearApprovals();
       // The session list follows; reattach once we know which sessions survived.
       reattachPending = true;
       document.body.classList.remove("offline");
-      connEl.textContent = "● connected";
-      connEl.className = "ok";
+      showConnection(true);
       break;
     case "disconnected":
+      clearApprovals();
       document.body.classList.add("offline");
-      connEl.textContent = "● reconnecting…";
-      connEl.className = "warn";
+      showConnection(false);
+      status("Reconnecting to hexd…");
       break;
     case "welcome":
       status(`hexd · pid ${ev.daemon_pid}`);
@@ -391,10 +532,37 @@ async function checkBuild(pid: number, theirs: string) {
 $<HTMLButtonElement>("#castBtn").addEventListener("click", () => app.openCast());
 $<HTMLButtonElement>("#settingsBtn").addEventListener("click", () => openSettings());
 $<HTMLButtonElement>("#instrBtn").addEventListener("click", () => toggleInstructions());
-initInstructions($<HTMLElement>("#instructions"), () => {
-  const id = focusedSession();
-  return (id && sessions.get(id)) || null;
-});
+$<HTMLButtonElement>("#searchBtn").addEventListener("click", () => openSearch(app));
+$<HTMLButtonElement>("#askBtn").addEventListener("click", () => toggleAssistant());
+initDocPanes((path) =>
+  // A document inside a piece of work's slot redraws with the slot.
+  stage.querySelector(`.work-pane .doc-pane[data-doc="${CSS.escape(path)}"]`)
+    ? renderGrid(stage, app)
+    : refreshDocPanes(
+    stage,
+    app,
+    path,
+    (pid) => L.findPane(L.activeTab(app.ws).layout, pid),
+    (pid) => L.activeTab(app.ws).focused === pid,
+  ),
+);
+
+/** Show a document in a pane beside its session (once), and bring it into view. */
+function openDocument(path: string, session: string | null) {
+  if (L.openDoc(app.ws, { path, session })) app.layoutChanged();
+  const at = L.paneShowingDoc(app.ws, path);
+  if (at && at.tab !== app.ws.active) app.switchTab(at.tab);
+}
+setDocOpener(openDocument);
+initInstructions(
+  $<HTMLElement>("#instructions"),
+  () => {
+    const id = focusedSession();
+    return (id && sessions.get(id)) || null;
+  },
+  (s) => app.spells.find((sp) => sp.name === s.spell)?.tool ?? null,
+  (path) => openDocument(path, null),
+);
 window.addEventListener("keydown", onKey, true);
 const g = () => config.settings.gestures;
 const swipe = { threshold: () => g().swipe_distance };
@@ -432,6 +600,7 @@ onConfigChange(() => {
   renderChrome();
 });
 await loadConfig().catch((e) => status(`Couldn't load settings: ${e}`));
+initAssistant(app, $<HTMLElement>("#assistant"), focusedSession);
 await watchConfig();
 renderAll();
 await listen<DaemonEvent>(DAEMON_EVENT, (e) => onDaemon(e.payload));

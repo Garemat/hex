@@ -1,11 +1,17 @@
 name: Release
 
-# Push a tag like v0.2.0 to build installers for every platform into a draft
-# GitHub release. Review the draft, then publish it.
+# A merge into main whose version (Cargo.toml, app/package.json,
+# tauri.conf.json) has no release yet builds installers for every platform,
+# tags the merge v<version> and publishes the release once all three built.
+# Merges that don't change the version release nothing.
 on:
   push:
-    tags: ["v*"]
+    branches: [main]
   workflow_dispatch:
+
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 permissions:
   contents: write
@@ -14,8 +20,38 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  version:
+    name: Version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      release: ${{ steps.v.outputs.release }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cargo=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          npm=$(jq -r .version app/package.json)
+          tauri=$(jq -r .version app/src-tauri/tauri.conf.json)
+          if [ "$cargo" != "$npm" ] || [ "$cargo" != "$tauri" ]; then
+            echo "::error::Versions differ: Cargo.toml $cargo, package.json $npm, tauri.conf.json $tauri"
+            exit 1
+          fi
+          echo "version=$cargo" >> "$GITHUB_OUTPUT"
+          # A draft left by a failed run is built again.
+          if [ "$(gh release view "v$cargo" --json isDraft -q .isDraft 2>/dev/null)" = "false" ]; then
+            echo "v$cargo is already released; nothing to do."
+            echo "release=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "release=true" >> "$GITHUB_OUTPUT"
+          fi
+
   bundle:
     name: ${{ matrix.name }}
+    needs: version
+    if: needs.version.outputs.release == 'true'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -52,7 +88,7 @@ jobs:
         working-directory: app
         run: npm ci
 
-      # hexd and hex-hook ship inside the app as sidecars.
+      # hexd, hex-hook, hex-git and hex-chat ship inside the app as sidecars.
       - name: Build sidecars
         working-directory: app
         run: npm run sidecars
@@ -64,10 +100,20 @@ jobs:
           projectPath: app
           tauriScript: npm run tauri
           args: --config src-tauri/tauri.bundle.json
-          tagName: ${{ github.ref_type == 'tag' && github.ref_name || format('v__VERSION__-{0}', github.run_number) }}
-          releaseName: hex ${{ github.ref_type == 'tag' && github.ref_name || 'v__VERSION__ (manual build)' }}
+          tagName: v${{ needs.version.outputs.version }}
+          releaseName: hex v${{ needs.version.outputs.version }}
+          releaseCommitish: ${{ github.sha }}
           releaseBody: |
             Installers for Linux (AppImage, deb, rpm), macOS (Apple silicon) and Windows.
             These builds are not code-signed yet, so macOS and Windows will warn before the first launch.
           releaseDraft: true
           prerelease: false
+
+  publish:
+    name: Publish
+    needs: [version, bundle]
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release edit "v${{ needs.version.outputs.version }}" --repo "$GITHUB_REPOSITORY" --draft=false --latest

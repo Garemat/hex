@@ -3,17 +3,37 @@
 //! Owns every PTY so sessions outlive the GUI. Clients connect over a local
 //! socket (see `hex_protocol::transport`).
 
+mod actions;
+mod activity;
+mod adapters;
+mod approvals;
+mod assistant;
+mod cloud;
 mod daemon;
+mod docs;
+mod gitflow;
+mod handover;
 mod hooks;
 mod instructions;
+mod limits;
 mod login_env;
+mod mcp;
 mod osc;
+mod plans;
+
+mod kit;
 mod repo;
 mod restore;
-mod scrollback;
+mod routing;
+mod sandbox;
+mod second;
 mod session;
 mod spells;
-mod usage;
+mod teams;
+mod tools;
+
+mod vt;
+mod works;
 mod workspace;
 
 use anyhow::Context;
@@ -22,8 +42,45 @@ use interprocess::local_socket::{ListenerOptions, tokio::prelude::*};
 use tracing_subscriber::EnvFilter;
 
 fn main() -> anyhow::Result<()> {
+    // `hexd mcp`: the assistant's tools for MCP clients, over stdio.
+    if std::env::args().nth(1).as_deref() == Some("mcp") {
+        // Set by hex where sbx runs it for a sandboxed session (rather than
+        // taken from what the caller's environment says).
+        let args: Vec<String> = std::env::args().collect();
+        let after = |flag: &str| {
+            args.iter()
+                .position(|a| a == flag)
+                .and_then(|i| args.get(i + 1))
+                .cloned()
+        };
+        // SAFETY: no other threads exist yet.
+        unsafe {
+            if let Some(id) = after("--session") {
+                std::env::set_var(hex_protocol::ENV_SESSION_ID, id);
+            }
+            if let Some(socket) = after("--socket") {
+                std::env::set_var(hex_protocol::ENV_SOCKET, socket);
+            }
+        }
+        return tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?
+            .block_on(mcp::serve(mcp::Scope {
+                read_only: std::env::args().any(|a| a == "--read-only"),
+                team: std::env::args().any(|a| a == "--team"),
+                review: std::env::args().any(|a| a == "--review"),
+                gateway: std::env::args().any(|a| a == "--gateway"),
+            }));
+    }
+    // `hexd sandbox-run`: a sandboxed session's terminal (docs/SANDBOX.md).
+    if std::env::args().nth(1).as_deref() == Some("sandbox-run") {
+        std::process::exit(sandbox::run());
+    }
     // SAFETY: no other threads exist yet; the tokio runtime starts below.
-    unsafe { login_env::adopt() };
+    unsafe {
+        login_env::adopt();
+        forget_parent_agent();
+    }
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?
@@ -59,6 +116,32 @@ async fn run() -> anyhow::Result<()> {
             }
             Err(e) => tracing::warn!("accept failed: {e}"),
         }
+    }
+}
+
+/// Markers Claude Code sets on processes it runs. If hexd was started from
+/// inside a Claude session, sessions would inherit them and Claude would
+/// treat each one as its child: no transcript, no `--agents`. User settings
+/// (`CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_USE_BEDROCK`, ...) are kept.
+const PARENT_AGENT_MARKERS: &[&str] = &[
+    "CLAUDECODE",
+    "CLAUDE_CODE_CHILD_SESSION",
+    "CLAUDE_CODE_ENTRYPOINT",
+    "CLAUDE_CODE_EXECPATH",
+    "CLAUDE_CODE_MESSAGING_SOCKET",
+    "CLAUDE_CODE_MESSAGING_TOKEN",
+    "CLAUDE_CODE_SESSION_ATTENDED",
+    "CLAUDE_CODE_SESSION_ID",
+    "CLAUDE_EFFORT",
+    "CLAUDE_PID",
+];
+
+/// # Safety
+/// Call before any other thread starts.
+unsafe fn forget_parent_agent() {
+    for name in PARENT_AGENT_MARKERS {
+        // SAFETY: the caller guarantees no other threads are running.
+        unsafe { std::env::remove_var(name) };
     }
 }
 

@@ -80,6 +80,10 @@ mod tests {
 
     fn info() -> SessionInfo {
         SessionInfo {
+            sandbox: None,
+            cloud: false,
+            paused: false,
+            keep_awake: false,
             id: SessionId::new(),
             spell: "claude".into(),
             title: "claude".into(),
@@ -91,6 +95,10 @@ mod tests {
             created_ms: 0,
             repo: None,
             usage: None,
+            name: None,
+            summary: None,
+            work: None,
+            limit: None,
         }
     }
 

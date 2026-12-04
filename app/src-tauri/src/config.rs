@@ -174,7 +174,8 @@ fn parse_layout(
         .into_iter()
         .take(slots)
         .map(|p| LayoutPane {
-            spell: p.spell.unwrap_or_else(|| "claude".into()),
+            // Empty: the default agent tool.
+            spell: p.spell.unwrap_or_default(),
             branch: p.branch.filter(|b| !b.trim().is_empty()),
         })
         .collect();
@@ -527,21 +528,289 @@ pub fn ensure_themes_dir() -> CmdResult<PathBuf> {
 #[serde(default)]
 pub struct Settings {
     pub theme: String,
+    /// The agent tool to use when none is named ("claude", "codex"); empty
+    /// for the first one installed. hexd reads this.
+    pub default_tool: String,
     /// Action → key combos, only where they differ from the defaults.
     pub keys: BTreeMap<String, Vec<String>>,
     pub gestures: Gestures,
     pub links: Links,
     pub usage: UsageSettings,
+    pub assistant: AssistantSettings,
+    pub planning: PlanningSettings,
+    pub build: BuildSettings,
+    pub routing: RoutingSettings,
+    pub sandbox: SandboxSettings,
+}
+
+/// Docker sandboxes. hexd reads this.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SandboxSettings {
+    /// The size a cloud session starts at when the spell names none:
+    /// micro, small, medium, large or xl.
+    pub cloud_size: String,
+    /// Minutes a cloud session sits idle before hex pauses it (stops its
+    /// sandbox until a key is typed); 0 never.
+    pub cloud_idle_minutes: u32,
+    /// The org's sandbox kit, beneath every project's (docs/KITS.md).
+    #[serde(skip_serializing_if = "OrgKitSettings::is_empty")]
+    pub org_kit: OrgKitSettings,
+    /// The developer's own kits (folders on this machine), between the
+    /// org's and the project's, for the folders each names.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub kits: Vec<OwnKitSettings>,
+}
+
+/// One of the developer's own sandbox kits. hexd reads this.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OwnKitSettings {
+    /// The kit's folder.
+    pub path: String,
+    /// Where it's used (a project inside one of these); none: everywhere.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub folders: Vec<String>,
+}
+
+/// The org's signed sandbox kit. hexd reads this.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OrgKitSettings {
+    /// Pinned by digest: `registry/repo@sha256:…`.
+    #[serde(rename = "ref", skip_serializing_if = "String::is_empty")]
+    pub reference: String,
+    /// A PEM public key file, for key-based signatures...
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub key: String,
+    /// ...or the keyless signer's identity and OIDC issuer.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub identity: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub issuer: String,
+    /// By project (the worktree's top): "off", or another reference.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub projects: std::collections::BTreeMap<String, String>,
+}
+
+impl OrgKitSettings {
+    fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+impl Default for SandboxSettings {
+    fn default() -> Self {
+        Self {
+            cloud_size: "small".into(),
+            cloud_idle_minutes: 5,
+            org_kit: OrgKitSettings::default(),
+            kits: Vec::new(),
+        }
+    }
+}
+
+/// Which tool new work starts on, by order and plan limits. hexd reads
+/// this (see docs/ROUTING.md).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RoutingSettings {
+    /// Tool ids, most preferred first. Empty: `default_tool`, then the rest.
+    pub order: Vec<String>,
+    /// Near a limit: "ask" (a choice on the card), "auto" or "never".
+    pub fallback: String,
+    /// Percent used at which a tool counts as near its limit, per window.
+    pub switch_at: BTreeMap<String, u8>,
+    /// hex's own agents switch this much earlier.
+    pub reserve: u8,
+    /// Per-tool overrides (`[routing.tools.codex.switch_at]`).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub tools: BTreeMap<String, ToolRouting>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ToolRouting {
+    pub switch_at: BTreeMap<String, u8>,
+}
+
+impl Default for RoutingSettings {
+    fn default() -> Self {
+        Self {
+            order: Vec::new(),
+            fallback: "ask".into(),
+            switch_at: [("5h".to_owned(), 90), ("week".to_owned(), 90)].into(),
+            reserve: 15,
+            tools: BTreeMap::new(),
+        }
+    }
+}
+
+/// After a build. hexd reads this.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BuildSettings {
+    pub verify: Verify,
+}
+
+/// The verifier agent checks a finished build against its plan.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Verify {
+    /// "always", "ask" or "never".
+    pub when: String,
+    /// Findings sent straight to the builder to fix, by tag: "blocker",
+    /// "suggestion", "nitpick".
+    pub fix: Vec<String>,
+}
+
+impl Default for Verify {
+    fn default() -> Self {
+        Self {
+            when: "ask".into(),
+            fix: vec!["blocker".into(), "suggestion".into()],
+        }
+    }
+}
+
+/// Planning teams. hexd reads this.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PlanningSettings {
+    pub second_pass: SecondPass,
+}
+
+/// A second model from another provider looks at a team's plan.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SecondPass {
+    /// "always", "ask" or "never".
+    pub when: String,
+    /// "review" (critique the plan) or "independent" (plan separately).
+    /// Who runs it is the `second-opinion` agent (agents.toml).
+    pub mode: String,
+}
+
+impl Default for SecondPass {
+    fn default() -> Self {
+        Self {
+            when: "ask".into(),
+            mode: "review".into(),
+        }
+    }
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Self {
             theme: "graphite".into(),
+            default_tool: String::new(),
             keys: BTreeMap::new(),
             gestures: Gestures::default(),
             links: Links::default(),
             usage: UsageSettings::default(),
+            assistant: AssistantSettings::default(),
+            planning: PlanningSettings::default(),
+            build: BuildSettings::default(),
+            routing: RoutingSettings::default(),
+            sandbox: SandboxSettings::default(),
+        }
+    }
+}
+
+/// Who answers the assistant's questions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Provider {
+    /// The Claude API.
+    Anthropic,
+    /// Anything that speaks OpenAI's chat completions: OpenAI, or a local
+    /// server such as Ollama, LM Studio, llama.cpp or vLLM.
+    Openai,
+    /// An agent tool on this computer (Claude Code, Codex), run by hexd
+    /// with the user's own login (no API key; counts toward its plan).
+    /// `claude_code`, the old name, still reads.
+    #[default]
+    #[serde(alias = "claude_code")]
+    Agent,
+}
+
+/// The assistant's model. Its API key lives in the system keychain.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AssistantSettings {
+    pub provider: Provider,
+    /// For `agent`: which tool ("claude", "codex"); empty for the default.
+    pub tool: String,
+    /// Empty, for `agent`: the tool's own pick for the assistant.
+    pub model: String,
+    /// The server; empty for the provider's own.
+    pub base_url: String,
+    /// The user has been told what the assistant reads and sends.
+    pub acknowledged: bool,
+    /// Whether the assistant's actions wait for approval: "always" or
+    /// "never". hexd reads this.
+    pub confirm: String,
+    /// Where new projects go; empty for `~/hex/work`. hexd reads this.
+    pub work_folder: String,
+    /// How to start new work: the assistant picks the first rule that fits.
+    pub routes: Vec<Route>,
+}
+
+/// A routing rule: for work like `when`, start `spell` (as `team`, on
+/// `model`). Empty fields are left to the defaults.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Route {
+    pub when: String,
+    /// Empty for the default agent tool.
+    pub spell: String,
+    pub team: String,
+    /// One of hex's agents (instead of a team): it picks the model and
+    /// effort for whichever tool runs it.
+    pub agent: String,
+    pub model: String,
+}
+
+impl Route {
+    fn new(when: &str, team: &str, agent: &str) -> Self {
+        Self {
+            when: when.into(),
+            team: team.into(),
+            agent: agent.into(),
+            ..Self::default()
+        }
+    }
+}
+
+pub fn default_routes() -> Vec<Route> {
+    vec![
+        Route::new(
+            "Planning: a new project, a large feature, or anything with open design questions",
+            "plan",
+            "",
+        ),
+        Route::new(
+            "Building something planned or sizeable (several steps or files)",
+            "build",
+            "",
+        ),
+        // The builder agent: Sonnet on Claude Code, its own pick on others.
+        Route::new("A small, specific change or fix", "", "builder"),
+    ]
+}
+
+impl Default for AssistantSettings {
+    fn default() -> Self {
+        Self {
+            provider: Provider::Agent,
+            tool: String::new(),
+            model: String::new(),
+            base_url: String::new(),
+            acknowledged: false,
+            confirm: "always".into(),
+            work_folder: String::new(),
+            routes: default_routes(),
         }
     }
 }
@@ -570,13 +839,26 @@ pub struct Price {
 
 /// Token and cost display. The model tables add to (and override) hex's
 /// built-in ones, matched by model id prefix.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UsageSettings {
     pub footer: UsageFooter,
+    /// Show each tool's plan limits (5 hour, weekly) in the sidebar.
+    pub limits: bool,
     /// Context window per model, in tokens.
     pub context_windows: BTreeMap<String, u64>,
     pub prices: BTreeMap<String, Price>,
+}
+
+impl Default for UsageSettings {
+    fn default() -> Self {
+        Self {
+            footer: UsageFooter::default(),
+            limits: true,
+            context_windows: BTreeMap::new(),
+            prices: BTreeMap::new(),
+        }
+    }
 }
 
 /// What a swipe steps through. "Next" is down the sidebar or right along the tabs.
@@ -845,7 +1127,7 @@ mod tests {
         assert_eq!(
             dev.panes[0],
             LayoutPane {
-                spell: "claude".into(),
+                spell: String::new(),
                 branch: Some("ask".into())
             }
         );
@@ -874,6 +1156,15 @@ mod tests {
     }
 
     #[test]
+    fn the_old_claude_code_provider_still_reads() {
+        let s: Settings =
+            toml::from_str("[assistant]\nprovider = \"claude_code\"\nmodel = \"haiku\"\n").unwrap();
+        assert_eq!(s.assistant.provider, Provider::Agent);
+        assert_eq!(s.assistant.tool, "");
+        assert_eq!(s.assistant.model, "haiku");
+    }
+
+    #[test]
     fn settings_round_trip_with_defaults() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.toml");
@@ -898,5 +1189,81 @@ mod tests {
         let bad = read_settings(Some(&path));
         assert_eq!(bad.settings, Settings::default());
         assert!(bad.problem.is_some());
+    }
+}
+
+/* ---------- sandbox notes ---------- */
+
+/// What every sandboxed agent is told: hex's own notes, and the
+/// developer's `sandbox.md` added after them (hexd reads the same file).
+#[derive(Debug, Clone, Serialize)]
+pub struct SandboxNotes {
+    pub path: PathBuf,
+    pub text: String,
+    pub builtin: &'static str,
+}
+
+fn sandbox_notes_path() -> Option<PathBuf> {
+    config_dir().map(|d| d.join("sandbox.md"))
+}
+
+#[tauri::command]
+pub fn sandbox_notes() -> CmdResult<SandboxNotes> {
+    let path = sandbox_notes_path().ok_or("no config folder")?;
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    Ok(SandboxNotes {
+        path,
+        text,
+        builtin: hex_protocol::SANDBOX_NOTES,
+    })
+}
+
+/// Save the developer's own sandbox notes (empty: none).
+#[tauri::command]
+pub fn save_sandbox_notes(text: String) -> CmdResult<()> {
+    let path = sandbox_notes_path().ok_or("no config folder")?;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    let text = text.trim();
+    let body = if text.is_empty() {
+        String::new()
+    } else {
+        format!("{text}\n")
+    };
+    std::fs::write(&path, body).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod registry {
+    /// The app's settings registry (settingsSchema.ts) names real keys, and
+    /// its defaults are the Rust ones, so "Changed from default" is right.
+    #[test]
+    fn the_settings_registry_matches_the_defaults() {
+        let src = include_str!("../../src/settingsSchema.ts");
+        let defaults = serde_json::to_value(super::Settings::default()).unwrap();
+        let mut seen = 0;
+        let mut key = None;
+        for line in src.lines().map(str::trim) {
+            if let Some(k) = line
+                .strip_prefix("key: \"")
+                .and_then(|l| l.strip_suffix("\","))
+            {
+                key = Some(k.to_owned());
+            } else if let (Some(k), Some(d)) = (&key, line.strip_prefix("default: ")) {
+                let want: serde_json::Value =
+                    serde_json::from_str(d.trim_end_matches(',')).unwrap();
+                let got = k.split('.').fold(&defaults, |v, part| &v[part]);
+                // Left out of the file while empty (skip_serializing_if).
+                let empty = got.is_null() && want == serde_json::json!("");
+                assert!(
+                    empty || got == &want,
+                    "{k}: the registry's default {want} isn't the Rust one, {got}"
+                );
+                seen += 1;
+                key = None;
+            }
+        }
+        assert!(seen >= 10, "read {seen} settings from the registry");
     }
 }

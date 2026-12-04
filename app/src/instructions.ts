@@ -1,8 +1,11 @@
-// The instructions panel: the CLAUDE.md stack the focused session loads, in
-// load order, with sizes, previews and quick edit. hexd finds the files the
-// way Claude Code does (see crates/hexd/src/instructions.rs).
+// The instructions panel: the files the focused session's agent loads, in
+// load order, with sizes and previews. AGENTS.md is the shared source for
+// every agent: hex passes it to tools that don't read it themselves (see
+// crates/hexd/src/adapters), and a CLAUDE.md only Claude Code reads can be
+// moved into it. Files open in hex's editor.
 
 import { invoke } from "@tauri-apps/api/core";
+import { startDraft } from "./docpane";
 import type { InstructionFile, InstructionScope, Instructions, SessionInfo } from "./protocol";
 import { renderMarkdown } from "./markdown";
 import { fmtTokens, relativeTo, tokens } from "./tokens";
@@ -15,7 +18,7 @@ const SCOPES: Record<InstructionScope, { label: string; hint: string }> = {
   rules: { label: "Rule", hint: "A project rule in .claude/rules" },
   local: { label: "Local", hint: "Just you, in this project (usually git-ignored)" },
   import: { label: "Import", hint: "Pulled in by an @path line in the file above" },
-  agents: { label: "AGENTS.md", hint: "Read by other agents. Claude reads it only if a CLAUDE.md imports it" },
+  agents: { label: "Shared", hint: "AGENTS.md: the project's instructions for every agent" },
 };
 
 const POLL_MS = 4000;
@@ -24,6 +27,10 @@ const STORE_KEY = "hex.instructions.open";
 interface State {
   el: HTMLElement;
   focused: () => SessionInfo | null;
+  /** The tool a session runs ("claude", "codex"). */
+  toolOf: (s: SessionInfo) => string | null;
+  /** Open a markdown file in hex's editor. */
+  openDoc: (path: string) => void;
   open: boolean;
   cwd: string | null;
   data: Instructions | null;
@@ -40,14 +47,14 @@ interface State {
 
 let st: State | null = null;
 
-export function initInstructions(el: HTMLElement, focused: () => SessionInfo | null) {
+export function initInstructions(el: HTMLElement, focused: () => SessionInfo | null, toolOf: State["toolOf"], openDoc: State["openDoc"]) {
   let open = false;
   try {
     open = localStorage.getItem(STORE_KEY) === "1";
   } catch {
     /* storage unavailable */
   }
-  st = { el, focused, open, cwd: null, data: null, shown: "", error: null, expanded: new Set(), raw: new Set(), sections: new Map(), timer: undefined };
+  st = { el, focused, toolOf, openDoc, open, cwd: null, data: null, shown: "", error: null, expanded: new Set(), raw: new Set(), sections: new Map(), timer: undefined };
   window.addEventListener("focus", () => void refresh());
   apply();
 }
@@ -98,7 +105,7 @@ async function refresh() {
   }
   if (!cwd) return render(session);
   try {
-    const data = await invoke<Instructions>("get_instructions", { cwd });
+    const data = await invoke<Instructions>("get_instructions", { cwd, tool: session ? st.toolOf(session) : null });
     if (st.cwd !== cwd) return; // focus moved on while we waited
     st.data = data;
     st.error = null;
@@ -130,7 +137,7 @@ function render(session: SessionInfo | null) {
   const scroll = st.el.querySelector(".ins-body")?.scrollTop ?? 0;
   const body = h("div.ins-body");
   if (!session || !session.cwd) {
-    body.append(h("p.ins-empty", {}, "Focus a session to see the CLAUDE.md files it loads."));
+    body.append(h("p.ins-empty", {}, "Focus a session to see the instruction files its agent loads."));
   } else if (st.error) {
     body.append(h("p.ins-empty", {}, `Couldn't read the instructions: ${st.error}`));
   } else if (!st.data) {
@@ -143,7 +150,7 @@ function render(session: SessionInfo | null) {
 }
 
 function content(data: Instructions): HTMLElement[] {
-  const loaded = data.files.filter((f) => f.scope !== "agents" && !f.conditional);
+  const loaded = data.files.filter((f) => (f.scope !== "agents" || data.agents_md_used) && !f.conditional);
   const total = loaded.reduce((n, f) => n + tokens(f.bytes), 0);
   const out: HTMLElement[] = [
     h(
@@ -154,29 +161,87 @@ function content(data: Instructions): HTMLElement[] {
     ),
   ];
 
-  const inCheckout = data.files.some((f) => (f.scope === "project" || f.scope === "local") && f.path.startsWith(data.suggested));
-  if (!inCheckout) {
-    const create = h("button.btn.small", { type: "button" }, "Create CLAUDE.md");
+  if (data.handoff) out.push(h("p.ins-handoff", {}, data.handoff));
+  out.push(...callouts(data));
+  out.push(h("ol.ins-list", {}, ...data.files.map((f) => fileRow(f, data.suggested))));
+  if (data.files.length === 0) out.push(h("p.ins-empty", {}, "No instruction files apply here."));
+  return out;
+}
+
+/** Text, minus `@AGENTS.md` import lines, for comparing files. */
+const body = (text: string) =>
+  text
+    .split("\n")
+    .filter((l) => !/^\s*@AGENTS(\.override)?\.md\s*$/.test(l))
+    .join("\n")
+    .trim();
+
+/**
+ * Nudges towards one shared file: create AGENTS.md when the checkout has
+ * none, and move a CLAUDE.md (which only Claude Code reads) into it.
+ */
+function callouts(data: Instructions): HTMLElement[] {
+  const top = data.suggested.replace(/[\\/]+$/, "");
+  const at = (name: string) => data.files.find((f) => f.path === `${top}/${name}` || f.path === `${top}\\${name}`);
+  const agents = at("AGENTS.md");
+  const claude = at("CLAUDE.md");
+  const out: HTMLElement[] = [];
+  if (!agents) {
+    const create = h("button.btn.small", { type: "button" }, "Create AGENTS.md");
     create.addEventListener("click", () =>
-      invoke<string>("create_instructions", { dir: data.suggested })
-        .then((path) => invoke("open_path", { path }))
-        .then(() => {
-          toast("Created. Save it and it shows up here.");
+      invoke<string>("create_instructions", { dir: data.suggested, name: "AGENTS.md" })
+        .then((path) => {
+          // With a CLAUDE.md, start from its text.
+          if (claude && body(claude.text)) startDraft(path, `# ${basename(top)}\n\n${body(claude.text)}\n`);
+          st!.openDoc(path);
           void refresh();
         })
         .catch((e) => toast(String(e))),
     );
-    out.push(h("div.ins-callout", {}, h("span", {}, "No CLAUDE.md in ", h("b", {}, basename(data.suggested)), " yet."), create));
+    out.push(
+      h(
+        "div.ins-callout",
+        {},
+        h("span", {}, "No AGENTS.md in ", h("b", {}, basename(top)), ". It's the one file every agent's instructions come from."),
+        create,
+      ),
+    );
+  } else if (claude && body(claude.text)) {
+    const own = body(claude.text);
+    if (!body(agents.text).includes(own)) {
+      const move = h("button.btn.small", { type: "button" }, "Move into AGENTS.md");
+      move.addEventListener("click", () => {
+        startDraft(agents.path, `${agents.text.trimEnd()}\n\n## From CLAUDE.md\n\n${own}\n`);
+        st!.openDoc(agents.path);
+      });
+      out.push(
+        h(
+          "div.ins-callout",
+          {},
+          h("span", {}, "CLAUDE.md has instructions only Claude Code reads. Move them into AGENTS.md (you tidy and save it), and every agent gets them."),
+          move,
+        ),
+      );
+    } else {
+      const replace = h("button.btn.small", { type: "button" }, "Replace CLAUDE.md with @AGENTS.md");
+      replace.addEventListener("click", () =>
+        invoke("write_doc", { path: claude.path, text: "@AGENTS.md\n" })
+          .then(() => {
+            toast("CLAUDE.md now imports AGENTS.md");
+            void refresh();
+          })
+          .catch((e) => toast(String(e))),
+      );
+      out.push(h("div.ins-callout", {}, h("span", {}, "AGENTS.md has everything in CLAUDE.md now. Make CLAUDE.md just import it, so there's one file to keep."), replace));
+    }
   }
-
-  out.push(h("ol.ins-list", {}, ...data.files.map((f) => fileRow(f, data.suggested))));
-  if (data.files.length === 0) out.push(h("p.ins-empty", {}, "No instruction files apply here."));
   return out;
 }
 
 function fileRow(f: InstructionFile, root: string): HTMLElement {
   const scope = SCOPES[f.scope];
   const open = st!.expanded.has(f.path);
+  const used = !!st!.data?.agents_md_used;
   const toggle = h(
     "button.ins-file",
     { type: "button", "aria-expanded": String(open), title: tilde(f.path) },
@@ -192,7 +257,10 @@ function fileRow(f: InstructionFile, root: string): HTMLElement {
   });
 
   const edit = h("button.btn.small", { type: "button" }, "Edit");
-  edit.addEventListener("click", () => invoke("open_path", { path: f.path }).catch((e) => toast(String(e))));
+  // Markdown opens in hex's editor; anything else in your own.
+  edit.addEventListener("click", () =>
+    /\.md$/i.test(f.path) ? st!.openDoc(f.path) : void invoke("open_path", { path: f.path }).catch((e) => toast(String(e))),
+  );
   const reveal = h("button.btn.small", { type: "button" }, "Show in folder");
   reveal.addEventListener("click", () => invoke("reveal_path", { path: f.path }).catch((e) => toast(String(e))));
 
@@ -207,7 +275,9 @@ function fileRow(f: InstructionFile, root: string): HTMLElement {
     get: (key: string) => st!.sections.get(`${f.path}::${key}`),
     set: (key: string, open: boolean) => void st!.sections.set(`${f.path}::${key}`, open),
   };
-  const openLink = (url: string) => void invoke("open_url", { url }).catch((e) => toast(String(e)));
+  const openLink = (url: string) => {
+    if (!url.startsWith("#")) void invoke("open_url", { url }).catch((e) => toast(String(e)));
+  };
   const preview = !f.text.trim()
     ? h("div.ins-text", {}, "(empty)")
     : raw || !/\.(md|markdown)$/i.test(f.path)
@@ -216,11 +286,11 @@ function fileRow(f: InstructionFile, root: string): HTMLElement {
 
   const notes: string[] = [];
   if (f.conditional) notes.push("Loads only when Claude works on files matching its paths:");
-  if (f.scope === "agents") notes.push("Not loaded by Claude unless a CLAUDE.md imports it.");
+  if (f.scope === "agents" && !used) notes.push(st!.data?.handoff ?? "Not loaded by this agent.");
   if (f.truncated) notes.push("Preview cut short; the file is longer.");
 
   return h(
-    `li.ins-item${f.scope === "agents" || f.conditional ? ".muted" : ""}`,
+    `li.ins-item${(f.scope === "agents" && !used) || f.conditional ? ".muted" : ""}`,
     { style: `--depth: ${f.depth}` },
     toggle,
     open

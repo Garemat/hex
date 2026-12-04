@@ -1,5 +1,6 @@
 // Small DOM and formatting helpers shared by the views.
 
+import { invoke } from "@tauri-apps/api/core";
 import type { SessionInfo } from "./protocol";
 import { contextWindow, modelLabel } from "./models";
 import { fmtTokens, usageSummary } from "./tokens";
@@ -51,6 +52,8 @@ export const hexmark = () => svg("hexmark", ["m"]);
 export type StateKey = "working" | "attention" | "idle" | "starting" | "untracked" | "exited";
 
 export function stateKey(s: SessionInfo): StateKey {
+  // Stopped at a limit it won't get past by itself: it needs you.
+  if (atLimit(s) && !s.limit?.waits) return "attention";
   switch (s.state.kind) {
     case "needs_attention":
       return "attention";
@@ -75,7 +78,53 @@ export function fmtDuration(ms: number): string {
   return `${Math.floor(m / 60)}h ${m % 60}m`;
 }
 
+/** Stopped at a plan limit (and not working or gone since). */
+const atLimit = (s: SessionInfo) => !!s.limit && s.state.kind !== "working" && s.state.kind !== "exited";
+
+const clock = (ms: number) => {
+  const at = new Date(ms);
+  const soon = ms - Date.now() < 20 * 3600_000;
+  return soon ? at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : at.toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" });
+};
+
+/** "At its 5h limit · resets 15:40", "Waits for the 5h reset · 15:40". */
+export function limitText(s: SessionInfo, now = Date.now()): string | null {
+  const l = s.limit;
+  if (!l || !atLimit(s)) return null;
+  const when = l.resets_ms ? clock(l.resets_ms) : l.resets;
+  const past = l.resets_ms !== null && now >= l.resets_ms;
+  switch (l.kind.type) {
+    case "spend":
+      return "Out of credits";
+    case "model":
+      return `${capitalise(l.kind.model)} limit · switch model`;
+    case "window": {
+      const w = l.kind.window ? `${l.kind.window} ` : "";
+      if (past) return l.waits ? `${capitalise(w)}limit reset · continuing` : `${capitalise(w)}limit reset · continue it`;
+      if (l.waits) return `Waits for the ${w}reset${when ? ` · ${when}` : ""}`;
+      return `At its ${w}limit${when ? ` · resets ${when}` : ""}`;
+    }
+  }
+}
+
+/** The tool's own words and what happens next, for a tooltip. */
+export function limitTitle(s: SessionInfo): string | undefined {
+  const l = s.limit;
+  if (!l || !atLimit(s)) return undefined;
+  const next =
+    l.kind.type === "spend"
+      ? "Waiting won't help: add credits, or hand the work to another tool."
+      : l.kind.type === "model"
+        ? "Another model of the same tool can carry on."
+        : l.waits
+          ? "It continues by itself at the reset."
+          : "It won't continue by itself: continue it after the reset, or hand it over.";
+  return `${l.message}\n\n${next}`;
+}
+
 export function stateText(s: SessionInfo, now = Date.now()): string {
+  const limit = limitText(s, now);
+  if (limit) return limit;
   const t = fmtDuration(now - s.state_since_ms);
   switch (s.state.kind) {
     case "working":
@@ -106,8 +155,24 @@ export function tilde(path: string | null | undefined): string {
 export const basename = (path: string | null | undefined) => (path ?? "").replace(/\/+$/, "").split(/[/\\]/).pop() ?? "";
 
 /** What to call a session in one line: its branch, else its folder, else its title. */
-export function sessionLabel(s: SessionInfo): string {
+/** Branches that say nothing about the work on them. */
+const GENERIC_BRANCH = /^(main|master|trunk|develop|dev)$/;
+
+/** Where a session is: its branch (or folder). */
+export function sessionPlace(s: SessionInfo): string {
   return s.repo?.branch ?? (s.repo ? "detached" : basename(s.cwd) || s.title);
+}
+
+/**
+ * What to call a session: the name you gave it (/rename), else a feature
+ * branch's name, else, on main and the like, the agent's own title for the
+ * conversation, else the branch.
+ */
+export function sessionLabel(s: SessionInfo): string {
+  const place = sessionPlace(s);
+  if (s.name) return s.name;
+  if (s.summary && (!s.repo?.branch || GENERIC_BRANCH.test(place))) return s.summary;
+  return place;
 }
 export const projectName = (s: SessionInfo) => s.repo?.name ?? "No repo";
 
@@ -123,7 +188,9 @@ export function cacheOf(s: SessionInfo, now = Date.now()): Cache | null {
   const u = s.usage;
   const from = u && u.last_request_ms > 0 ? u.last_request_ms : s.last_activity_ms;
   const ttl = u && u.last_request_ms > 0 ? u.cache_ttl_ms : CACHE_TTL_MS;
-  if (from === null) return null;
+  // A tool that doesn't say how long its cache lives (Codex): no timer
+  // rather than a made-up one.
+  if (from === null || ttl <= 0) return null;
   const left = from + ttl - now;
   const frac = Math.max(0, Math.min(1, left / ttl));
   let text = "cold";
@@ -137,7 +204,7 @@ export function cacheOf(s: SessionInfo, now = Date.now()): Cache | null {
 }
 
 /** Fresh → late through the theme's own colours (mixing in OKLCH passes through amber). */
-const cacheColor = (frac: number) =>
+export const cacheColor = (frac: number) =>
   `color-mix(in oklch, var(--cache-fresh) ${Math.round(frac * 100)}%, var(--cache-late))`;
 
 /** The model the conversation last used, e.g. "Opus 5.5". */
@@ -151,7 +218,7 @@ export function modelChip(s: SessionInfo): HTMLElement | null {
 export function contextChip(s: SessionInfo): HTMLElement | null {
   if (!s.usage || s.state.kind === "exited") return null;
   const used = s.usage.context_tokens;
-  const window = contextWindow(s.usage.model);
+  const window = s.usage.context_window ?? contextWindow(s.usage.model);
   const frac = Math.min(1, used / window);
   const pct = Math.round(frac * 100);
   const fill = h("span.fill");
@@ -195,6 +262,8 @@ export interface MenuItem {
   run: () => void;
   danger?: boolean;
   disabled?: boolean;
+  /** Ask first: the first click shows this instead and keeps the menu open; a second click runs it. */
+  confirm?: string;
 }
 
 let openMenuEl: HTMLElement | null = null;
@@ -224,7 +293,14 @@ export function openMenu(at: { x: number; y: number } | HTMLElement, items: (Men
       h("span", {}, item.label),
       item.hint ? h("kbd", {}, item.hint) : null,
     );
+    let armed = false;
     b.addEventListener("click", () => {
+      if (item.confirm && !armed) {
+        armed = true;
+        b.classList.add("armed");
+        b.querySelector("span")!.textContent = item.confirm;
+        return;
+      }
       closeMenu();
       item.run();
     });
@@ -243,14 +319,52 @@ export function openMenu(at: { x: number; y: number } | HTMLElement, items: (Men
 /* ---------- toast ---------- */
 
 let toastTimer: number | undefined;
-export function toast(message: string) {
+/**
+ * A short message at the bottom. Longer ones (errors, mostly) stay longer,
+ * can be selected, and have Copy and close buttons; hovering keeps any open.
+ */
+/** Say something briefly at the bottom of the window; `action` adds a
+ * button (Undo) that runs it and closes the toast. */
+export function toast(message: string, action?: { label: string; run: () => void }) {
   let el = document.getElementById("toast");
   if (!el) {
     el = h("div.toast", { id: "toast", role: "status" });
+    el.addEventListener("pointerenter", () => clearTimeout(toastTimer));
+    el.addEventListener("pointerleave", () => hideSoon(4000));
     document.body.append(el);
   }
-  el.textContent = message;
+  const long = message.length > 60;
+  const text = h("span.toast-text", {}, message);
+  if (long) {
+    const copy = h("button.toast-btn", { type: "button" }, "Copy");
+    copy.addEventListener("click", () => {
+      void invoke("clipboard_write", { text: message }).then(
+        () => (copy.textContent = "Copied"),
+        () => (copy.textContent = "Couldn't copy"),
+      );
+    });
+    const close = h("button.toast-btn", { type: "button", "aria-label": "Dismiss" }, "×");
+    close.addEventListener("click", () => (el!.hidden = true));
+    el.replaceChildren(text, copy, close);
+  } else {
+    el.replaceChildren(text);
+  }
+  if (action) {
+    const b = h("button.toast-btn", { type: "button" }, action.label);
+    b.addEventListener("click", () => {
+      el!.hidden = true;
+      action.run();
+    });
+    el.append(b);
+  }
   el.hidden = false;
+  hideSoon(long ? 12000 : action ? 6000 : 2600);
+}
+
+function hideSoon(ms: number) {
   clearTimeout(toastTimer);
-  toastTimer = window.setTimeout(() => (el!.hidden = true), 2600);
+  toastTimer = window.setTimeout(() => {
+    const el = document.getElementById("toast");
+    if (el) el.hidden = true;
+  }, ms);
 }

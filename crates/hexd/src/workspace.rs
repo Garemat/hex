@@ -85,6 +85,8 @@ mod tests {
                 layout: Some(Layout::Pane {
                     id: "p1".into(),
                     session: None,
+                    doc: None,
+                    work: None,
                 }),
                 focused: Some("p1".into()),
             }],

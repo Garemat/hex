@@ -4,7 +4,7 @@
 // (layout.test.ts) and shared with nothing DOM-related. Layout functions
 // return new trees; workspace functions mutate the workspace in place.
 
-import type { Layout, PaneNode, SplitDir, SplitNode, Tab, Workspace } from "./protocol";
+import type { DocRef, Layout, PaneNode, SplitDir, SplitNode, Tab, WorkInfo, Workspace } from "./protocol";
 
 export type Zone = "left" | "right" | "top" | "bottom" | "center";
 
@@ -86,14 +86,15 @@ export function removePane(node: Layout | null, id: string): Layout | null {
 }
 
 export function setSession(node: Layout | null, id: string, session: string | null): Layout | null {
-  return node && map(node, (p) => (p.id === id ? { ...p, session } : p));
+  // A pane that gets another session stops following its piece of work.
+  return node && map(node, (p) => (p.id === id ? { ...p, session, doc: null, work: null } : p));
 }
 
 /** Put `incoming` at `zone` of pane `target`: the centre replaces its session, an edge splits it. */
 export function insertAt(node: Layout, target: string, zone: Zone, incoming: PaneNode): Layout {
   const out = map(node, (p) => {
     if (p.id !== target) return p;
-    if (zone === "center") return { ...p, session: incoming.session };
+    if (zone === "center") return { ...p, session: incoming.session, doc: incoming.doc ?? null, work: incoming.work ?? null };
     const dir: SplitDir = zone === "left" || zone === "right" ? "row" : "col";
     return zone === "left" || zone === "top" ? split(dir, incoming, p) : split(dir, p, incoming);
   });
@@ -150,12 +151,44 @@ function setLayout(tab: Tab, layout: Layout | null) {
   if (!tab.focused || !findPane(layout, tab.focused)) tab.focused = panes(layout)[0]?.id ?? null;
 }
 
-/** Take `session` out of every tab except `keep` (a session lives in one pane at a time). */
+/** Take `session` out of every tab except `keep` (a session lives in one pane at a time). Panes following a piece of work stay. */
 function detach(ws: Workspace, session: string, keep: Tab | null) {
   for (const t of ws.tabs) {
     if (t === keep) continue;
-    for (const p of panes(t.layout).filter((q) => q.session === session)) setLayout(t, removePane(t.layout, p.id));
+    for (const p of panes(t.layout).filter((q) => q.session === session && !q.work)) setLayout(t, removePane(t.layout, p.id));
   }
+}
+
+/** The session a piece of work shows at its stage: the builder once building, else the planner. */
+export function workFace(work: WorkInfo): string | null {
+  return work.stage === "building" || work.stage === "verifying" || work.stage === "done" ? (work.builder ?? work.planner) : (work.planner ?? work.builder);
+}
+
+/**
+ * Keep the pane for `work` in step with it: the pane already following it,
+ * else the pane showing one of its sessions (which then follows it). Its
+ * session becomes the work's current face. Returns whether anything changed.
+ */
+export function attachWork(ws: Workspace, work: WorkInfo): boolean {
+  const face = workFace(work);
+  const members = [work.planner, work.reviewer, work.builder, work.verifier].filter((s): s is string => !!s);
+  for (const t of ws.tabs) {
+    const p = panes(t.layout).find((q) => q.work === work.id) ?? panes(t.layout).find((q) => q.session !== null && members.includes(q.session));
+    if (!p) continue;
+    if (p.work === work.id && p.session === face) return false;
+    t.layout = map(t.layout!, (q) => (q.id === p.id ? { ...q, work: work.id, session: face, doc: null } : q));
+    return true;
+  }
+  return false;
+}
+
+/** The tab and pane following `work`. */
+export function paneForWork(ws: Workspace, work: string): { tab: number; pane: PaneNode } | null {
+  for (const [i, t] of ws.tabs.entries()) {
+    const p = panes(t.layout).find((q) => q.work === work);
+    if (p) return { tab: i, pane: p };
+  }
+  return null;
 }
 
 /** Place `session` at `zone` of `target` in the active tab (null target: an empty tab). */
@@ -206,9 +239,45 @@ export function show(ws: Workspace, session: string): boolean {
   return false;
 }
 
+/** The pane showing document `path`, and its tab. */
+export function paneShowingDoc(ws: Workspace, path: string): { tab: number; pane: PaneNode } | null {
+  for (const [i, t] of ws.tabs.entries()) {
+    const p = panes(t.layout).find((q) => q.doc?.path === path);
+    if (p) return { tab: i, pane: p };
+  }
+  return null;
+}
+
+/**
+ * Open `doc` in a pane: beside its session's pane (in that session's tab),
+ * else beside the focused pane of the active tab. Focus stays where it is.
+ * Returns false when it was already open.
+ */
+export function openDoc(ws: Workspace, doc: DocRef): boolean {
+  if (paneShowingDoc(ws, doc.path)) return false;
+  const incoming: PaneNode = { type: "pane", id: newId("p"), session: null, doc };
+  const home = doc.session ? tabShowing(ws, doc.session) : -1;
+  const tab = home >= 0 ? ws.tabs[home] : activeTab(ws);
+  const beside = (doc.session && paneShowing(tab.layout, doc.session)) || findPane(tab.layout, tab.focused ?? "") || panes(tab.layout)[0];
+  if (!tab.layout || !beside) {
+    tab.layout = incoming;
+    tab.focused = incoming.id;
+  } else {
+    tab.layout = insertAt(tab.layout, beside.id, "right", incoming);
+  }
+  return true;
+}
+
 /** Remove every pane showing `session` (it was killed and removed). */
 export function forgetSession(ws: Workspace, session: string): void {
   detach(ws, session, null);
+}
+
+/** Close the panes following piece of work `work` (it was removed). */
+export function forgetWork(ws: Workspace, work: string): void {
+  for (const t of ws.tabs) {
+    for (const p of panes(t.layout).filter((q) => q.work === work)) setLayout(t, removePane(t.layout, p.id));
+  }
 }
 
 export function closePane(ws: Workspace, id: string): void {

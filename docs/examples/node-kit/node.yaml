@@ -1,0 +1,55 @@
+# syntax=docker/sandbox-kit:3
+# An example kit for a Node project (docs/KITS.md): Node and npm in the
+# sandbox, and the project's dependencies installed before the agent
+# starts and brought up to date each time the sandbox starts. Use it as
+# your own kit (Settings → Sandboxes → Kits) to try it, then
+# copy it to a project's .hex/sandbox/ or into the org's kit.
+schemaVersion: "3"
+kind: mixin
+displayName: Node 22
+description: Node and npm, with the project's dependencies installed.
+version: "1.0.0"
+dockerfile: node.dockerfile
+
+args:
+  nodeVersion:
+    default: "22.11.0"
+    pattern: '^[0-9]+\.[0-9]+\.[0-9]+$'
+    description: The Node release to install
+    buildArg: NODE_VERSION
+
+provides:
+  - "node@${{ kit.args.nodeVersion }}"
+
+capabilities:
+  - type: com.docker.sandbox/network-policy@1
+    config:
+      # While the sandbox is made (the install command below).
+      install:
+        allow:
+          - registry.npmjs.org:443
+      # While the agent works, so it can add dependencies.
+      runtime:
+        allow:
+          - registry.npmjs.org:443
+
+  # Run inside the sandbox, in the project folder. hex shows each one
+  # when it asks.
+  - type: com.docker.sandbox/lifecycle@1
+    config:
+      install:
+        - command: 'cd "$WORKSPACE_DIR" && if [ -f package-lock.json ]; then npm ci --no-audit --no-fund; elif [ -f package.json ]; then npm install --no-audit --no-fund; fi'
+          env: [WORKSPACE_DIR]
+          description: Install the project's dependencies
+      startup:
+        - command: 'cd "$WORKSPACE_DIR" && if [ -f package.json ]; then npm install --no-audit --no-fund; fi'
+          env: [WORKSPACE_DIR]
+          description: Bring the dependencies up to date
+
+  - type: com.docker.sandbox/agent-context@1
+    optional: true
+    config:
+      content: |
+        The project's npm dependencies are installed when the sandbox is
+        made and brought up to date each time it starts; run the build or
+        tests straight away.

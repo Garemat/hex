@@ -2,9 +2,12 @@
 // between them. Terminal host elements are moved in, never recreated.
 
 import type { App } from "./app";
+import { buildDocPane } from "./docpane";
+import { buildWorkPane } from "./workpane";
 import { activeTab, resizeAt, sizesOf } from "./layout";
 import type { Layout, PaneNode, SessionInfo, SplitNode } from "./protocol";
-import { cacheRing, contextChip, h, modelChip, hexmark, openMenu, projectName, sessionLabel, stateKey, stateText } from "./ui";
+import { handoverItems } from "./handover";
+import { cacheRing, contextChip, h, limitTitle, modelChip, hexmark, openMenu, projectName, sessionLabel, stateKey, stateText } from "./ui";
 
 export function renderGrid(stage: HTMLElement, app: App, slide = 0) {
   const tab = activeTab(app.ws);
@@ -49,6 +52,11 @@ function build(app: App, node: Layout, path: number[]): HTMLElement {
 function buildPane(app: App, node: PaneNode): HTMLElement {
   const tab = activeTab(app.ws);
   const focused = node.id === tab.focused;
+  if (node.work) {
+    const work = app.works.get(node.work);
+    if (work) return buildWorkPane(app, node, work, focused);
+  }
+  if (node.doc) return buildDocPane(app, node, focused);
   const s = node.session ? app.sessions.get(node.session) : undefined;
 
   if (!s) {
@@ -94,12 +102,21 @@ function buildPane(app: App, node: PaneNode): HTMLElement {
 export function paneHeader(app: App, node: PaneNode, s: SessionInfo): HTMLElement {
   const close = h("button.icon-btn", { type: "button", "aria-label": "Close pane", title: "Close pane (the session keeps running)" }, "×");
   close.addEventListener("click", () => app.closePane(node.id));
-  const chip = h("span.chip", {}, ["working", "attention", "idle"].includes(stateKey(s)) ? hexmark() : null, h("span", { "data-since": s.id }, stateText(s)));
+  const chip = h("span.chip", { title: limitTitle(s) }, ["working", "attention", "idle"].includes(stateKey(s)) ? hexmark() : null, h("span", { "data-since": s.id }, stateText(s)));
   const head = h(
     "header.pane-head",
     { "data-drag-session": s.id, title: `${s.spell} · ${s.cwd ?? ""}\nDrag to move` },
     h("div.title", {}, h("span.proj", {}, projectName(s)), h("span.br", {}, sessionLabel(s))),
     h("div.spacer"),
+    s.sandbox
+      ? s.cloud
+        ? s.paused
+          ? h("span.boxed.paused", { title: `Paused while idle: its cloud sandbox (${s.sandbox}) is stopped and not billed. Type in the pane to carry on` }, "cloud · paused")
+          : s.keep_awake
+          ? h("span.boxed", { title: `Kept awake: its cloud sandbox (${s.sandbox}) runs, and is billed, while it's idle. Change it from the pane's menu` }, "cloud · awake")
+          : h("span.boxed", { title: `Runs in Docker's cloud (${s.sandbox}); its commits come back to refs/hex/cloud/${s.id}` }, "cloud")
+        : h("span.boxed", { title: `Runs in Docker sandbox ${s.sandbox}: a VM of its own that sees only this project` }, "sandbox")
+      : null,
     chip,
     modelChip(s),
     contextChip(s),
@@ -110,6 +127,12 @@ export function paneHeader(app: App, node: PaneNode, s: SessionInfo): HTMLElemen
     e.preventDefault();
     openMenu({ x: e.clientX, y: e.clientY }, [
       { label: "Close pane", run: () => app.closePane(node.id) },
+      ...(s.sandbox && s.state.kind !== "exited" ? [{ label: "Shell in the sandbox", run: () => app.sandboxShell(s.id) }] : []),
+      ...(s.cloud ? [{ label: "Bring the cloud's commits here", run: () => app.takeCloudCommits(s.id) }] : []),
+      ...(s.cloud && s.state.kind !== "exited"
+        ? [{ label: s.keep_awake ? "Let it pause when idle" : "Keep awake while idle", run: () => app.keepAwake(s.id, !s.keep_awake) }]
+        : []),
+      ...handoverItems(app, s),
       s.state.kind === "exited"
         ? { label: "Remove session", run: () => app.kill(s.id), danger: true }
         : { label: "Kill session", run: () => app.kill(s.id), danger: true },

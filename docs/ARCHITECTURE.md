@@ -18,25 +18,40 @@
 ```
 ┌──────────── GUI client (Tauri 2 + TypeScript + xterm.js) ─────────────┐
 │ project groups → tabs → grid panes · state badges · cache countdown    │
-│ CLAUDE.md panel · gestures · dock/taskbar badge                        │
+│ CLAUDE.md panel · gestures · dock/taskbar badge · assistant (LLM)     │
 └──────────────▲────────────────────────────────────────────────────────┘
                │ hex-protocol: MessagePack frames over a local socket
                │ (unix socket on macOS/Linux, named pipe on Windows)
 ┌──────────────┴─────────────────── hexd ───────────────────────────────┐
-│ sessions: PTY + scrollback + SessionInfo                               │
+│ sessions: PTY + terminal model (screen, scrollback) + SessionInfo     │
 │ state adapters ◄── hex-hook (Claude hooks) · OSC 7501 · heuristics     │
 │ spells (agent profiles) · runtimes: host │ docker │ ssh (later)        │
 └────────────────────────────────────────────────────────────────────────┘
 ```
 
 - **`hexd`** owns every PTY. The GUI is a client that can come and go. On
-  attach, the daemon replays scrollback and then streams live output, with no
-  gap or duplication because the snapshot and subscription happen under the
+  attach, the daemon sends a snapshot of its terminal model (scrollback,
+  screen, cursor, modes) and then streams live output, with no gap or
+  duplication because the snapshot and subscription happen under the
   same lock.
 - **`hex-protocol`** holds the shared types. MessagePack with named fields
   means adding fields doesn't break older peers. The GUI backend forwards
   non-output messages to TypeScript as JSON events. PTY output goes over a
   Tauri `Channel` as raw bytes.
+- **The assistant** runs in the GUI backend (`app/src-tauri/src/assistant`),
+  not in hexd, so API keys stay with the app (in the system keychain). It
+  is a plain tool-use loop over a provider client: the Claude Messages API
+  or OpenAI-style chat completions, both streamed, with the conversation
+  kept in the provider's own format so thinking blocks go back unchanged.
+  The tools are defined in `hex_protocol::assistant` and run in hexd
+  (`crates/hexd/src/tools.rs`, via `RunTool`), which also serves them over
+  MCP (`hexd mcp`). The "Claude Code" provider uses that: hexd runs
+  `claude -p` with stream-json in and out, no built-in tools, only hex's MCP
+  server, and the assistant's system prompt, so it works with the user's
+  own login and no API key. Tools are read-only for now; acting tools (cast a session, type into
+  one, route a request to a fresh session on a stronger model) are meant to
+  join the same loop, each one shown in the panel for the user to confirm
+  before it runs.
 - **`hex-hook`** is configured as a Claude Code command hook. Each session's
   environment carries `HEX_SESSION_ID` and `HEX_SOCKET`, so the hook knows
   which session it belongs to and where to report.
@@ -82,7 +97,7 @@ back to `last_activity_ms` and 5 minutes.
 | Daemon/client split from day one | Persistence and reattach for free, and hard to retrofit later. |
 | Tauri + xterm.js | The UI-heavy features (grid drag/drop, side panels, markdown) are cheap in a webview, and the xterm.js core is mature. The daemon doesn't care, so a native renderer can come later. |
 | `portable-pty` | Permissive, cross-platform, ConPTY on Windows. crates.io lags wezterm master, so expect to pin a git rev for the Windows fixes. |
-| Raw byte ring buffer for scrollback (for now) | Simple and good enough to start. To be replaced with `alacritty_terminal` behind a trait, for correct alt-screen replay and resync after lag. |
+| A terminal emulator per session (`alacritty_terminal`) | Attach sends a snapshot of the real screen state (scrollback, screen, cursor, modes) instead of replaying raw bytes, so full-screen agents like Claude Code reattach exactly, at the current size, in bounded time. The same grid gives text for search. |
 | Unix socket path, not abstract namespace | So it can be bind-mounted into Docker sandboxes later. |
 | Dual MIT / Apache-2.0 | The Rust ecosystem norm. |
 
@@ -107,7 +122,9 @@ back to `last_activity_ms` and 5 minutes.
 - [x] Minimal GUI: session list with state and cache countdown, swipe and
       keyboard switching, dock badge
 - [x] OSC 7501 program status in the daemon (answers the probe, parses reports)
-- [ ] Heuristic adapter for agents without hooks or OSC 7501
+- [x] Search across sessions (terminal text + Claude transcripts)
+- [x] Heuristic adapter for agents without hooks or OSC 7501 (`activity`:
+      output = working; quiet + question on screen = needs you)
 - [x] Real cache TTL from transcripts, plus context size and token totals
 - [x] Projects: sidebar groups sessions by repo (worktrees under their main
       clone), "Needs you" queue
@@ -123,14 +140,65 @@ back to `last_activity_ms` and 5 minutes.
 - [x] CLAUDE.md / AGENTS.md panel (hexd mirrors Claude's lookup: managed,
       user, ancestors, rules, local, `@imports`)
 - [x] Session manifests + restore after reboot (`claude --resume <id>`)
-- [ ] `alacritty_terminal`-backed scrollback
+- [x] `alacritty_terminal`-backed screen + scrollback: attach sends a
+      snapshot (screen, history, cursor, modes); text for search
 - [x] `hex-hook install` writes the Claude settings for you
-- [ ] CI on macOS / Linux / Windows
+- [x] CI on macOS / Linux / Windows; installers on `v*` tags
+
+**v0.2**
+
+- [x] Assistant ("Ask hex"): ask about running sessions with a model you
+      choose (Claude API, or any OpenAI-compatible server, local or not),
+      from the hex logo; reads conversations, terminals and search
+- [x] Custom endpoints for spells (Settings → Custom tools): Claude Code,
+      Codex, a shell or any CLI against another API; keys looked up at
+      launch, never stored
+- [x] hex chat (`hex-chat`): a terminal client for a hosted agent behind
+      an OpenAI-compatible endpoint, with local tools the agent calls and
+      the developer approves (docs/CHAT.md)
+- [x] Clearing up: a project heading's menu ends all its sessions (and
+      removes its finished plans); a plan's menu removes that piece of
+      work and ends its sessions. Its files stay
+- [x] Docker sandboxes (Linux): a session can run in a Docker Sandbox
+      (`sbx`) of its own, sharing only its repo, with git's configuration
+      covered, keys kept in sbx's store, commits pushed from the host and
+      network requests asked about on the session; or in Docker's cloud,
+      with commits brought back as bundles (docs/SANDBOX.md)
 
 **Later**
 
+- Assistant that acts, with confirmation: cast sessions, send prompts, and
+  route requests ("plan a big new app" → a fresh session in a new folder on
+  a planning model)
+- Documents agents produce, in the grid: plans and reviews today (render,
+  edit, send edits back as a diff); next, reviewing an agent's code
+  changes as a diff and replying to it. hex stays a workspace for
+  steering agents, not a code editor. Later, more kinds of pane beside
+  terminals and markdown: a browser or emulator to look at what an agent
+  built.
+- Fall back across subscriptions: when Claude reports its plan limit (5h /
+  weekly), offer to continue the work on Codex (or another configured
+  agent), using the same teams, `PLAN.md` handoff and agent-agnostic tools
+
+- Workflows owned by hex, not by each tool: things hex can do itself
+  (push after each commit, make a worktree per piece of work, check commit
+  messages) instead of git hooks or per-tool instructions, and the
+  conventions agents should follow written once as hex "workflow" text
+  that hex adds to every agent it starts, Claude Code or Codex (rather
+  than a CLAUDE.md and an AGENTS.md). Builds on the agents in
+  `agents.toml`.
+- A research scan beside the plan review: while the second opinion
+  checks a drafted plan against the code, a `prior-art` agent (cheap
+  model, web access) looks for existing tools, docs and known pitfalls
+  for what the plan builds, and reports them ranked, with sources and
+  under a word cap. The planner folds both into the next revision in
+  the same Reconciling step. Optional per plan (a checkbox on the work
+  pane, and set per team), and runs on the routed tool.
+- A ledger view: the `ledger.jsonl` history per project (who planned,
+  reviewed, built and verified what), with the sessions to reopen.
 - Plugins: user-added pane-header / terminal buttons and actions (e.g. a
   copy-last-output or paste-snippet button)
-- Docker sandbox runtime (mount worktree + socket)
+- Sandboxes: teams and hex's tools inside them (a narrow broker, not
+  hexd's socket), macOS and Windows (docs/SANDBOX.md)
 - Cross-device manifest sync (folder-based, e.g. OneDrive)
 - SSH runtime

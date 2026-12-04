@@ -17,8 +17,12 @@ tauri-build = { version = "2", features = [] }
 anyhow.workspace = true
 dirs.workspace = true
 futures.workspace = true
+hex-llm.workspace = true
 hex-protocol.workspace = true
+keyring = { version = "3", features = ["apple-native", "windows-native", "async-secret-service", "crypto-rust", "tokio"] }
 parking_lot.workspace = true
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "stream", "json", "http2", "charset", "system-proxy"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 serde.workspace = true
 serde_json.workspace = true
 tauri = { version = "2", features = [] }

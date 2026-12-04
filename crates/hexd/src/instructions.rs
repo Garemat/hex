@@ -6,9 +6,12 @@
 //! (`CLAUDE.md`, `.claude/CLAUDE.md`, `.claude/rules/*.md`,
 //! `CLAUDE.local.md`). `@path` lines import other files, up to five deep.
 //! `AGENTS.md` files come last: other agents read them, Claude only when a
-//! CLAUDE.md imports one.
+//! CLAUDE.md imports one (or hex passes them in; see `adapters`).
+//!
+//! [`agents_md`] reads the AGENTS.md text the way Codex does, for tools
+//! that don't read it themselves.
 
-use crate::{repo, restore::claude_dir};
+use crate::{adapters::claude_dir, repo};
 use hex_protocol::{InstructionFile, InstructionScope as Scope, Instructions};
 use std::{
     collections::HashSet,
@@ -86,7 +89,63 @@ fn find_with(cwd: &Path, managed: &Path, user: Option<&Path>, home: Option<&Path
         cwd,
         files,
         suggested,
+        handoff: None,
+        agents_md_used: false,
     }
+}
+
+/// Codex's limit on project instructions, which hex keeps to for the
+/// tools it passes them to.
+pub const AGENTS_MD_MAX: usize = 32 * 1024;
+
+/// The project's AGENTS.md text for an agent in `cwd`, found the way Codex
+/// finds it: every folder from the checkout's top down to `cwd`, each
+/// folder's `AGENTS.override.md` if it has one, else its `AGENTS.md`,
+/// broadest first, cut at [`AGENTS_MD_MAX`]. `None` without any.
+pub fn agents_md(cwd: &Path) -> Option<String> {
+    let cwd = dunce::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+    let top = repo::detect(&cwd).map_or_else(|| cwd.clone(), |r| r.worktree);
+    let mut folders: Vec<&Path> = cwd
+        .ancestors()
+        .take_while(|d| d.starts_with(&top))
+        .collect();
+    folders.reverse();
+    let mut text = String::new();
+    for dir in folders {
+        let file = ["AGENTS.override.md", "AGENTS.md"]
+            .iter()
+            .map(|n| dir.join(n))
+            .find(|p| p.is_file());
+        let Some(body) = file.and_then(|p| std::fs::read_to_string(p).ok()) else {
+            continue;
+        };
+        if body.trim().is_empty() {
+            continue;
+        }
+        if !text.is_empty() {
+            text.push_str("\n\n");
+        }
+        text.push_str(body.trim());
+    }
+    if text.len() > AGENTS_MD_MAX {
+        let mut end = AGENTS_MD_MAX;
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        text.truncate(end);
+    }
+    (!text.is_empty()).then_some(text)
+}
+
+/// Whether Claude Code's own instruction files in `cwd` already pull in an
+/// AGENTS.md (a `CLAUDE.md` with `@AGENTS.md`).
+pub fn claude_imports_agents_md(cwd: &Path) -> bool {
+    find(cwd).files.iter().any(|f| {
+        f.scope == Scope::Import
+            && f.path
+                .file_name()
+                .is_some_and(|n| n == "AGENTS.md" || n == "AGENTS.override.md")
+    })
 }
 
 /// Markdown files under a rules folder, sorted, recursively.
@@ -201,8 +260,13 @@ fn has_paths_front_matter(text: &str) -> bool {
 }
 
 /// Create `dir/CLAUDE.md` if missing, and return its path either way.
-pub fn create(dir: &Path) -> anyhow::Result<PathBuf> {
-    let path = dir.join("CLAUDE.md");
+/// Create `dir/<name>` (CLAUDE.md or AGENTS.md) if missing.
+pub fn create(dir: &Path, name: &str) -> anyhow::Result<PathBuf> {
+    anyhow::ensure!(
+        matches!(name, "AGENTS.md" | "CLAUDE.md"),
+        "hex only creates AGENTS.md or CLAUDE.md"
+    );
+    let path = dir.join(name);
     if !path.exists() {
         let name = dir
             .file_name()
@@ -300,10 +364,31 @@ mod tests {
     #[test]
     fn create_keeps_an_existing_file() {
         let t = tempfile::tempdir().unwrap();
-        let path = create(t.path()).unwrap();
+        let path = create(t.path(), "CLAUDE.md").unwrap();
         assert!(std::fs::read_to_string(&path).unwrap().starts_with("# "));
         std::fs::write(&path, "mine").unwrap();
-        create(t.path()).unwrap();
+        create(t.path(), "CLAUDE.md").unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "mine");
+    }
+
+    #[test]
+    fn agents_md_is_found_the_way_codex_finds_it() {
+        let t = tempfile::tempdir().unwrap();
+        let top = t.path();
+        crate::repo::init(top).unwrap();
+        let sub = top.join("app/src");
+        std::fs::create_dir_all(&sub).unwrap();
+        assert_eq!(agents_md(&sub), None);
+        write(&top.join("AGENTS.md"), "Use pnpm.\n");
+        write(&top.join("app/AGENTS.md"), "App rules.\n");
+        write(&top.join("app/AGENTS.override.md"), "Override wins.\n");
+        assert_eq!(
+            agents_md(&sub).as_deref(),
+            Some("Use pnpm.\n\nOverride wins.")
+        );
+        // A CLAUDE.md importing it: Claude gets it already.
+        assert!(!claude_imports_agents_md(top));
+        write(&top.join("CLAUDE.md"), "@AGENTS.md\n");
+        assert!(claude_imports_agents_md(top));
     }
 }

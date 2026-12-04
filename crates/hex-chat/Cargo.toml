@@ -1,0 +1,28 @@
+[package]
+name = "hex-chat"
+description = "A terminal client for a hosted agent behind an OpenAI-compatible endpoint, with local tools"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "hex-chat"
+path = "src/main.rs"
+
+[dependencies]
+base64.workspace = true
+dirs.workspace = true
+hex-git.workspace = true
+hex-llm.workspace = true
+hex-protocol.workspace = true
+ignore = "0.4"
+libc = "0.2"
+regex = "1"
+serde_json.workspace = true
+tokio = { workspace = true, features = ["process", "signal", "io-std"] }
+uuid.workspace = true
+
+[dev-dependencies]
+portable-pty.workspace = true
+tempfile = "3"

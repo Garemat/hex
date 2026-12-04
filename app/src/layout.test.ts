@@ -136,3 +136,48 @@ describe("workspace", () => {
     expect(sanitize(undefined).tabs).toHaveLength(1);
   });
 });
+
+describe("openDoc", () => {
+  it("opens a document beside its session, without moving focus, once", async () => {
+    const { openDoc, paneShowingDoc, sanitize, pane } = await import("./layout");
+    const s = pane("s1");
+    const other = pane("s2");
+    const ws = sanitize({ tabs: [{ id: "t1", name: "a", layout: other, focused: other.id }, { id: "t2", name: "b", layout: s, focused: s.id }], active: 0 });
+    expect(openDoc(ws, { path: "/w/PLAN.md", session: "s1" })).toBe(true);
+    const found = paneShowingDoc(ws, "/w/PLAN.md")!;
+    expect(found.tab).toBe(1);
+    expect(ws.tabs[1].layout).toMatchObject({ type: "split", dir: "row", children: [{ session: "s1" }, { doc: { path: "/w/PLAN.md" } }] });
+    expect(ws.tabs[1].focused).toBe(s.id);
+    expect(ws.active).toBe(0);
+    expect(openDoc(ws, { path: "/w/PLAN.md", session: "s1" })).toBe(false);
+    // No session shown anywhere: beside the focused pane of the active tab.
+    openDoc(ws, { path: "/w/REVIEW.md", session: "gone" });
+    expect(paneShowingDoc(ws, "/w/REVIEW.md")!.tab).toBe(0);
+  });
+});
+
+describe("work panes", () => {
+  it("follow their work, and stay when the planner goes", async () => {
+    const { attachWork, forgetSession, paneForWork, sanitize, pane } = await import("./layout");
+    const p = pane("planner");
+    const ws = sanitize({ tabs: [{ id: "t", name: "a", layout: p, focused: p.id }], active: 0 });
+    const work = { id: "w1", folder: "/w", repo: null, title: "", stage: "planning" as const, planner: "planner", reviewer: null, builder: null, plan: null, reviewed: false, created_ms: 0 };
+    expect(attachWork(ws, work)).toBe(true);
+    expect(paneForWork(ws, "w1")!.pane).toMatchObject({ id: p.id, work: "w1", session: "planner" });
+    expect(attachWork(ws, work)).toBe(false);
+    // Building: the same pane now shows the builder; ending the planner keeps it.
+    attachWork(ws, { ...work, stage: "building", builder: "builder" });
+    forgetSession(ws, "planner");
+    expect(paneForWork(ws, "w1")!.pane).toMatchObject({ id: p.id, session: "builder" });
+  });
+
+  it("let another session take the pane", async () => {
+    const { attachWork, paneForWork, sanitize, pane, show, panes } = await import("./layout");
+    const p = pane("planner");
+    const ws = sanitize({ tabs: [{ id: "t", name: "a", layout: p, focused: p.id }], active: 0 });
+    attachWork(ws, { id: "w1", folder: "/w", repo: null, title: "", stage: "planning", planner: "planner", reviewer: null, builder: null, plan: null, reviewed: false, created_ms: 0 });
+    show(ws, "other");
+    expect(panes(ws.tabs[0].layout)[0]).toMatchObject({ session: "other", work: null });
+    expect(paneForWork(ws, "w1")).toBeNull();
+  });
+});

@@ -27,7 +27,19 @@ function target(url: string): LinkTarget {
   return path ? { kind: "path", target: path } : { kind: "url", target: url };
 }
 
-export function openTarget(t: LinkTarget) {
+/** Opens markdown files in a pane in hex (set by main.ts). */
+let docOpener: ((path: string, session: string | null) => void) | null = null;
+export const setDocOpener = (open: typeof docOpener) => (docOpener = open);
+export const isMarkdown = (t: LinkTarget) => t.kind === "path" && /\.(md|markdown)$/i.test(t.target);
+
+/** Open a link: markdown files in a pane beside `session`, the rest in their app. */
+export function openTarget(t: LinkTarget, session: string | null = null) {
+  if (isMarkdown(t) && docOpener) return docOpener(t.target, session);
+  openOutside(t);
+}
+
+/** Open with the system's app for it. */
+export function openOutside(t: LinkTarget) {
   const cmd = t.kind === "url" ? invoke("open_url", { url: t.target }) : invoke("open_path", { path: t.target });
   cmd.catch((e) => toast(String(e)));
 }
@@ -90,11 +102,13 @@ export interface LinkHooks {
   cwd: () => string | null;
   /** The link under the mouse (for the right-click menu), or null. */
   hovered: (t: LinkTarget | null) => void;
+  /** The session the terminal belongs to. */
+  session: string;
 }
 
 export function installLinks(term: Terminal, hooks: LinkHooks) {
   const activate = (e: MouseEvent, t: LinkTarget) => {
-    if (!requireModifier || modHeld(e)) openTarget(t);
+    if (!requireModifier || modHeld(e)) openTarget(t, hooks.session);
   };
   const hover = (e: MouseEvent, t: LinkTarget) => {
     hooks.hovered(t);

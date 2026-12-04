@@ -9,6 +9,7 @@
 //!
 //! The file only grows, so we read it incrementally from where we stopped.
 
+use crate::adapters::parse_time_ms;
 use hex_protocol::{ModelUsage, Usage};
 use serde_json::Value;
 use std::{
@@ -49,6 +50,9 @@ pub struct Tracker {
     requests: HashMap<String, Request>,
     /// Cache lifetime of the last request that said (reads don't).
     ttl_ms: u64,
+    /// The conversation's name from `/rename`, and Claude's own title.
+    pub name: Option<String>,
+    pub summary: Option<String>,
 }
 
 impl Tracker {
@@ -91,7 +95,29 @@ impl Tracker {
             // Most lines aren't API responses; skip them before parsing.
             if line.windows(7).any(|w| w == b"\"usage\"") {
                 self.line(line);
+            } else if line.windows(7).any(|w| w == b"-title\"") {
+                self.title(line);
             }
+        }
+    }
+
+    /// `{"type":"custom-title","customTitle":…}` (`/rename`) or
+    /// `{"type":"ai-title","aiTitle":…}`; the latest of each wins.
+    fn title(&mut self, line: &[u8]) {
+        let Ok(v) = serde_json::from_slice::<Value>(line) else {
+            return;
+        };
+        let text = |key: &str| {
+            v[key]
+                .as_str()
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .map(str::to_owned)
+        };
+        match v["type"].as_str() {
+            Some("custom-title") => self.name = text("customTitle"),
+            Some("ai-title") => self.summary = text("aiTitle").or(self.summary.take()),
+            _ => {}
         }
     }
 
@@ -201,33 +227,20 @@ impl Tracker {
     }
 }
 
-/// `2026-11-27T10:53:31.117Z` → Unix ms. Only UTC (`Z`), which is what
-/// Claude Code writes.
-fn parse_time_ms(s: &str) -> Option<u64> {
-    let s = s.strip_suffix('Z')?;
-    let (date, time) = s.split_once('T')?;
-    let mut d = date.splitn(3, '-').map(|p| p.parse::<i64>().ok());
-    let (y, m, day) = (d.next()??, d.next()??, d.next()??);
-    let (hms, frac) = time.split_once('.').unwrap_or((time, "0"));
-    let mut t = hms.splitn(3, ':').map(|p| p.parse::<i64>().ok());
-    let (hh, mm, ss) = (t.next()??, t.next()??, t.next()??);
-    let ms: i64 = format!("{frac:0<3}")[..3].parse().ok()?;
-    // Days from 1970-01-01 (Howard Hinnant's days_from_civil).
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let mp = (m + 9) % 12;
-    let doy = (153 * mp + 2) / 5 + day - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = era * 146_097 + doe - 719_468;
-    let total = ((days * 24 + hh) * 60 + mm) * 60 + ss;
-    u64::try_from(total * 1000 + ms).ok()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn titles_from_rename_and_claude() {
+        let mut t = Tracker::default();
+        t.feed(b"{\"type\":\"ai-title\",\"aiTitle\":\"Word count CLI\"}\n");
+        assert_eq!(t.summary.as_deref(), Some("Word count CLI"));
+        assert_eq!(t.name, None);
+        t.feed(b"{\"type\":\"custom-title\",\"customTitle\":\"wc build\"}\n");
+        assert_eq!(t.name.as_deref(), Some("wc build"));
+    }
 
     #[test]
     fn parses_claude_timestamps() {

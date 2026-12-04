@@ -177,11 +177,13 @@ pub fn details(path: &Path) -> anyhow::Result<RepoDetails> {
             },
         );
     }
+    let git_status = crate::gitflow::status(&root);
     Ok(RepoDetails {
         root,
         name: info.name,
         head,
         branches,
+        git: Some(git_status),
     })
 }
 
@@ -215,7 +217,19 @@ pub fn create_worktree(repo: &Path, branch: &str, new_branch: bool) -> anyhow::R
     }
     let target = path.to_string_lossy();
     if new_branch {
-        run_git(root, &["worktree", "add", "--quiet", &target, "-b", branch])?;
+        // The main clone's branch has no commits yet: nothing to branch
+        // off, so the new branch starts empty too.
+        let unborn = run_git(root, &["rev-parse", "--verify", "--quiet", "HEAD"]).is_err();
+        if unborn {
+            run_git(
+                root,
+                &[
+                    "worktree", "add", "--quiet", "--orphan", "-b", branch, &target,
+                ],
+            )?;
+        } else {
+            run_git(root, &["worktree", "add", "--quiet", &target, "-b", branch])?;
+        }
     } else {
         run_git(root, &["worktree", "add", "--quiet", &target, branch])?;
     }
@@ -223,6 +237,34 @@ pub fn create_worktree(repo: &Path, branch: &str, new_branch: bool) -> anyhow::R
 }
 
 /// Run git, turning a failure into its stderr.
+/// Keep `pattern` out of commits in the repository holding `dir`, through
+/// its `.git/info/exclude` (local, never committed). Not a repository: no-op.
+pub fn exclude(dir: &Path, pattern: &str) -> anyhow::Result<()> {
+    let Ok(path) = run_git(dir, &["rev-parse", "--git-path", "info/exclude"]) else {
+        return Ok(());
+    };
+    let path = dir.join(path.trim());
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    if text.lines().any(|l| l.trim() == pattern) {
+        return Ok(());
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let sep = if text.is_empty() || text.ends_with('\n') {
+        ""
+    } else {
+        "\n"
+    };
+    std::fs::write(&path, format!("{text}{sep}{pattern}\n"))?;
+    Ok(())
+}
+
+/// Make `dir` a new git repository.
+pub fn init(dir: &Path) -> anyhow::Result<()> {
+    run_git(dir, &["init", "--quiet"]).map(|_| ())
+}
+
 fn run_git(dir: &Path, args: &[&str]) -> anyhow::Result<String> {
     let out = Command::new("git")
         .arg("-C")
@@ -238,7 +280,7 @@ fn run_git(dir: &Path, args: &[&str]) -> anyhow::Result<String> {
     Ok(String::from_utf8_lossy(&out.stdout).trim_end().to_owned())
 }
 
-fn git(dir: &Path, args: &[&str]) -> Option<String> {
+pub(crate) fn git(dir: &Path, args: &[&str]) -> Option<String> {
     let out = Command::new("git")
         .arg("-C")
         .arg(dir)
@@ -258,6 +300,25 @@ fn git(dir: &Path, args: &[&str]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A project with no commits yet: a new worktree gets a new, empty
+    /// branch rather than "invalid reference: HEAD".
+    #[test]
+    fn a_new_worktree_works_before_the_first_commit() {
+        let t = tempfile::tempdir().unwrap();
+        let main = t.path().join("main");
+        std::fs::create_dir_all(&main).unwrap();
+        let ok = std::process::Command::new("git")
+            .args(["init", "-q", "-b", "master", "--template="])
+            .current_dir(&main)
+            .status()
+            .unwrap();
+        assert!(ok.success());
+        let path = create_worktree(&main, "feat/first", true).unwrap();
+        assert!(path.is_dir());
+        let head = run_git(&path, &["symbolic-ref", "--short", "HEAD"]).unwrap();
+        assert_eq!(head.trim(), "feat/first");
+    }
 
     fn run(dir: &Path, args: &[&str]) {
         let ok = Command::new("git")

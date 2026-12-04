@@ -1,0 +1,39 @@
+# syntax=docker/sandbox-kit:3
+# A starter project kit for hex (docs/KITS.md). Copy this folder to
+# .hex/sandbox/ at the top of your project and change it to install what
+# the project needs. hex asks you before building it, and again whenever
+# it changes. It also works with plain sbx:
+#   sbx create claude --kit ./.hex/sandbox/ .
+schemaVersion: "3"
+kind: mixin
+displayName: Project tools
+description: The tools this project's agents need, installed once per sandbox.
+version: "1.0.0"
+
+args:
+  justVersion:
+    default: "1.36.0"
+    pattern: '^[0-9]+\.[0-9]+\.[0-9]+$'
+    description: The just release to install
+    buildArg: JUST_VERSION
+
+# What the kit installs, as name@version. hex tells the agent these are
+# already there, so it doesn't spend turns installing them.
+provides:
+  - "just@${{ kit.args.justVersion }}"
+
+capabilities:
+  # Hosts the sandbox may reach while the agent works (exact host:port;
+  # hex shows them when it asks). Remove it if the tools need none.
+  - type: com.docker.sandbox/network-policy@1
+    config:
+      runtime:
+        allow:
+          - github.com:443
+
+  # A few lines for the agent about how to use the tools.
+  - type: com.docker.sandbox/agent-context@1
+    optional: true
+    config:
+      content: |
+        Run `just --list` to see the project's recipes.

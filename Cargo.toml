@@ -4,17 +4,22 @@ members = [
   "crates/hex-protocol",
   "crates/hexd",
   "crates/hex-hook",
+  "crates/hex-git",
+  "crates/hex-llm",
+  "crates/hex-chat",
   "app/src-tauri",
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/Garemat/hex"
 
 [workspace.dependencies]
 hex-protocol = { path = "crates/hex-protocol" }
+hex-git = { path = "crates/hex-git" }
+hex-llm = { path = "crates/hex-llm" }
 
 anyhow = "1"
 base64 = "0.22"

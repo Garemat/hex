@@ -22,3 +22,34 @@ export function branchProblem(name: string, existing: BranchInfo[]): string | nu
   if (existing.some((b) => b.name === name)) return `${name} already exists. Pick it under Existing branch.`;
   return null;
 }
+
+/** The kinds a plan can be (hex_protocol::PLAN_KINDS). */
+const KINDS = ["feat", "fix", "docs", "chore", "refactor", "perf", "test", "ci", "build", "style"];
+
+/** A plan's branch: `<kind>/<its title, kebab-cased>`, `feat` when the
+ * planner didn't say; `feat/plan` when there's no title to go on. */
+export function planBranch(title: string, kind?: string | null): string {
+  const type = kind && KINDS.includes(kind) ? kind : "feat";
+  const words = title
+    .toLowerCase()
+    .replace(/^(plan|implementation plan)\s*[:\-–—]\s*/, "")
+    .normalize("NFKD")
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  let slug = "";
+  for (const w of words) {
+    const next = slug ? `${slug}-${w}` : w;
+    if (next.length > 40) break;
+    slug = next;
+  }
+  return `${type}/${slug || "plan"}`;
+}
+
+/** Whether `folder` is the repo's main clone (not one of its worktrees).
+ * `/var/home` and `/home` are the same folder on Fedora Atomic. */
+export function isMainClone(folder: string, root: string): boolean {
+  const norm = (p: string) => p.replace(/[/\\]+$/, "").replace(/^\/var\/home\//, "/home/");
+  return norm(folder) === norm(root);
+}
