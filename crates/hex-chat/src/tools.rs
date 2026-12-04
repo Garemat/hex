@@ -252,10 +252,16 @@ impl Project {
         }
     }
 
-    /// A path as the developer reads it: relative inside the project.
+    /// A path as the developer reads it: relative inside the project,
+    /// with `/` between parts on every platform.
     pub fn show(&self, path: &Path) -> String {
         path.strip_prefix(&self.root)
-            .map(|p| p.display().to_string())
+            .map(|p| {
+                p.components()
+                    .map(|c| c.as_os_str().to_string_lossy())
+                    .collect::<Vec<_>>()
+                    .join("/")
+            })
             .unwrap_or_else(|_| path.display().to_string())
     }
 

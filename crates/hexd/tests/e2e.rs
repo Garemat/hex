@@ -2484,6 +2484,10 @@ fn test_git(dir: &std::path::Path, args: &[&str]) -> String {
             "commit.gpgsign=false",
             "-c",
             "core.hooksPath=/dev/null",
+            "-c",
+            "user.name=hex test",
+            "-c",
+            "user.email=test@hex.invalid",
         ])
         .args(args)
         .output()
