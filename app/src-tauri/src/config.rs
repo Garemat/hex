@@ -1254,7 +1254,9 @@ mod registry {
                 let want: serde_json::Value =
                     serde_json::from_str(d.trim_end_matches(',')).unwrap();
                 let got = k.split('.').fold(&defaults, |v, part| &v[part]);
-                assert_eq!(got, &want, "{k}: the registry's default isn't the Rust one");
+                // Left out of the file while empty (skip_serializing_if).
+                let empty = got.is_null() && want == serde_json::json!("");
+                assert!(empty || got == &want, "{k}: the registry's default {want} isn't the Rust one, {got}");
                 seen += 1;
                 key = None;
             }

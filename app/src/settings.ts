@@ -4,14 +4,14 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { type AgentDef, type AgentInfo, agents as agentList, loadAgents, onAgents, saveAgent } from "./agents";
-import { type AssistantSettings, config, DEFAULT_ROUTES, type Route, type GestureId, isLinux, isMac, onConfigChange, type Provider, updateSettings } from "./config";
+import { config, DEFAULT_ROUTES, type Route, type GestureId, isLinux, isMac, onConfigChange, type Provider, updateSettings } from "./config";
 import { allEfforts, loadProviders, modelSelect, onProviders, provider as providerOf, providerLabel, providers } from "./catalog";
 import { ACTIONS, type Action, comboOf, conflicts, defaults, pretty } from "./keys";
 import { h, tilde, toast } from "./ui";
 import { limitsOf } from "./limitsfoot";
 import { customTools } from "./endpoints";
 import { listEditor } from "./listedit";
-import { changed, EXTRAS, matches, type Page, read, type Setting, SETTINGS, shown, type Value, write } from "./settingsSchema";
+import { changed, DEFAULT_MODEL, EXTRAS, matches, type Page, read, type Setting, SETTINGS, shown, type Value, write } from "./settingsSchema";
 
 export type Section = Page | "changed";
 
@@ -92,9 +92,15 @@ function settingRow(def: Setting, marked = false): HTMLElement {
   const value = read(config.settings, def.key) ?? def.default;
   const blocked = def.when?.();
   const why = typeof blocked === "string" ? blocked : "";
-  const set = (v: Value) => save((st) => write(st, def.key, v));
+  const set = (v: Value) =>
+    save((st) => {
+      write(st, def.key, v);
+      def.also?.(st, v);
+    });
   let control: HTMLElement;
-  if ("bool" in def.kind) {
+  if ("custom" in def.kind) {
+    control = CUSTOM[def.kind.custom]?.(set) ?? h("span.sub", {}, "—");
+  } else if ("bool" in def.kind) {
     const box = h("input", { type: "checkbox", "aria-label": def.label }) as HTMLInputElement;
     box.checked = !!value;
     box.disabled = !!why;
@@ -132,16 +138,56 @@ function settingRow(def: Setting, marked = false): HTMLElement {
   );
 }
 
+/** Whether a setting applies, given the others (Server only for a server). */
+const applies = (d: Setting) => d.shown?.(config.settings as unknown as Record<string, unknown>) ?? true;
+
 /** The registry's rows for one group of a page, in order. */
 function rows(page: Page, group: string): HTMLElement[] {
-  return SETTINGS.filter((d) => d.page === page && d.group === group).map((d) => settingRow(d));
+  return SETTINGS.filter((d) => d.page === page && d.group === group && applies(d)).map((d) => settingRow(d));
 }
+
+/** Controls drawn by hand for registry settings that need more than a row. */
+const CUSTOM: Record<string, (set: (v: Value) => void) => HTMLElement> = {
+  // For an agent tool: which one (installed ones that can run the assistant).
+  "assistant-tool": () => {
+    const a = config.settings.assistant;
+    const runners = providers().filter((p) => p.assistant);
+    if (!runners.length) return h("span.sub", {}, "No agent tool that can run the assistant is installed");
+    return select(
+      a.tool,
+      [["", `Your default tool${defaultTool() ? ` (${providerOf(defaultTool())?.tool ?? defaultTool()})` : ""}`], ...runners.map((p) => [p.id, providerLabel(p)] as [string, string])],
+      "Tool",
+      (v) =>
+        save((s) => {
+          s.assistant.tool = v;
+          s.assistant.model = "";
+        }),
+    );
+  },
+  "assistant-model": (set) => {
+    const a = config.settings.assistant;
+    if (a.provider === "openai") {
+      const el = h("input.settext", { type: "text", value: a.model, placeholder: "e.g. llama3.1", "aria-label": "Model", spellcheck: false, autocomplete: "off", list: "askModels" }) as HTMLInputElement;
+      el.addEventListener("change", () => set(el.value.trim()));
+      return h("span.setctl", {}, el, h("datalist", { id: "askModels" }, ...MODELS.openai.map((m) => h("option", { value: m }))));
+    }
+    if (a.provider === "agent") {
+      const tool = a.tool || defaultTool();
+      return modelSelect(tool, a.model, "Model", (v) => set(v), { defaultLabel: tool === "claude" ? "Default (haiku)" : "The tool's default" });
+    }
+    // The API takes model ids, not Claude Code's aliases.
+    return modelSelect("claude", a.model, "Model", (v) => set(v || DEFAULT_MODEL.anthropic), {
+      defaultLabel: `Default (${DEFAULT_MODEL.anthropic})`,
+      only: (m) => m.id.startsWith("claude-"),
+    });
+  },
+};
 
 const pageLabel = (id: Section) => (id === "changed" ? "Changed from default" : (PAGES.flatMap((g) => g.pages).find(([p]) => p === id)?.[1] ?? id));
 
 /** Settings and editors matching the search, by page. */
 function hits(q: string) {
-  const settings = SETTINGS.filter((d) => matches(q, pageLabel(d.page), d.group, d.label, d.help));
+  const settings = SETTINGS.filter((d) => applies(d) && matches(q, pageLabel(d.page), d.group, d.label, d.help));
   const extras = EXTRAS.filter((x) => matches(q, pageLabel(x.page), x.group, x.label, x.help));
   return { settings, extras, count: (p: Page) => settings.filter((d) => d.page === p).length + extras.filter((x) => x.page === p).length };
 }
@@ -541,27 +587,13 @@ function defaultTool(): string {
 
 /** The org's sandbox kit: a signed base every project's sandboxes start
  * from, beneath the project's own kit. */
-function orgKit(row: (label: string, sub: string, ...controls: HTMLElement[]) => HTMLElement): HTMLElement {
-  const org = config.settings.sandbox?.org_kit ?? {};
-  const set = (change: (o: NonNullable<typeof org>) => void) =>
-    save((s) => {
-      const next = { ...(s.sandbox.org_kit ?? {}) };
-      change(next);
-      s.sandbox = { ...s.sandbox, org_kit: next };
-    });
-  const field = (value: string | undefined, label: string, placeholder: string, apply: (v: string) => void) => {
-    const el = h("input.settext", { type: "text", value: value ?? "", placeholder, "aria-label": label, spellcheck: false }) as HTMLInputElement;
-    el.addEventListener("change", () => apply(el.value.trim()));
-    return el;
-  };
+function orgKit(): HTMLElement {
   return h(
     "fieldset",
     {},
     h("legend", {}, "Org sandbox kit"),
-    h("div.preview", {}, "A signed kit your org publishes (the tools, certificates and settings everyone's sandboxes need), layered beneath each project's own kit in local sandboxes. hex checks its signature before each new sandbox and asks you the first time. A project can opt out in settings.toml ([sandbox.org_kit.projects], \"off\")."),
-    row("Kit", "Pinned by digest, so what you approve is what's used", field(org.ref, "Org kit reference", "docker.io/acme/devbox@sha256:…", (v) => set((o) => (o.ref = v)))),
-    row("Public key", "A PEM file, if the kit is signed with a key", field(org.key, "Org kit public key", "~/.config/hex/acme-kit.pub", (v) => set((o) => (o.key = v)))),
-    row("Or signer", "For keyless signing: the signer's identity and OIDC issuer", field(org.identity, "Org kit signer identity", "https://github.com/acme/kits/.github/workflows/publish.yml@refs/heads/main", (v) => set((o) => (o.identity = v))), field(org.issuer, "Org kit signer issuer", "https://token.actions.githubusercontent.com", (v) => set((o) => (o.issuer = v)))),
+    h("div.preview", {}, "A signed kit your org publishes (the tools, certificates and settings everyone's sandboxes need), layered beneath each project's own kit in local sandboxes. hex checks its signature before each new sandbox and asks you the first time. Give a public key, or for keyless signing the signer's identity and issuer. A project can opt out in settings.toml ([sandbox.org_kit.projects], \"off\")."),
+    ...rows("sandboxes", "Org sandbox kit"),
   );
 }
 
@@ -730,13 +762,7 @@ const MODELS: Record<Provider, string[]> = {
   anthropic: ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5"],
   openai: ["gpt-5-mini", "llama3.1", "qwen3", "mistral-small"],
 };
-const DEFAULT_MODEL: Record<Provider, string> = { agent: "", anthropic: "claude-haiku-5-5", openai: "" };
 
-const PROVIDER_NOTE: Record<Provider, string> = {
-  agent: "Runs an agent tool on this computer (Claude Code, Codex) with the login you already use. No API key; answers count toward that tool's plan.",
-  anthropic: "Anthropic's API, with your API key",
-  openai: "OpenAI, or a server you run: Ollama, LM Studio, llama.cpp, vLLM",
-};
 
 interface KeyStatus {
   saved: boolean;
@@ -746,31 +772,6 @@ interface KeyStatus {
 
 function assistant(): HTMLElement[] {
   const a = config.settings.assistant;
-  const set = (change: (a: AssistantSettings) => void) => save((s) => change(s.assistant));
-  const provider = select(
-    a.provider,
-    [
-      ["agent", "An agent tool (your login)"],
-      ["anthropic", "Claude API (API key)"],
-      ["openai", "OpenAI-compatible server"],
-    ],
-    "Provider",
-    (v) =>
-      set((x) => {
-        x.provider = v;
-        x.model = DEFAULT_MODEL[v];
-        x.base_url = "";
-      }),
-  );
-
-  const text = (value: string, label: string, placeholder: string, list: string | null, apply: (v: string) => void) => {
-    const el = h("input.settext", { type: "text", value, placeholder, "aria-label": label, spellcheck: false, autocomplete: "off", list }) as HTMLInputElement;
-    el.addEventListener("change", () => apply(el.value.trim()));
-    return el;
-  };
-  const models = h("datalist", { id: "askModels" }, ...MODELS[a.provider].map((m) => h("option", { value: m })));
-  const model = text(a.model, "Model", a.provider === "openai" ? "e.g. llama3.1" : DEFAULT_MODEL[a.provider], "askModels", (v) => set((x) => (x.model = v)));
-  const server = text(a.base_url, "Server address", "http://192.168.1.20:11434/v1", null, (v) => set((x) => (x.base_url = v)));
 
   // The key goes to the system keychain, never to settings.toml.
   const keyState = h("span.sub.block", {}, "Checking the keychain…");
@@ -809,21 +810,6 @@ function assistant(): HTMLElement[] {
       .catch((e) => toast(String(e))),
   );
   if (a.provider !== "agent") void refreshKey();
-  // For an agent tool: which one (installed ones that can run the assistant).
-  const runners = providers().filter((p) => p.assistant);
-  const tool = select(
-    a.tool,
-    [["", `Your default tool${defaultTool() ? ` (${providerOf(defaultTool())?.tool ?? defaultTool()})` : ""}`], ...runners.map((p) => [p.id, providerLabel(p)] as [string, string])],
-    "Tool",
-    (v) =>
-      set((x) => {
-        x.tool = v;
-        x.model = "";
-      }),
-  );
-  const agentTool = a.tool || defaultTool();
-
-
   const result = h("div.preview", { "aria-live": "polite" });
   const test = h("button.btn", { type: "button" }, "Test");
   test.addEventListener("click", () => {
@@ -835,37 +821,13 @@ function assistant(): HTMLElement[] {
       .finally(() => (test.disabled = false));
   });
 
-  const row = (label: string, sub: string, ...controls: HTMLElement[]) =>
-    h("label.setrow", {}, h("span", {}, h("span", {}, label), sub ? h("span.sub.block", {}, sub) : ""), h("span.setctl", {}, ...controls));
-
   return [
     h(
       "fieldset",
       {},
       h("legend", {}, "Assistant"),
       h("div.preview", {}, "Click the hex logo (or press Ctrl+Shift+A) to ask about your sessions. The assistant reads their terminals and agent conversations and sends what it reads to this model."),
-      row("Provider", PROVIDER_NOTE[a.provider], provider),
-      ...(a.provider === "agent" ? [row("Tool", runners.length ? "Its answers count toward this tool's plan" : "No agent tool that can run the assistant is installed", tool)] : []),
-      row(
-        "Model",
-        a.provider === "openai"
-          ? "The model name as your server knows it"
-          : a.provider === "agent"
-            ? "A quick, cheap model is enough for questions about your sessions"
-            : "Haiku is quick and cheap, and enough for most questions",
-        ...(a.provider === "openai"
-          ? [model, models]
-          : a.provider === "agent"
-            ? [modelSelect(agentTool, a.model, "Model", (v) => set((x) => (x.model = v)), { defaultLabel: agentTool === "claude" ? "Default (haiku)" : "The tool's default" })]
-            : [
-                // The API takes model ids, not Claude Code's aliases.
-                modelSelect("claude", a.model, "Model", (v) => set((x) => (x.model = v || DEFAULT_MODEL[a.provider])), {
-                  defaultLabel: `Default (${DEFAULT_MODEL[a.provider]})`,
-                  only: (m) => m.id.startsWith("claude-"),
-                }),
-              ]),
-      ),
-      ...(a.provider === "openai" ? [row("Server", "Leave empty for OpenAI. Ollama: http://host:11434/v1", server)] : []),
+      ...rows("assistant", "Assistant"),
       ...(a.provider === "agent" ? [] : [h("div.setrow", {}, h("span", {}, h("span", {}, "API key"), keyState), h("span.setctl", {}, key, saveKey, removeKey))]),
       h("div.setrow", {}, h("span", {}, h("span", {}, "Check the connection"), h("span.sub.block", {}, "Sends one tiny request.")), h("span.setctl", {}, test)),
       result,
@@ -1018,7 +980,7 @@ function sandboxes(): HTMLElement[] {
         showBuiltin && notes ? h("pre.ins-text", {}, notes.builtin) : null,
       ),
     ),
-    orgKit(setRow),
+    orgKit(),
     ownKits(),
     h(
       "fieldset",

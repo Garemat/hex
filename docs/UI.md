@@ -214,7 +214,11 @@ markup.
    work over and starts the builder on the planner's runtime
    (e2e: `a_plan_on_the_main_clone_is_built_on_a_new_branch`).
 
-Not yet: the assistant's own build tool still builds in the plan's
-folder; the list pattern isn't shared yet (kits, agents, routing each
-draw their own); the "In the sandbox" kits box on the cast dialog's
-sandbox tab.
+Since then (same day): the assistant's build tool builds a main-clone
+plan on its own branch too; every list uses `listedit.ts`; the routing
+switch points, gestures, the assistant's provider, tool, model and
+server, and the org kit are registry entries (with `shown`, `also` and
+named custom controls for the model and tool pickers); the cast
+dialog's sandbox tab lists the kits (`SandboxKits`). Still drawn by
+hand, on purpose: themes, shortcuts, tool order, the agent editor, the
+API key and connection test, sandbox notes, and Startup.
