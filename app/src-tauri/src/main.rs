@@ -6,6 +6,7 @@ mod config;
 mod daemon;
 mod gestures;
 mod system;
+mod update;
 
 use daemon::DaemonClient;
 use hex_protocol::{
@@ -463,6 +464,7 @@ fn main() {
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             app.manage(DaemonClient::start(app.handle().clone()));
             app.manage(assistant::Assistant::default());
@@ -477,6 +479,9 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             app_profile,
+            update::update_check,
+            update::update_install,
+            update::take_updated,
             refresh,
             is_connected,
             spawn_session,
