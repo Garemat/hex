@@ -1857,7 +1857,7 @@ checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 
 [[package]]
 name = "hex-app"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "dirs 6.0.0",
@@ -1884,7 +1884,7 @@ dependencies = [
 
 [[package]]
 name = "hex-chat"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
  "dirs 6.0.0",
@@ -1903,7 +1903,7 @@ dependencies = [
 
 [[package]]
 name = "hex-git"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "dirs 6.0.0",
@@ -1916,7 +1916,7 @@ dependencies = [
 
 [[package]]
 name = "hex-hook"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "dirs 6.0.0",
@@ -1928,7 +1928,7 @@ dependencies = [
 
 [[package]]
 name = "hex-llm"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "futures",
  "hex-protocol",
@@ -1940,7 +1940,7 @@ dependencies = [
 
 [[package]]
 name = "hex-protocol"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bytes",
  "dirs 6.0.0",
@@ -1957,7 +1957,7 @@ dependencies = [
 
 [[package]]
 name = "hexd"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
