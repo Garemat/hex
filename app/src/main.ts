@@ -35,6 +35,7 @@ import { renderUsageFoot } from "./usagefoot";
 import { renderLimitsFoot, setLimits } from "./limitsfoot";
 import { noteResets } from "./handover";
 import { onSpellsSaved, spellsChanged } from "./endpoints";
+import { shortBuild } from "./build";
 import { cacheOf, fmtDuration, h, hexmark, sessionLabel, setHome, stateText, toast, updateCache } from "./ui";
 
 /** Identifies this window's workspace writes so it can ignore their echo. */
@@ -506,7 +507,8 @@ function onDaemon(ev: DaemonEvent) {
       status("Reconnecting to hexd…");
       break;
     case "welcome":
-      status(`hexd · pid ${ev.daemon_pid}`);
+      status(`hexd ${shortBuild(ev.build ?? "")}`);
+      statusEl.title = `hexd ${ev.build || "(older build)"} · pid ${ev.daemon_pid}`;
       void checkBuild(ev.daemon_pid, ev.build ?? "");
       break;
   }
