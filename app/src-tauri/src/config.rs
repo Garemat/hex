@@ -556,6 +556,21 @@ pub struct SandboxSettings {
     /// The org's sandbox kit, beneath every project's (docs/KITS.md).
     #[serde(skip_serializing_if = "OrgKitSettings::is_empty")]
     pub org_kit: OrgKitSettings,
+    /// The developer's own kits (folders on this machine), between the
+    /// org's and the project's, for the folders each names.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub kits: Vec<OwnKitSettings>,
+}
+
+/// One of the developer's own sandbox kits. hexd reads this.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OwnKitSettings {
+    /// The kit's folder.
+    pub path: String,
+    /// Where it's used (a project inside one of these); none: everywhere.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub folders: Vec<String>,
 }
 
 /// The org's signed sandbox kit. hexd reads this.
@@ -590,6 +605,7 @@ impl Default for SandboxSettings {
             cloud_size: "small".into(),
             cloud_idle_minutes: 5,
             org_kit: OrgKitSettings::default(),
+            kits: Vec::new(),
         }
     }
 }

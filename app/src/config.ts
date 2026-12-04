@@ -69,7 +69,14 @@ export interface Settings {
   routing: Routing;
   /** Docker sandboxes: the size a cloud session starts at when its spell
    * names none, and the minutes it sits idle before it's paused (0 never). */
-  sandbox: { cloud_size: CloudSize; cloud_idle_minutes: number; org_kit?: OrgKit };
+  sandbox: { cloud_size: CloudSize; cloud_idle_minutes: number; org_kit?: OrgKit; kits?: OwnKit[] };
+}
+
+/** One of your own sandbox kits: a folder on this machine, used for the
+ * projects inside `folders` (none: everywhere). */
+export interface OwnKit {
+  path: string;
+  folders?: string[];
 }
 
 /** The org's signed sandbox kit, beneath every project's (docs/KITS.md). */

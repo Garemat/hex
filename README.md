@@ -428,6 +428,12 @@ Design and reasons: docs/SANDBOX.md.
 - **Org sandbox kit**: a signed, digest-pinned kit your org publishes
   (Settings → Agents → Org sandbox kit) goes beneath every project's
   kit; hex checks its signature before each new sandbox.
+- **Your own sandbox kits** (Settings → Agents → Your sandbox kits): kit
+  folders of your own for the projects you name (a Node kit here, a
+  Maven one there), to try a kit before it goes to a project or the
+  org. Kits may run commands inside the sandbox when it's made and each
+  time it starts, like `npm install` (`docs/examples/node-kit/`); hex
+  shows each one when it asks.
 - **Sandboxes list** (`Ctrl+Shift+D`): every Docker sandbox, on this
   machine and in the cloud, with its state (running ones in the cloud
   marked as billed), size, age and the session it belongs to. A running

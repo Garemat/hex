@@ -428,6 +428,60 @@ function orgKit(row: (label: string, sub: string, ...controls: HTMLElement[]) =>
   );
 }
 
+/** Your own sandbox kits: folders on this machine, to try a kit out before
+ * it goes to a project or the org. */
+function ownKits(): HTMLElement {
+  const kits = config.settings.sandbox?.kits ?? [];
+  const setKits = (change: (k: { path: string; folders?: string[] }[]) => void) =>
+    save((s) => {
+      const next = structuredClone(s.sandbox.kits ?? []);
+      change(next);
+      s.sandbox = { ...s.sandbox, kits: next };
+    });
+  const field = (value: string, label: string, placeholder: string, apply: (v: string) => void) => {
+    const el = h("input.settext", { type: "text", value, placeholder, "aria-label": label, spellcheck: false }) as HTMLInputElement;
+    el.addEventListener("change", () => apply(el.value.trim()));
+    return el;
+  };
+  const rows = kits.map((k, i) => {
+    const remove = h("button.icon-btn", { type: "button", "aria-label": "Remove kit", title: "Remove kit" }, "×");
+    remove.addEventListener("click", () => setKits((list) => list.splice(i, 1)));
+    return h(
+      "tr",
+      {},
+      h("td", {}, field(k.path, "Kit folder", "~/kits/node", (v) => setKits((list) => (list[i].path = v)))),
+      h(
+        "td",
+        {},
+        field((k.folders ?? []).join(", "), "Used for projects in", "everywhere", (v) =>
+          setKits((list) => {
+            const folders = v.split(",").map((f) => f.trim()).filter(Boolean);
+            if (folders.length) list[i].folders = folders;
+            else delete list[i].folders;
+          }),
+        ),
+      ),
+      h("td.acts", {}, remove),
+    );
+  });
+  const add = h("button.btn.small", { type: "button" }, "Add kit");
+  add.addEventListener("click", () => setKits((list) => list.push({ path: "" })));
+  return h(
+    "fieldset",
+    {},
+    h("legend", {}, "Your sandbox kits"),
+    h("div.preview", {}, "Kit folders of your own (say, one for Node and one for Maven), layered over the org's kit and beneath the project's in local sandboxes, for the projects in the folders you name. A good place to try a kit before it goes into a project's .hex/sandbox/ or the org's kit. hex shows what each installs and runs, and asks the first time and whenever it changes."),
+    rows.length
+      ? h(
+          "div.route-wrap",
+          {},
+          h("table.kb.routes", {}, h("thead", {}, h("tr", {}, h("th", {}, "Kit folder"), h("th", {}, "Used for projects in (comma-separated)"), h("th", {}, ""))), h("tbody", {}, ...rows)),
+        )
+      : null,
+    h("div.route-acts", {}, add),
+  );
+}
+
 /** The routing rules: what to start for which kind of work. */
 function routing(): HTMLElement {
   const routes = config.settings.assistant.routes;
@@ -754,6 +808,7 @@ function agentsSection(): HTMLElement[] {
       ),
     ),
     orgKit(row),
+    ownKits(),
     h(
       "fieldset",
       {},

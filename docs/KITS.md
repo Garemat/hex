@@ -172,8 +172,8 @@ descriptor:
     wildcards);
   - `agent-context@1`/`@2` with a body only (no destination of its own).
 
-Anything else (lifecycle hooks, credentials, mounts, MCP, a kit set) is
-refused with a message saying what isn't supported. `${{ kit.args.X }}`
+Anything else (credentials, mounts, MCP, a kit set; lifecycle commands
+until 2026-12-04, see below) is refused with a message saying what isn't supported. `${{ kit.args.X }}`
 in `provides` and guidance takes the argument's default; hex passes no
 `--kit-arg`.
 
@@ -347,3 +347,68 @@ which `sign` and `verify` refuse, and it only takes pushes under
 **Not yet:** org kits in Docker's cloud (Phase 3). Coming back to a
 sandbox that was removed meanwhile makes a new one without the org kit,
 until the next new session.
+
+## Your own kits and lifecycle commands, as built (2026-12-04)
+
+**Your own kits.** A developer's kits are folders on their machine,
+listed in settings with the projects they're for, so one can use a Node
+kit in one area and a Maven kit in another, and try a kit out before it
+goes into a project or the org's kit:
+
+```toml
+[[sandbox.kits]]
+path = "~/kits/node"
+folders = ["~/src/web"]      # projects inside these; none: everywhere
+
+[[sandbox.kits]]
+path = "~/kits/maven"
+folders = ["~/src/api", "~/src/batch"]
+```
+
+(Settings → Agents → Your sandbox kits.)
+- Checked, staged and hashed like a project kit, and approved by folder
+  and hash: asked the first time and whenever it changes, on the same
+  card as the org's and the project's.
+- Layered as `--kit <org> --kit <yours…> --kit <project> <agent>`, so
+  the project's has the last word. Built in sbx's builder sandbox.
+- The agent's instructions list what each installed, the org's first.
+- A resumed sandbox keeps what it was made with, with a note when your
+  kits for that folder have changed.
+- Not in Docker's cloud yet (a note says so).
+
+**Lifecycle commands** (`com.docker.sandbox/lifecycle@1`), in any kit
+hex checks (project or yours):
+- `install` commands run once, when the sandbox is made, before the
+  agent starts; `startup` commands run each time it starts. Both run
+  inside the sandbox; the card shows each command, when it runs and
+  as whom.
+- Allowed per command: `command` (a string, or a list), `user`,
+  `description`, `background` (startup only), and `env` limited to
+  `WORKSPACE_DIR`, `SANDBOX_NAME`, `SANDBOX_ID`, `IS_SANDBOX`. Not
+  allowed: `files` (generated files), `interactive` (changing the
+  agent's command), any other variable.
+- Network rules may now have `install.allow` too (open only while the
+  install commands run), shown on the card.
+
+Probed on sbx v0.54.1 (local):
+- `install` runs as root, starting in `/home/agent/workspace`;
+  `WORKSPACE_DIR` (when asked for) is the project's real path, already
+  there. Files it makes in the project are owned by you on the host.
+- `startup` runs as the agent user, starting in the project, on every
+  start (checked after a stop and start).
+- Neither agent image has Node: a Node kit installs it (see
+  `docs/examples/node-kit/`, which also installs the project's
+  dependencies when the sandbox is made and runs `npm install` each
+  start: 0.2 s when nothing changed).
+
+**Tests:**
+- unit: `commands_run_inside_are_shown`, `own_kits_go_where_they_are_wanted`,
+  `an_own_kit_is_staged_from_its_folder`, and what's still refused;
+- e2e with the stand-in sbx: `own_kits_go_beneath_the_project_kit_where_wanted`
+  (the card, the `--kit` order, a kit for another folder left out);
+- live (`HEX_LIVE_SBX=1 HEX_LIVE_OWN_KIT=1`,
+  `live_sandbox_project_kit_tools_are_ready`): the example Node kit as
+  your own kit, beneath the starter project kit, in a real local
+  sandbox: Node 22.11.0 there, the project's dependency installed into
+  its `node_modules` before the agent started, ready in 17 s.
+

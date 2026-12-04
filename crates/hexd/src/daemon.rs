@@ -176,11 +176,20 @@ impl Daemon {
                 .unwrap_or_else(std::env::temp_dir)
                 .join("kit-check")
                 .join(SessionId::new().to_string());
-            let kit = crate::kit::stage(&root, &check);
-            let _ = std::fs::remove_dir_all(&check);
+            let kit = crate::kit::stage(&root, &check.join("project"));
             let kit = kit
                 .map_err(|e| format!("this project's sandbox kit can't be used: {e:#}"))?
                 .filter(|k| !crate::kit::is_approved(&root, &k.hash));
+            // The developer's own, for this folder.
+            let mut own = Vec::new();
+            for (i, source) in crate::kit::own_for(&root).iter().enumerate() {
+                let k = crate::kit::stage_personal(source, &check.join(i.to_string()))
+                    .map_err(|e| format!("your sandbox kit can't be used: {e:#}"))?;
+                if !crate::kit::own_approved(source, &k.hash) {
+                    own.push(k);
+                }
+            }
+            let _ = std::fs::remove_dir_all(&check);
             // The org's: its signature checked before it's shown.
             let org = match crate::kit::org_for(&root)? {
                 Some(o) if !crate::kit::org_approved(&o.reference) => {
@@ -188,17 +197,20 @@ impl Daemon {
                 }
                 _ => None,
             };
-            Ok((root, kit, org))
+            Ok((root, kit, own, org))
         })
         .await
         .map_err(|e| e.to_string())??;
-        let (root, kit, org) = found;
-        if kit.is_none() && org.is_none() {
+        let (root, kit, own, org) = found;
+        if kit.is_none() && own.is_empty() && org.is_none() {
             return Ok(());
         }
         let mut details = Vec::new();
         if let Some(o) = &org {
             details.extend(o.details());
+        }
+        for k in &own {
+            details.extend(k.details());
         }
         if let Some(k) = &kit {
             details.extend(k.details());
@@ -212,11 +224,7 @@ impl Daemon {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let title = match (&org, &kit) {
-            (Some(_), Some(_)) => format!("Use the org's and {name}'s sandbox kits?"),
-            (Some(_), None) => format!("Use the org sandbox kit for {name}?"),
-            _ => format!("Use {name}'s sandbox kit?"),
-        };
+        let title = kit_title(&name, org.is_some(), own.len(), kit.is_some());
         self.approvals
             .ask_labeled(&self.events, "this project", title, details, labels, gone)
             .await
@@ -225,6 +233,9 @@ impl Daemon {
             })?;
         if let Some(o) = &org {
             crate::kit::approve_org(&o.reference).map_err(|e| format!("{e:#}"))?;
+        }
+        for k in &own {
+            crate::kit::approve_own(&k.source, &k.hash).map_err(|e| format!("{e:#}"))?;
         }
         if let Some(k) = &kit {
             crate::kit::approve(&root, &k.hash).map_err(|e| format!("{e:#}"))?;
@@ -1660,6 +1671,24 @@ impl Daemon {
                 });
             }
         }
+    }
+}
+
+/// The kit card's title: which kits it asks about, for project `name`.
+fn kit_title(name: &str, org: bool, own: usize, project: bool) -> String {
+    let yours = if own == 1 {
+        "your sandbox kit"
+    } else {
+        "your sandbox kits"
+    };
+    match (org, own > 0, project) {
+        (true, false, true) => format!("Use the org's and {name}'s sandbox kits?"),
+        (true, false, false) => format!("Use the org sandbox kit for {name}?"),
+        (false, false, _) => format!("Use {name}'s sandbox kit?"),
+        (false, true, false) => format!("Use {yours} for {name}?"),
+        (true, true, false) => format!("Use the org's and {yours} for {name}?"),
+        (false, true, true) => format!("Use {yours} and {name}'s sandbox kit?"),
+        (true, true, true) => format!("Use the org's, {yours} and {name}'s sandbox kit?"),
     }
 }
 

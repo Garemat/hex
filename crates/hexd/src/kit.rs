@@ -7,6 +7,11 @@
 //! supports, so the developer approves exactly the files that get built.
 //! The same folder works with plain `sbx create <agent> --kit
 //! ./.hex/sandbox/`.
+//!
+//! A developer's own kits (`[[sandbox.kits]]` in settings) are folders
+//! on this machine, checked and approved the same way, for the folders
+//! they name: a place to try a kit out before it goes to a project or
+//! the org.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -37,16 +42,40 @@ const FIELDS: &[&str] = &[
     "build",
 ];
 const NETWORK: &str = "com.docker.sandbox/network-policy@1";
+const LIFECYCLE: &str = "com.docker.sandbox/lifecycle@1";
+/// What a kit's commands may ask sbx to pass them: the sandbox's own
+/// facts, nothing from this machine.
+const HOOK_ENV: &[&str] = &["WORKSPACE_DIR", "SANDBOX_NAME", "SANDBOX_ID", "IS_SANDBOX"];
 const CONTEXT: &[&str] = &[
     "com.docker.sandbox/agent-context@1",
     "com.docker.sandbox/agent-context@2",
 ];
 
-/// A project's kit, staged and checked.
+/// When a kit's command runs, inside the sandbox.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum When {
+    /// Once, when the sandbox is made, before the agent starts.
+    Install,
+    /// Each time the sandbox starts.
+    Startup,
+}
+
+/// One of a kit's commands (`lifecycle@1`), as the card shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hook {
+    pub when: When,
+    pub command: String,
+    /// Who it runs as, when the kit says.
+    pub user: Option<String>,
+}
+
+/// A project's kit (or one of the developer's own), staged and checked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Kit {
-    /// Its folder in the project.
+    /// Its folder (in the project, or the developer's own).
     pub source: PathBuf,
+    /// One of the developer's own kits, not the project's.
+    pub personal: bool,
     /// hex's copy, which is what sbx builds.
     pub staged: PathBuf,
     /// Of the staged files: paths, contents, whether executable.
@@ -58,11 +87,17 @@ pub struct Kit {
     pub guidance: Option<String>,
     /// Hosts the sandbox may reach because of it (`host:port`).
     pub network: Vec<String>,
+    /// Hosts its install commands may reach while they run.
+    pub install_network: Vec<String>,
+    /// Commands it runs inside the sandbox.
+    pub hooks: Vec<Hook>,
 }
 
 /// What a sandbox was made with, kept in its record.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Applied {
+    #[serde(default)]
+    pub name: String,
     pub hash: String,
     pub tools: Vec<String>,
     #[serde(default)]
@@ -72,6 +107,7 @@ pub struct Applied {
 impl Kit {
     pub fn applied(&self) -> Applied {
         Applied {
+            name: self.name.clone(),
             hash: self.hash.clone(),
             tools: self.tools.clone(),
             guidance: self.guidance.clone(),
@@ -81,7 +117,10 @@ impl Kit {
     /// The approval card's lines.
     pub fn details(&self) -> Vec<(String, String)> {
         let mut d = vec![
-            ("Kit".into(), format!("{} ({})", self.name, self.source.display())),
+            (
+                if self.personal { "Your kit" } else { "Project kit" }.into(),
+                format!("{} ({})", self.name, self.source.display()),
+            ),
             (
                 "Installs".into(),
                 if self.tools.is_empty() {
@@ -94,16 +133,57 @@ impl Kit {
                 "While it builds".into(),
                 "sbx can't restrict network access during this kit's build: its recipe can reach any host. It builds in sbx's builder sandbox, with none of your files or keys.".into(),
             ),
-            (
-                "Sandboxes may reach".into(),
-                if self.network.is_empty() {
+        ];
+        let runs = |when: When| -> Vec<String> {
+            self.hooks
+                .iter()
+                .filter(|h| h.when == when)
+                .map(|h| match (&h.user, when) {
+                    (Some(u), _) => format!("{} (as {u})", h.command),
+                    (None, When::Install) => format!("{} (as root)", h.command),
+                    (None, When::Startup) => h.command.clone(),
+                })
+                .collect()
+        };
+        let install = runs(When::Install);
+        if !install.is_empty() {
+            d.push((
+                "When a sandbox is made, runs".into(),
+                format!(
+                    "{} (inside the sandbox, with your project folder)",
+                    install.join("; ")
+                ),
+            ));
+        }
+        if !install.is_empty() || !self.install_network.is_empty() {
+            d.push((
+                "While a sandbox is made, may reach".into(),
+                if self.install_network.is_empty() {
                     "nothing more".into()
                 } else {
-                    self.network.join(", ")
+                    self.install_network.join(", ")
                 },
-            ),
-            ("Files".into(), format!("hash {}", &self.hash[..12])),
-        ];
+            ));
+        }
+        let startup = runs(When::Startup);
+        if !startup.is_empty() {
+            d.push((
+                "Each time it starts, runs".into(),
+                format!(
+                    "{} (inside the sandbox, with your project folder)",
+                    startup.join("; ")
+                ),
+            ));
+        }
+        d.push((
+            "Sandboxes may reach".into(),
+            if self.network.is_empty() {
+                "nothing more".into()
+            } else {
+                self.network.join(", ")
+            },
+        ));
+        d.push(("Files".into(), format!("hash {}", &self.hash[..12])));
         if let Some(g) = &self.guidance {
             d.push(("Tells the agent".into(), g.clone()));
         }
@@ -126,7 +206,25 @@ pub fn stage(root: &Path, into: &Path) -> anyhow::Result<Option<Kit>> {
     let Some(source) = find(root) else {
         return Ok(None);
     };
-    let files = read_files(&source)?;
+    stage_from(&source, into, false).map(Some)
+}
+
+/// Stage one of the developer's own kits (a folder on this machine).
+pub fn stage_personal(source: &Path, into: &Path) -> anyhow::Result<Kit> {
+    let real = std::fs::symlink_metadata(source).is_ok_and(|m| m.is_dir());
+    if !real {
+        anyhow::bail!("your sandbox kit {} isn't a folder", source.display());
+    }
+    stage_from(source, into, true)
+}
+
+fn stage_from(source: &Path, into: &Path, personal: bool) -> anyhow::Result<Kit> {
+    let label = if personal {
+        source.display().to_string()
+    } else {
+        DIR.to_owned()
+    };
+    let files = read_files(source, &label)?;
     let _ = std::fs::remove_dir_all(into);
     std::fs::create_dir_all(into)?;
     for (rel, bytes, exec) in &files {
@@ -142,23 +240,26 @@ pub fn stage(root: &Path, into: &Path) -> anyhow::Result<Option<Kit>> {
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode))?;
         }
     }
-    let checked = check(&files)?;
-    Ok(Some(Kit {
-        source,
+    let checked = check(&files, &label)?;
+    Ok(Kit {
+        source: source.to_path_buf(),
+        personal,
         staged: into.to_path_buf(),
         hash: hash(&files),
         name: checked.name,
         tools: checked.tools,
         guidance: checked.guidance,
         network: checked.network,
-    }))
+        install_network: checked.install_network,
+        hooks: checked.hooks,
+    })
 }
 
 type Files = Vec<(String, Vec<u8>, bool)>;
 
 /// Every file under `dir`, by relative path: plain files only, within
 /// bounds.
-fn read_files(dir: &Path) -> anyhow::Result<Files> {
+fn read_files(dir: &Path, label: &str) -> anyhow::Result<Files> {
     let mut out = Vec::new();
     let mut total = 0u64;
     let mut stack = vec![PathBuf::new()];
@@ -172,20 +273,20 @@ fn read_files(dir: &Path) -> anyhow::Result<Files> {
             // Not followed: a link could reach anywhere on this machine.
             let kind = e.file_type()?;
             if kind.is_symlink() {
-                anyhow::bail!("{DIR}/{shown} is a link; a kit can only hold plain files");
+                anyhow::bail!("{label}/{shown} is a link; a kit can only hold plain files");
             }
             if kind.is_dir() {
                 stack.push(rel);
                 continue;
             }
             if !kind.is_file() {
-                anyhow::bail!("{DIR}/{shown} isn't a plain file");
+                anyhow::bail!("{label}/{shown} isn't a plain file");
             }
             let meta = e.metadata()?;
             total += meta.len();
             if out.len() >= MAX_FILES || total > MAX_BYTES {
                 anyhow::bail!(
-                    "{DIR} is too big for a kit (at most {MAX_FILES} files, {} MB)",
+                    "{label} is too big for a kit (at most {MAX_FILES} files, {} MB)",
                     MAX_BYTES / 1024 / 1024
                 );
             }
@@ -198,7 +299,7 @@ fn read_files(dir: &Path) -> anyhow::Result<Files> {
             let exec = false;
             let text = rel
                 .to_str()
-                .ok_or_else(|| anyhow::anyhow!("{DIR} has a file name that isn't text"))?
+                .ok_or_else(|| anyhow::anyhow!("{label} has a file name that isn't text"))?
                 .replace('\\', "/");
             out.push((text, std::fs::read(dir.join(&rel))?, exec));
         }
@@ -224,37 +325,42 @@ struct Checked {
     tools: Vec<String>,
     guidance: Option<String>,
     network: Vec<String>,
+    install_network: Vec<String>,
+    hooks: Vec<Hook>,
 }
 
 /// Find the descriptor and check it's a kit hex can hand to sbx: a v3
-/// mixin with only tools, guidance and exact network rules.
-fn check(files: &Files) -> anyhow::Result<Checked> {
+/// mixin with only tools, guidance, exact network rules and commands run
+/// inside the sandbox.
+fn check(files: &Files, label: &str) -> anyhow::Result<Checked> {
     let descriptors: Vec<_> = files
         .iter()
         .filter(|(rel, ..)| !rel.contains('/') && (rel.ends_with(".yaml") || rel.ends_with(".yml")))
         .collect();
     let [(rel, bytes, _)] = descriptors.as_slice() else {
         anyhow::bail!(
-            "{DIR} needs exactly one kit descriptor (a .yaml file) at its top; it has {}",
+            "{label} needs exactly one kit descriptor (a .yaml file) at its top; it has {}",
             descriptors.len()
         );
     };
     let text = std::str::from_utf8(bytes)?;
     let v: Value = serde_yaml_ng::from_str(text)
-        .map_err(|e| anyhow::anyhow!("{DIR}/{rel} isn't valid YAML: {e}"))?;
+        .map_err(|e| anyhow::anyhow!("{label}/{rel} isn't valid YAML: {e}"))?;
     let obj = v
         .as_object()
-        .ok_or_else(|| anyhow::anyhow!("{DIR}/{rel} isn't a kit descriptor"))?;
+        .ok_or_else(|| anyhow::anyhow!("{label}/{rel} isn't a kit descriptor"))?;
     for key in obj.keys() {
         if !FIELDS.contains(&key.as_str()) {
-            anyhow::bail!("hex doesn't support `{key}` in a project kit yet");
+            anyhow::bail!("hex doesn't support `{key}` in a sandbox kit yet");
         }
     }
     if obj.get("schemaVersion").and_then(as_text).as_deref() != Some("3") {
-        anyhow::bail!("{DIR}/{rel}: hex supports kits with schemaVersion \"3\"");
+        anyhow::bail!("{label}/{rel}: hex supports kits with schemaVersion \"3\"");
     }
     if obj.get("kind").and_then(Value::as_str) != Some("mixin") {
-        anyhow::bail!("{DIR}/{rel}: a project kit is a mixin (`kind: mixin`) over the agent's kit");
+        anyhow::bail!(
+            "{label}/{rel}: a sandbox kit is a mixin (`kind: mixin`) over the agent's kit"
+        );
     }
     if let Some(d) = obj.get("dockerfile") {
         let d = d.as_str().unwrap_or_default();
@@ -262,7 +368,7 @@ fn check(files: &Files) -> anyhow::Result<Checked> {
             .components()
             .all(|c| matches!(c, Component::Normal(_)));
         if !inside || !files.iter().any(|(r, ..)| r == d) {
-            anyhow::bail!("{DIR}/{rel}: its dockerfile must be a file in {DIR}");
+            anyhow::bail!("{label}/{rel}: its dockerfile must be a file in the kit");
         }
     }
     // `${{ kit.args.NAME }}` is the argument's default (hex passes none).
@@ -294,7 +400,9 @@ fn check(files: &Files) -> anyhow::Result<Checked> {
             .unwrap_or_default()
     };
     let mut network = Vec::new();
+    let mut install_network = Vec::new();
     let mut guidance = None;
+    let mut hooks = Vec::new();
     for cap in obj
         .get("capabilities")
         .and_then(Value::as_array)
@@ -304,13 +412,20 @@ fn check(files: &Files) -> anyhow::Result<Checked> {
         let kind = cap["type"].as_str().unwrap_or_default();
         let config = &cap["config"];
         if kind == NETWORK {
-            network.extend(network_rules(config)?);
+            let (runtime, install) = network_rules(config)?;
+            network.extend(runtime);
+            install_network.extend(install);
+        } else if kind == LIFECYCLE {
+            if !hooks.is_empty() {
+                anyhow::bail!("{label}/{rel}: a kit has one lifecycle entry");
+            }
+            hooks = lifecycle(config, &fill)?;
         } else if CONTEXT.contains(&kind) {
             for key in config.as_object().into_iter().flat_map(|o| o.keys()) {
                 // Body only: where it lands is the agent's, not the kit's.
                 if !["content", "delivery", "<<"].contains(&key.as_str()) {
                     anyhow::bail!(
-                        "hex doesn't let a project kit set `{key}` in its agent guidance"
+                        "hex doesn't let a sandbox kit set `{key}` in its agent guidance"
                     );
                 }
             }
@@ -331,7 +446,7 @@ fn check(files: &Files) -> anyhow::Result<Checked> {
             }
         } else {
             anyhow::bail!(
-                "hex doesn't support the `{kind}` capability in a project kit yet (it supports tools, agent guidance and exact network rules)"
+                "hex doesn't support the `{kind}` capability in a sandbox kit yet (it supports tools, agent guidance, exact network rules and lifecycle commands)"
             );
         }
     }
@@ -344,39 +459,112 @@ fn check(files: &Files) -> anyhow::Result<Checked> {
         tools: strings("provides"),
         guidance,
         network,
+        install_network,
+        hooks,
     })
 }
 
-/// `runtime.allow` as exact `host:port` rules; nothing wider.
-fn network_rules(config: &Value) -> anyhow::Result<Vec<String>> {
+/// `runtime.allow` and `install.allow` as exact `host:port` rules;
+/// nothing wider.
+fn network_rules(config: &Value) -> anyhow::Result<(Vec<String>, Vec<String>)> {
     let obj = config.as_object().cloned().unwrap_or_default();
     for key in obj.keys() {
-        if key != "runtime" {
-            anyhow::bail!("hex supports only `runtime` network rules in a project kit");
+        if key != "runtime" && key != "install" {
+            anyhow::bail!(
+                "hex supports only `runtime` and `install` network rules in a sandbox kit"
+            );
         }
     }
-    let runtime = obj.get("runtime").cloned().unwrap_or(Value::Null);
-    for key in runtime.as_object().into_iter().flat_map(|o| o.keys()) {
-        if key != "allow" {
-            anyhow::bail!("hex supports only `allow` network rules in a project kit");
+    let rules = |phase: &str| -> anyhow::Result<Vec<String>> {
+        let rules = obj.get(phase).cloned().unwrap_or(Value::Null);
+        for key in rules.as_object().into_iter().flat_map(|o| o.keys()) {
+            if key != "allow" {
+                anyhow::bail!("hex supports only `allow` network rules in a sandbox kit");
+            }
+        }
+        let mut out = Vec::new();
+        for rule in rules["allow"].as_array().into_iter().flatten() {
+            let rule = rule.as_str().unwrap_or_default();
+            let exact = rule.rsplit_once(':').is_some_and(|(host, port)| {
+                !host.is_empty()
+                    && host
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
+                    && port.parse::<u16>().is_ok()
+            });
+            if !exact {
+                anyhow::bail!(
+                    "network rule {rule:?}: hex supports exact `host:port` rules in a sandbox kit, no wildcards"
+                );
+            }
+            out.push(rule.to_owned());
+        }
+        Ok(out)
+    };
+    Ok((rules("runtime")?, rules("install")?))
+}
+
+/// `lifecycle@1`'s `install` and `startup` commands. They run inside the
+/// sandbox; hex shows each, and refuses what it can't show plainly
+/// (generated files, a changed agent command, this machine's variables).
+fn lifecycle(config: &Value, fill: &dyn Fn(&str) -> String) -> anyhow::Result<Vec<Hook>> {
+    let obj = config.as_object().cloned().unwrap_or_default();
+    for key in obj.keys() {
+        if key != "install" && key != "startup" {
+            anyhow::bail!(
+                "hex supports `install` and `startup` commands in a kit's lifecycle, not `{key}`"
+            );
         }
     }
     let mut out = Vec::new();
-    for rule in runtime["allow"].as_array().into_iter().flatten() {
-        let rule = rule.as_str().unwrap_or_default();
-        let exact = rule.rsplit_once(':').is_some_and(|(host, port)| {
-            !host.is_empty()
-                && host
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
-                && port.parse::<u16>().is_ok()
-        });
-        if !exact {
-            anyhow::bail!(
-                "network rule {rule:?}: hex supports exact `host:port` rules in a project kit, no wildcards"
-            );
+    for (phase, when) in [("install", When::Install), ("startup", When::Startup)] {
+        for hook in obj
+            .get(phase)
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let h = hook
+                .as_object()
+                .ok_or_else(|| anyhow::anyhow!("a lifecycle `{phase}` entry isn't a command"))?;
+            for key in h.keys() {
+                let known = ["command", "user", "env", "description"].contains(&key.as_str())
+                    || (when == When::Startup && key == "background");
+                if !known {
+                    anyhow::bail!("hex doesn't support `{key}` in a kit's `{phase}` command");
+                }
+            }
+            let command = match &h.get("command") {
+                Some(Value::String(c)) => c.clone(),
+                Some(Value::Array(parts)) if !parts.is_empty() => parts
+                    .iter()
+                    .map(|p| {
+                        let p = p.as_str().unwrap_or_default();
+                        if p.is_empty() || p.contains(char::is_whitespace) {
+                            format!("'{p}'")
+                        } else {
+                            p.to_owned()
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" "),
+                _ => anyhow::bail!("a kit's `{phase}` entry needs a `command`"),
+            };
+            for name in h.get("env").and_then(Value::as_array).into_iter().flatten() {
+                let name = name.as_str().unwrap_or_default();
+                if !HOOK_ENV.contains(&name) {
+                    anyhow::bail!(
+                        "a kit's commands may only be given {} (not {name})",
+                        HOOK_ENV.join(", ")
+                    );
+                }
+            }
+            out.push(Hook {
+                when,
+                command: fill(command.trim()),
+                user: h.get("user").and_then(as_text),
+            });
         }
-        out.push(rule.to_owned());
     }
     Ok(out)
 }
@@ -391,12 +579,20 @@ fn as_text(v: &Value) -> Option<String> {
 }
 
 /// A line or two for hex's instructions inside: what the kits installed
-/// (the org's, then the project's).
-pub fn instructions(org: Option<&OrgApplied>, applied: Option<&Applied>) -> Option<String> {
-    let none = Applied::default();
-    let applied = applied.unwrap_or(&none);
+/// (the org's, then the developer's own, then the project's).
+pub fn instructions(
+    org: Option<&OrgApplied>,
+    own: &[Applied],
+    project: Option<&Applied>,
+) -> Option<String> {
     let org_guidance = org.and_then(|o| o.guidance.as_deref());
-    if applied.tools.is_empty() && applied.guidance.is_none() && org_guidance.is_none() {
+    let kits: Vec<(&Applied, String)> = own
+        .iter()
+        .map(|a| (a, format!("your sandbox kit {}", a.name)))
+        .chain(project.map(|a| (a, "the project's sandbox kit".to_owned())))
+        .collect();
+    let said = |a: &Applied| !a.tools.is_empty() || a.guidance.is_some();
+    if org_guidance.is_none() && !kits.iter().any(|(a, _)| said(a)) {
         return None;
     }
     let mut text = String::from("\n## This project's tools\n\n");
@@ -404,17 +600,19 @@ pub fn instructions(org: Option<&OrgApplied>, applied: Option<&Applied>) -> Opti
         text.push_str(g);
         text.push_str("\n\n");
     }
-    if !applied.tools.is_empty() {
-        let shown: Vec<String> = applied.tools.iter().map(|t| t.replace('@', " ")).collect();
-        text.push_str(&format!(
-            "Already installed by the project's sandbox kit: {}. Use them; don't install them again.\n",
-            shown.join(", ")
-        ));
-    }
-    if let Some(g) = &applied.guidance {
-        text.push('\n');
-        text.push_str(g);
-        text.push('\n');
+    for (a, whose) in &kits {
+        if !a.tools.is_empty() {
+            let shown: Vec<String> = a.tools.iter().map(|t| t.replace('@', " ")).collect();
+            text.push_str(&format!(
+                "Already installed by {whose}: {}. Use them; don't install them again.\n",
+                shown.join(", ")
+            ));
+        }
+        if let Some(g) = &a.guidance {
+            text.push('\n');
+            text.push_str(g);
+            text.push('\n');
+        }
     }
     Some(text)
 }
@@ -629,6 +827,9 @@ struct Approved {
     projects: std::collections::BTreeMap<String, Vec<String>>,
     #[serde(default)]
     org: Vec<String>,
+    /// The developer's own kits, by folder and hash.
+    #[serde(default)]
+    own: std::collections::BTreeMap<String, Vec<String>>,
 }
 
 pub fn org_approved(reference: &str) -> bool {
@@ -668,6 +869,77 @@ pub fn is_approved(root: &Path, hash: &str) -> bool {
         .projects
         .get(&root.display().to_string())
         .is_some_and(|h| h.iter().any(|x| x == hash))
+}
+
+/// The developer's own kit at `source`, as it is now (`hash`), approved.
+pub fn own_approved(source: &Path, hash: &str) -> bool {
+    approved_list()
+        .own
+        .get(&source.display().to_string())
+        .is_some_and(|h| h.iter().any(|x| x == hash))
+}
+
+pub fn approve_own(source: &Path, hash: &str) -> anyhow::Result<()> {
+    let mut all = approved_list();
+    let list = all.own.entry(source.display().to_string()).or_default();
+    if !list.iter().any(|x| x == hash) {
+        list.push(hash.to_owned());
+    }
+    save(&all)
+}
+
+/* ---------- the developer's own kits ---------- */
+
+/// The developer's own kits for a project (the worktree's top), from
+/// settings, in order:
+///
+/// ```toml
+/// [[sandbox.kits]]
+/// path = "~/kits/node"
+/// folders = ["~/src/web"]   # where it's used; none: everywhere
+/// ```
+pub fn own_for(root: &Path) -> Vec<PathBuf> {
+    crate::approvals::setting_value(&["sandbox", "kits"])
+        .map(|v| own_from(&v, root))
+        .unwrap_or_default()
+}
+
+fn own_from(v: &toml::Value, root: &Path) -> Vec<PathBuf> {
+    let home = |p: &str| match p.strip_prefix("~/") {
+        Some(rest) => dirs::home_dir().unwrap_or_default().join(rest),
+        None => PathBuf::from(p),
+    };
+    let mut out = Vec::new();
+    for kit in v.as_array().into_iter().flatten() {
+        let Some(path) = kit
+            .get("path")
+            .and_then(toml::Value::as_str)
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+        else {
+            continue;
+        };
+        let folders: Vec<PathBuf> = kit
+            .get("folders")
+            .and_then(toml::Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(toml::Value::as_str)
+            .map(str::trim)
+            .filter(|f| !f.is_empty())
+            .map(|f| {
+                let f = home(f);
+                dunce::canonicalize(&f).unwrap_or(f)
+            })
+            .collect();
+        if folders.is_empty() || folders.iter().any(|f| root.starts_with(f)) {
+            let path = home(path);
+            if !out.contains(&path) {
+                out.push(path);
+            }
+        }
+    }
+    out
 }
 
 pub fn approve(root: &Path, hash: &str) -> anyhow::Result<()> {
@@ -751,7 +1023,7 @@ capabilities:
                 .is_none()
         );
         // The note inside lists what's installed.
-        let text = instructions(None, Some(&k.applied())).unwrap();
+        let text = instructions(None, &[], Some(&k.applied())).unwrap();
         assert!(text.contains("node 22.11.0, pnpm 9.12.0"), "{text}");
     }
 
@@ -812,9 +1084,31 @@ capabilities:
         let base = "schemaVersion: \"3\"\nkind: mixin\n";
         refused(
             &format!(
-                "{base}capabilities:\n  - type: com.docker.sandbox/lifecycle@1\n    config: {{}}\n"
+                "{base}capabilities:\n  - type: com.docker.sandbox/credentials@1\n    config: {{}}\n"
             ),
-            "lifecycle@1",
+            "credentials@1",
+        );
+        let hooks = |config: &str| {
+            format!(
+                "{base}capabilities:\n  - type: com.docker.sandbox/lifecycle@1\n    config:\n{config}"
+            )
+        };
+        refused(
+            &hooks("      files:\n        - path: /x\n          content: y\n"),
+            "`files`",
+        );
+        refused(&hooks("      interactive: [--yolo]\n"), "`interactive`");
+        refused(
+            &hooks("      install:\n        - command: env\n          env: [GITHUB_TOKEN]\n"),
+            "GITHUB_TOKEN",
+        );
+        refused(
+            &hooks("      install:\n        - user: root\n"),
+            "`command`",
+        );
+        refused(
+            &hooks("      install:\n        - command: x\n          background: true\n"),
+            "`background`",
         );
         refused(
             &format!(
@@ -852,6 +1146,94 @@ capabilities:
         std::fs::create_dir_all(other.path().join(".hex")).unwrap();
         std::os::unix::fs::symlink(root.path().join(DIR), other.path().join(DIR)).unwrap();
         assert!(find(other.path()).is_none());
+    }
+
+    #[test]
+    fn commands_run_inside_are_shown() {
+        let yaml = r#"schemaVersion: "3"
+kind: mixin
+displayName: Node
+args:
+  flags: { default: "--no-audit" }
+capabilities:
+  - type: com.docker.sandbox/network-policy@1
+    config:
+      install: { allow: [registry.npmjs.org:443] }
+      runtime: { allow: [registry.npmjs.org:443] }
+  - type: com.docker.sandbox/lifecycle@1
+    config:
+      install:
+        - command: [sh, -c, 'cd "$WORKSPACE_DIR" && npm ci']
+          env: [WORKSPACE_DIR]
+          description: Dependencies
+      startup:
+        - command: npm install ${{ kit.args.flags }}
+          user: agent
+          background: false
+"#;
+        let root = kit(&[("node.yaml", yaml)]);
+        let k = stage(root.path(), &root.path().join("s")).unwrap().unwrap();
+        assert_eq!(k.install_network, ["registry.npmjs.org:443"]);
+        assert_eq!(k.network, ["registry.npmjs.org:443"]);
+        assert_eq!(
+            k.hooks,
+            [
+                Hook {
+                    when: When::Install,
+                    command: r#"sh -c 'cd "$WORKSPACE_DIR" && npm ci'"#.into(),
+                    user: None,
+                },
+                Hook {
+                    when: When::Startup,
+                    command: "npm install --no-audit".into(),
+                    user: Some("agent".into()),
+                },
+            ]
+        );
+        let card = format!("{:?}", k.details());
+        assert!(card.contains("npm ci' (as root)"), "{card}");
+        assert!(card.contains("Each time it starts"), "{card}");
+        assert!(card.contains("npm install --no-audit (as agent)"), "{card}");
+    }
+
+    #[test]
+    fn own_kits_go_where_they_are_wanted() {
+        let v: toml::Value = toml::from_str(
+            "[[kits]]\npath = \"/k/node\"\nfolders = [\"/p/web\"]\n[[kits]]\npath = \"/k/maven\"\nfolders = [\"/p/api\", \"/p/batch\"]\n[[kits]]\npath = \"/k/everywhere\"\n[[kits]]\npath = \" \"\n",
+        )
+        .unwrap();
+        let v = &v["kits"];
+        let at = |p: &str| own_from(v, Path::new(p));
+        assert_eq!(
+            at("/p/web"),
+            [PathBuf::from("/k/node"), "/k/everywhere".into()]
+        );
+        assert_eq!(
+            at("/p/web/app"),
+            [PathBuf::from("/k/node"), "/k/everywhere".into()]
+        );
+        assert_eq!(
+            at("/p/batch"),
+            [PathBuf::from("/k/maven"), "/k/everywhere".into()]
+        );
+        assert_eq!(at("/p/webby"), [PathBuf::from("/k/everywhere")]);
+    }
+
+    #[test]
+    fn an_own_kit_is_staged_from_its_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("node");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("node.yaml"), GOOD).unwrap();
+        let k = stage_personal(&src, &dir.path().join("s")).unwrap();
+        assert!(k.personal);
+        assert_eq!(k.details()[0].0, "Your kit");
+        assert!(stage_personal(&dir.path().join("none"), &dir.path().join("t")).is_err());
+        let text = instructions(None, &[k.applied()], None).unwrap();
+        assert!(
+            text.contains("your sandbox kit Node tools: node 22.11.0"),
+            "{text}"
+        );
     }
 
     /// A real signed kit, with real sbx (`docs/KITS.md` says how to make one

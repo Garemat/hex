@@ -186,6 +186,9 @@ pub(crate) struct Record {
     /// The org's kit it was made with, if any.
     #[serde(default)]
     pub org_kit: Option<crate::kit::OrgApplied>,
+    /// The developer's own kits it was made with.
+    #[serde(default)]
+    pub own_kits: Vec<crate::kit::Applied>,
 }
 
 /// What `hexd sandbox-run` does.
@@ -231,6 +234,10 @@ pub struct Plan {
     /// The org's kit (signature checked, approved), beneath the project's.
     #[serde(default)]
     pub org_kit: Option<crate::kit::OrgApplied>,
+    /// The developer's own kits (approved), between the org's and the
+    /// project's: hex's staged copies.
+    #[serde(default)]
+    pub own_kits: Vec<(PathBuf, crate::kit::Applied)>,
     /// Said in the terminal before the agent starts.
     #[serde(default)]
     pub notes: Vec<String>,
@@ -340,6 +347,7 @@ pub fn prepare(spell: &Spell, req: Request) -> anyhow::Result<Prepared> {
             size: None,
             project_kit: None,
             org_kit: None,
+            own_kits: Vec::new(),
         });
     }
     let mut record = record.unwrap_or_else(|| unreachable!());
@@ -383,6 +391,36 @@ pub fn prepare(spell: &Spell, req: Request) -> anyhow::Result<Prepared> {
     let kit_plan = current
         .filter(|_| approved)
         .map(|k| (k.staged.clone(), k.applied()));
+    // The developer's own kits for this folder, between the org's and the
+    // project's.
+    let mut own_plan = Vec::new();
+    if req.cloud {
+        if !crate::kit::own_for(&root).is_empty() {
+            notes.push("your sandbox kits aren't used in Docker's cloud yet".to_owned());
+        }
+    } else {
+        let _ = std::fs::remove_dir_all(dir.join("own-kits"));
+        for (i, source) in crate::kit::own_for(&root).iter().enumerate() {
+            let k = crate::kit::stage_personal(source, &dir.join("own-kits").join(i.to_string()))?;
+            if !crate::kit::own_approved(source, &k.hash) {
+                if made.is_none() {
+                    anyhow::bail!("{KIT_UNAPPROVED} (your kit {})", source.display());
+                }
+                continue;
+            }
+            own_plan.push((k.staged.clone(), k.applied()));
+        }
+    }
+    if let Some(m) = &made {
+        let then: Vec<&str> = m.own_kits.iter().map(|a| a.hash.as_str()).collect();
+        let now: Vec<&str> = own_plan.iter().map(|(_, a)| a.hash.as_str()).collect();
+        if then != now {
+            notes.push(
+                "your sandbox kits for this folder have changed since this session's sandbox was made; it keeps what it was made with: start a new session to use them as they are now"
+                    .to_owned(),
+            );
+        }
+    }
     // The org's kit beneath it: its signature checked each time a sandbox
     // is made from it.
     let org = if req.cloud {
@@ -622,6 +660,7 @@ pub fn prepare(spell: &Spell, req: Request) -> anyhow::Result<Prepared> {
         resume_args: req.cloud.then_some(resume_args),
         project_kit: kit_plan,
         org_kit: org_plan,
+        own_kits: own_plan,
         notes,
         mcp: match req.tools {
             Some((scope, socket)) => Some((
@@ -1459,6 +1498,15 @@ fn ready_here(sbx: &Path, plan: &Plan, key: Option<&str>) -> Result<(), String> 
             );
             create.arg("--kit").arg(&org.reference);
         }
+        // Built in sbx's builder sandbox, never with Docker on this
+        // machine: the recipes aren't hex's.
+        if !plan.own_kits.is_empty() || plan.project_kit.is_some() {
+            create.env("SBX_KIT_BUILDER", "sandbox");
+        }
+        for (staged, applied) in &plan.own_kits {
+            println!("hex: with your sandbox kit {}", applied.name);
+            create.arg("--kit").arg(staged);
+        }
         if let Some((staged, applied)) = &plan.project_kit {
             println!(
                 "hex: with this project's sandbox kit ({}); the first build takes a minute or two",
@@ -1468,9 +1516,6 @@ fn ready_here(sbx: &Path, plan: &Plan, key: Option<&str>) -> Result<(), String> 
                     applied.tools.join(", ")
                 }
             );
-            // Built in sbx's builder sandbox, never with Docker on this
-            // machine: the recipe is the repo's.
-            create.env("SBX_KIT_BUILDER", "sandbox");
             create.arg("--kit").arg(staged);
         }
         let ok = create
@@ -1484,6 +1529,7 @@ fn ready_here(sbx: &Path, plan: &Plan, key: Option<&str>) -> Result<(), String> 
         {
             r.project_kit = plan.project_kit.as_ref().map(|(_, a)| a.clone());
             r.org_kit = plan.org_kit.clone();
+            r.own_kits = plan.own_kits.iter().map(|(_, a)| a.clone()).collect();
             let _ = write_record(&dir, &r);
         }
         if !ok {
@@ -1564,7 +1610,9 @@ fn write_instructions(sbx: &Path, plan: &Plan, cloud: bool) {
     let mut text = text.clone();
     if let Some(extra) = dir_for(&plan.name)
         .and_then(|d| read_record(&d))
-        .and_then(|r| crate::kit::instructions(r.org_kit.as_ref(), r.project_kit.as_ref()))
+        .and_then(|r| {
+            crate::kit::instructions(r.org_kit.as_ref(), &r.own_kits, r.project_kit.as_ref())
+        })
     {
         text.push_str(&extra);
     }
@@ -1711,6 +1759,7 @@ mod tests {
             mcp: None,
             project_kit: None,
             org_kit: None,
+            own_kits: Vec::new(),
             notes: Vec::new(),
         };
         assert_eq!(resumed_argv(&plan, "abc"), ["claude", "--resume", "abc"]);

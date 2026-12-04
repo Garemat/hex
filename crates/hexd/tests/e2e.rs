@@ -3278,7 +3278,7 @@ async fn a_project_kit_is_approved_then_used() {
     // What hex doesn't support is refused before anything runs.
     std::fs::write(
         kit.join("tools.yaml"),
-        "schemaVersion: \"3\"\nkind: mixin\ncapabilities:\n  - type: com.docker.sandbox/lifecycle@1\n    config: {}\n",
+        "schemaVersion: \"3\"\nkind: mixin\ncapabilities:\n  - type: com.docker.sandbox/credentials@1\n    config: {}\n",
     )
     .unwrap();
     send(&mut w, spawn(4)).await;
@@ -3287,13 +3287,127 @@ async fn a_project_kit_is_approved_then_used() {
             req: Some(4),
             message,
         } => {
-            assert!(message.contains("lifecycle@1"), "{message}");
+            assert!(message.contains("credentials@1"), "{message}");
             Some(())
         }
         DaemonMsg::ApprovalRequest { .. } => panic!("asked about a kit hex can't use"),
         _ => None,
     })
     .await;
+}
+
+/// The developer's own kits (docs/KITS.md): for the folders settings
+/// name, asked about with the project's on one card, and layered between
+/// the agent's kit and the project's, commands and all.
+#[tokio::test]
+async fn own_kits_go_beneath_the_project_kit_where_wanted() {
+    let d = start().await;
+    let (mut r, mut w) = transport::connect_to(&d.addr).await.unwrap();
+    let root = d.dir.as_ref().unwrap().path().to_path_buf();
+    let repo = root.join("web");
+    let kit = repo.join(".hex/sandbox");
+    std::fs::create_dir_all(&kit).unwrap();
+    test_git(&repo, &["init", "--quiet", "--template=", "-b", "work"]);
+    std::fs::write(
+        kit.join("tools.yaml"),
+        "schemaVersion: \"3\"\nkind: mixin\ndisplayName: Web tools\nprovides: [\"just@1.36.0\"]\n",
+    )
+    .unwrap();
+    let own = |name: &str, yaml: &str| {
+        let dir = root.join("mykits").join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(format!("{name}.yaml")), yaml).unwrap();
+        dir
+    };
+    let node = own(
+        "node",
+        "schemaVersion: \"3\"\nkind: mixin\ndisplayName: My node\nprovides: [\"node@22.11.0\"]\ncapabilities:\n  - type: com.docker.sandbox/network-policy@1\n    config:\n      install: { allow: [registry.npmjs.org:443] }\n  - type: com.docker.sandbox/lifecycle@1\n    config:\n      startup:\n        - command: npm install --no-audit\n",
+    );
+    let maven = own(
+        "maven",
+        "schemaVersion: \"3\"\nkind: mixin\ndisplayName: My maven\nprovides: [\"maven@3.9.9\"]\n",
+    );
+    let canonical = dunce::canonicalize(&repo).unwrap();
+    let settings = root.join("hex/settings.toml");
+    let base = std::fs::read_to_string(&settings).unwrap_or_default();
+    std::fs::write(
+        &settings,
+        format!(
+            "{base}\n[[sandbox.kits]]\npath = \"{}\"\nfolders = [\"{}\"]\n[[sandbox.kits]]\npath = \"{}\"\nfolders = [\"{}\"]\n",
+            node.display(),
+            canonical.display(),
+            maven.display(),
+            root.join("elsewhere").display()
+        ),
+    )
+    .unwrap();
+    send(
+        &mut w,
+        ClientMsg::Spawn {
+            req: 1,
+            spawn: SpawnRequest {
+                spell: "boxed".into(),
+                cwd: Some(repo.clone()),
+                cols: 80,
+                rows: 24,
+                runtime: hex_protocol::Runtime::Sandbox,
+                ..SpawnRequest::default()
+            },
+        },
+    )
+    .await;
+    let a = expect(&mut r, |m| match m {
+        DaemonMsg::ApprovalRequest { approval } => Some(approval),
+        DaemonMsg::Spawned { .. } => panic!("started without asking"),
+        DaemonMsg::Error { message, .. } => panic!("{message}"),
+        _ => None,
+    })
+    .await;
+    let shown = format!("{} {:?}", a.title, a.details);
+    assert_eq!(a.title, "Use your sandbox kit and web's sandbox kit?");
+    assert!(shown.contains("My node"), "{shown}");
+    assert!(shown.contains("npm install --no-audit"), "{shown}");
+    assert!(shown.contains("registry.npmjs.org:443"), "{shown}");
+    assert!(!shown.contains("maven"), "{shown}");
+    send(
+        &mut w,
+        ClientMsg::Approve {
+            id: a.id,
+            allow: true,
+            choices: Default::default(),
+            reason: None,
+        },
+    )
+    .await;
+    let s = expect(&mut r, |m| match m {
+        DaemonMsg::Spawned { req: 1, session } => Some(session),
+        DaemonMsg::Error { message, .. } => panic!("{message}"),
+        _ => None,
+    })
+    .await;
+    let name = s.sandbox.clone().unwrap();
+    let mut create = String::new();
+    for _ in 0..50 {
+        let calls = std::fs::read_to_string(root.join("bin/sbx-calls")).unwrap_or_default();
+        if let Some(l) = calls
+            .lines()
+            .find(|l| l.starts_with(&format!("create --name {name} ")))
+        {
+            create = l.to_owned();
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let dir = root.join(format!("state/sandbox/{name}"));
+    assert!(
+        create.contains(&format!(
+            "--kit {} --kit {} shell ",
+            dir.join("own-kits/0").display(),
+            dir.join("kit").display()
+        )),
+        "{create}"
+    );
+    assert!(dir.join("own-kits/0/node.yaml").is_file());
 }
 
 /// The org's kit (docs/KITS.md, Phase 2): pinned and signed, checked with
@@ -3771,6 +3885,31 @@ async fn live_sandbox_project_kit_tools_are_ready() {
     let org = std::env::var("HEX_LIVE_ORG_KIT")
         .ok()
         .zip(std::env::var("HEX_LIVE_ORG_KIT_KEY").ok());
+    // With HEX_LIVE_OWN_KIT=1, docs/examples/node-kit is the developer's
+    // own kit for this project, which has a package.json.
+    let own = std::env::var_os("HEX_LIVE_OWN_KIT").is_some();
+    if own {
+        let settings = root.join("hex/settings.toml");
+        let base = std::fs::read_to_string(&settings).unwrap_or_default();
+        let node = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../docs/examples/node-kit")
+            .canonicalize()
+            .unwrap();
+        std::fs::write(
+            &settings,
+            format!(
+                "{base}\n[[sandbox.kits]]\npath = \"{}\"\nfolders = [\"{}\"]\n",
+                node.display(),
+                project.canonicalize().unwrap().display()
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            project.join("package.json"),
+            r#"{ "name": "live", "private": true, "dependencies": { "is-number": "7.0.0" } }"#,
+        )
+        .unwrap();
+    }
     if let Some((reference, key)) = &org {
         let settings = root.join("hex/settings.toml");
         let base = std::fs::read_to_string(&settings).unwrap_or_default();
@@ -3847,7 +3986,7 @@ async fn live_sandbox_project_kit_tools_are_ready() {
             &name,
             "sh",
             "-c",
-            "command -v acme-check >/dev/null && acme-check; just --version; cat ~/.claude/CLAUDE.md",
+            "command -v acme-check >/dev/null && acme-check; command -v node >/dev/null && node --version; just --version; cat ~/.claude/CLAUDE.md",
         ])
         .output()
         .unwrap();
@@ -3883,6 +4022,19 @@ async fn live_sandbox_project_kit_tools_are_ready() {
         "{inside}"
     );
     assert!(inside.contains("just --list"), "{inside}");
+    if own {
+        assert!(inside.contains("v22.11.0"), "{inside}");
+        assert!(
+            project
+                .join("node_modules/is-number/package.json")
+                .is_file(),
+            "the install command didn't install the dependencies"
+        );
+        assert!(
+            inside.contains("Already installed by your sandbox kit Node 22: node 22.11.0"),
+            "{inside}"
+        );
+    }
     if org.is_some() {
         assert!(inside.contains("acme-check: org kit present"), "{inside}");
         let (o, p) = (
