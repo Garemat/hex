@@ -289,6 +289,17 @@ export interface DocRef {
 }
 
 /** A saved revision of a plan. */
+/** One of the kits a local sandbox starts with (cast dialog). */
+export interface KitLayer {
+  /** "org", "yours" or "project", in the order they're applied. */
+  layer: string;
+  name: string;
+  detail: string;
+  /** New or changed since you allowed it: hex asks before it's built. */
+  asks: boolean;
+  problem?: string | null;
+}
+
 export interface PlanRevision {
   n: number;
   saved_ms: number;

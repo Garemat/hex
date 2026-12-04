@@ -3526,6 +3526,64 @@ async fn own_kits_go_beneath_the_project_kit_where_wanted() {
     assert!(dir.join("own-kits/0/node.yaml").is_file());
 }
 
+/// The cast dialog's sandbox tab: which kits a folder's sandbox would
+/// get, in order, and which hex will ask about. Nothing is built.
+#[tokio::test]
+async fn a_folders_sandbox_kits_are_listed() {
+    let d = start().await;
+    let (mut r, mut w) = transport::connect_to(&d.addr).await.unwrap();
+    let root = d.dir.as_ref().unwrap().path().to_path_buf();
+    let repo = root.join("web");
+    std::fs::create_dir_all(repo.join(".hex/sandbox")).unwrap();
+    test_git(&repo, &["init", "--quiet", "--template=", "-b", "work"]);
+    std::fs::write(
+        repo.join(".hex/sandbox/tools.yaml"),
+        "schemaVersion: \"3\"\nkind: mixin\ndisplayName: Web tools\nprovides: [\"just@1.36.0\"]\n",
+    )
+    .unwrap();
+    let mine = root.join("mykits/node");
+    std::fs::create_dir_all(&mine).unwrap();
+    std::fs::write(
+        mine.join("node.yaml"),
+        "schemaVersion: \"3\"\nkind: mixin\ndisplayName: My node\nprovides: [\"node@22.11.0\"]\n",
+    )
+    .unwrap();
+    let settings = root.join("hex/settings.toml");
+    let base = std::fs::read_to_string(&settings).unwrap_or_default();
+    std::fs::write(
+        &settings,
+        format!("{base}\n[[sandbox.kits]]\npath = \"{}\"\n", mine.display()),
+    )
+    .unwrap();
+    send(
+        &mut w,
+        ClientMsg::SandboxKits {
+            req: 1,
+            folder: repo.clone(),
+        },
+    )
+    .await;
+    let kits = expect(&mut r, |m| match m {
+        DaemonMsg::SandboxKits { req: 1, kits } => Some(kits),
+        DaemonMsg::Error { message, .. } => panic!("{message}"),
+        _ => None,
+    })
+    .await;
+    let shown: Vec<_> = kits
+        .iter()
+        .map(|k| (k.layer.as_str(), k.name.as_str(), k.asks))
+        .collect();
+    assert_eq!(
+        shown,
+        [("yours", "My node", true), ("project", "Web tools", true)]
+    );
+    assert!(kits[1].detail.contains("just@1.36.0"), "{:?}", kits[1]);
+    assert!(
+        !root.join("bin/sbx-calls").exists(),
+        "sbx wasn't asked anything"
+    );
+}
+
 /// The org's kit (docs/KITS.md, Phase 2): pinned and signed, checked with
 /// sbx, asked about with the project's on one card, and layered beneath
 /// it; a project can opt out, and an unsigned one stops the session.

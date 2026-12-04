@@ -327,6 +327,10 @@ body.resizing-y, body.resizing-y * { cursor: row-resize !important; user-select:
 .cast-plan-sub { font-size: 12px; color: var(--muted); }
 .cast-second { display: flex; gap: 10px; align-items: center; padding-left: 25px; font-size: 12px; color: var(--muted); cursor: pointer; }
 .cast-second input { margin: 0; }
+.cast-kits { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--win); }
+.cast-kit { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.cast-kit-n { font-weight: 500; white-space: nowrap; }
+.cast-kit-d { flex: 1; min-width: 0; font: 400 11px var(--mono); color: var(--faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cast-bill { padding: 9px 12px; border-radius: 8px; font-size: 12px; color: var(--fg); background: color-mix(in oklch, var(--attention) 10%, transparent); border: 1px solid color-mix(in oklch, var(--attention) 35%, transparent); }
 .cast-lead { margin: 0; color: var(--muted); font-size: 12.5px; }
 dialog.build-branch { width: min(520px, calc(100% - 32px)); }

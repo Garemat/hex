@@ -186,6 +186,15 @@ async fn list_sandboxes(client: State<'_, DaemonClient>) -> CmdResult<daemon::Sa
     client.list_sandboxes().await
 }
 
+/// The kits a new local sandbox for `folder` would start with.
+#[tauri::command]
+async fn sandbox_kits(
+    client: State<'_, DaemonClient>,
+    folder: PathBuf,
+) -> CmdResult<Vec<hex_protocol::KitLayer>> {
+    client.sandbox_kits(folder).await
+}
+
 /// Stop or remove a sandbox no running session uses.
 #[tauri::command]
 async fn sandbox_action(
@@ -474,6 +483,7 @@ fn main() {
             create_worktree,
             sandbox_status,
             list_sandboxes,
+            sandbox_kits,
             sandbox_action,
             sandbox_shell,
             take_cloud_commits,

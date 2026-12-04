@@ -1071,6 +1071,17 @@ impl Daemon {
                     })
                 })
             }
+            ClientMsg::SandboxKits { req, folder } => blocking(tx, req, move || {
+                let root = crate::sandbox::project_root(&folder);
+                let scratch = crate::workspace::state_dir()
+                    .unwrap_or_else(std::env::temp_dir)
+                    .join("kit-check")
+                    .join(SessionId::new().to_string());
+                Ok(DaemonMsg::SandboxKits {
+                    req,
+                    kits: crate::kit::layers(&root, &scratch),
+                })
+            }),
             ClientMsg::SandboxAction {
                 req,
                 name,

@@ -854,6 +854,21 @@ pub struct PlanRevision {
     pub kind: Option<String>,
 }
 
+/// One of the kits a sandbox starts with, for the cast dialog.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KitLayer {
+    /// "org", "yours" or "project", in the order they're applied.
+    pub layer: String,
+    pub name: String,
+    /// Where it comes from, and what it installs.
+    pub detail: String,
+    /// New or changed since you last allowed it: hex asks before it's built.
+    pub asks: bool,
+    /// Why it can't be used, if it can't.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
+}
+
 /// The kinds of change a plan can be, as in Conventional Commits; a
 /// plan's branch is named `<kind>/<slug of its title>`.
 pub const PLAN_KINDS: &[&str] = &[
@@ -933,6 +948,13 @@ pub enum ClientMsg {
     /// (`DaemonMsg::Sandboxes`).
     ListSandboxes {
         req: u64,
+    },
+    /// The kits a new local sandbox for `folder` would start with, and
+    /// which still need the developer's yes (`DaemonMsg::SandboxKits`).
+    /// Nothing is built or fetched.
+    SandboxKits {
+        req: u64,
+        folder: PathBuf,
     },
     /// Stop or remove a sandbox no running session uses (`Done`).
     SandboxAction {
@@ -1260,6 +1282,10 @@ pub enum DaemonMsg {
         sessions: Vec<SessionInfo>,
     },
     /// Reply to `ListSandboxes`; `notes` say what couldn't be listed.
+    SandboxKits {
+        req: u64,
+        kits: Vec<KitLayer>,
+    },
     Sandboxes {
         req: u64,
         sandboxes: Vec<SandboxEntry>,

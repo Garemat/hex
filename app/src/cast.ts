@@ -11,7 +11,7 @@ import type { App } from "./app";
 import { CLOUD_SIZES, type CloudSize, config } from "./config";
 import { findPane } from "./layout";
 import { CONVENTION, branchProblem, worktreePath } from "./branches";
-import type { ProjectInfo, RepoDetails, RouteInfo, SessionInfo } from "./protocol";
+import type { KitLayer, ProjectInfo, RepoDetails, RouteInfo, SessionInfo } from "./protocol";
 import { basename, h, tilde } from "./ui";
 
 const RECENT_KEY = "hex.recentFolders";
@@ -91,6 +91,8 @@ export function openCast(app: App, onCast: (s: SessionInfo) => void) {
     cloudSize: null as CloudSize | null,
     /** Whether sandboxes work, here and in Docker's cloud (null: still asking hexd). */
     sandbox: null as SandboxStatus | null,
+    /** The kits a sandbox for each folder would get (null: asking hexd). */
+    kits: new Map<string, KitLayer[] | null>(),
     busy: "",
     error: "",
   };
@@ -128,6 +130,9 @@ export function openCast(app: App, onCast: (s: SessionInfo) => void) {
     { hidden: true, role: "note" },
     "Billed per second while it runs. It pauses when idle and stops when the session ends. The branch's history and this session's transcripts go to Docker's cloud; uncommitted changes stay here.",
   );
+  const kitBox = h("fieldset", { hidden: true }, h("legend", {}, "In the sandbox"));
+  const kitList = h("div.cast-kits");
+  kitBox.append(kitList);
   const error = h("div.error", { role: "alert" });
   const go = h("button.btn.primary", { type: "submit" });
 
@@ -484,6 +489,44 @@ export function openCast(app: App, onCast: (s: SessionInfo) => void) {
     secondBox.checked = state.second;
     secondRow.lastElementChild!.textContent = `Get a second opinion on the plan from ${reviewer}`;
 
+    // The kits a local sandbox starts with.
+    const showKits = state.runtime === "sandbox" && !!state.folder;
+    kitBox.hidden = !showKits;
+    if (showKits && state.folder) {
+      const folder = state.folder;
+      if (!state.kits.has(folder)) {
+        state.kits.set(folder, null);
+        invoke<KitLayer[]>("sandbox_kits", { folder })
+          .then((k) => state.kits.set(folder, k))
+          .catch(() => state.kits.set(folder, []))
+          .finally(render);
+      }
+      const kits = state.kits.get(folder);
+      const WHO: Record<string, string> = { org: "org kit", yours: "your kit", project: "project kit" };
+      kitList.replaceChildren(
+        ...(kits === null || kits === undefined
+          ? [h("div.preview", {}, "Reading the kits…")]
+          : kits.length
+            ? [
+                ...kits.map((k) =>
+                  h(
+                    "div.cast-kit",
+                    {},
+                    h("span.cast-kit-n", {}, k.name),
+                    h("span.cast-kit-d", {}, [WHO[k.layer] ?? k.layer, k.detail].filter(Boolean).join(" · ")),
+                    k.problem ? h("span.chip.st-attention", { title: k.problem }, "can't be used") : k.asks ? h("span.chip.st-attention", { title: "New or changed: hex shows it and asks before it's built" }, "asks first") : "",
+                  ),
+                ),
+                kits.some((k) => k.problem)
+                  ? h("div.error", {}, kits.find((k) => k.problem)!.problem!)
+                  : kits.some((k) => k.asks)
+                    ? h("div.preview", {}, "You'll be asked about the marked kits before they're built. Other hosts are held until you allow them.")
+                    : h("div.preview", {}, "Hosts the kits don't allow are held until you allow them."),
+              ]
+            : [h("div.preview", {}, "No kits: the agent's own sandbox. Add one in the project's .hex/sandbox/ or Settings → Sandboxes.")]),
+      );
+    }
+
     // The cloud's size and bill
     cloudNote.hidden = !cloud;
     sizeRow.hidden = !cloud;
@@ -564,6 +607,7 @@ export function openCast(app: App, onCast: (s: SessionInfo) => void) {
       {},
       h("fieldset", {}, h("legend", {}, "Project"), project, picker),
       h("fieldset", {}, h("legend", {}, "Branch"), modes, detail),
+      kitBox,
       h("fieldset", {}, h("legend", {}, "Spell"), spells, routeNote),
       planWrap,
       sizeRow,

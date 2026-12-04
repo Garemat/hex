@@ -630,6 +630,23 @@ impl DaemonClient {
         }
     }
 
+    /// The kits a new local sandbox for `folder` would start with.
+    pub async fn sandbox_kits(
+        &self,
+        folder: PathBuf,
+    ) -> Result<Vec<hex_protocol::KitLayer>, String> {
+        match self
+            .request(Duration::from_secs(30), |req| ClientMsg::SandboxKits {
+                req,
+                folder,
+            })
+            .await?
+        {
+            DaemonMsg::SandboxKits { kits, .. } => Ok(kits),
+            other => Err(unexpected(&other)),
+        }
+    }
+
     /// Stop or remove a sandbox no running session uses.
     pub async fn sandbox_action(
         &self,

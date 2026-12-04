@@ -888,6 +888,76 @@ pub fn approve_own(source: &Path, hash: &str) -> anyhow::Result<()> {
     save(&all)
 }
 
+/// The kits a new local sandbox for `root` would start with, in order,
+/// for the cast dialog: read and checked, never built; the org kit by its
+/// reference (its signature is checked when the sandbox is made).
+pub fn layers(root: &Path, scratch: &Path) -> Vec<hex_protocol::KitLayer> {
+    use hex_protocol::KitLayer;
+    let mut out = Vec::new();
+    match org_for(root) {
+        Ok(Some(o)) => out.push(KitLayer {
+            layer: "org".into(),
+            name: "Org kit".into(),
+            detail: o.reference.clone(),
+            asks: !org_approved(&o.reference),
+            problem: None,
+        }),
+        Ok(None) => {}
+        Err(e) => out.push(KitLayer {
+            layer: "org".into(),
+            name: "Org kit".into(),
+            detail: String::new(),
+            asks: false,
+            problem: Some(e),
+        }),
+    }
+    let installs = |k: &Kit| {
+        if k.tools.is_empty() {
+            String::new()
+        } else {
+            format!(" · {}", k.tools.join(", "))
+        }
+    };
+    for (i, source) in own_for(root).iter().enumerate() {
+        let into = scratch.join(format!("own-{i}"));
+        out.push(match stage_personal(source, &into) {
+            Ok(k) => KitLayer {
+                layer: "yours".into(),
+                name: k.name.clone(),
+                detail: format!("{}{}", source.display(), installs(&k)),
+                asks: !own_approved(source, &k.hash),
+                problem: None,
+            },
+            Err(e) => KitLayer {
+                layer: "yours".into(),
+                name: source.display().to_string(),
+                detail: String::new(),
+                asks: false,
+                problem: Some(format!("{e:#}")),
+            },
+        });
+    }
+    match stage(root, &scratch.join("project")) {
+        Ok(Some(k)) => out.push(KitLayer {
+            layer: "project".into(),
+            name: k.name.clone(),
+            detail: format!("{DIR}{}", installs(&k)),
+            asks: !is_approved(root, &k.hash),
+            problem: None,
+        }),
+        Ok(None) => {}
+        Err(e) => out.push(KitLayer {
+            layer: "project".into(),
+            name: "Project kit".into(),
+            detail: DIR.into(),
+            asks: false,
+            problem: Some(format!("{e:#}")),
+        }),
+    }
+    let _ = std::fs::remove_dir_all(scratch);
+    out
+}
+
 /* ---------- the developer's own kits ---------- */
 
 /// The developer's own kits for a project (the worktree's top), from
