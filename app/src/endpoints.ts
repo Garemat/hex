@@ -7,6 +7,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { Endpoint, SpellEdit, SpellInfo } from "./protocol";
 import { h, toast } from "./ui";
+import { listEditor } from "./listedit";
 
 let spells: SpellInfo[] = [];
 let saved: (list: SpellInfo[]) => void = () => {};
@@ -55,25 +56,28 @@ function summary(s: SpellInfo): string {
 
 export function customTools(rerender: () => void): HTMLElement[] {
   const mine = spells.filter((s) => s.custom && s.endpoint);
-  const list = h("div.agent-list", {});
-  for (const s of mine) {
-    const open = editing === s.name;
-    const head = h("button.agent-head", { type: "button", "aria-expanded": String(open) }, h("span.agent-name", {}, s.name), h("span.sub", {}, summary(s)));
-    head.addEventListener("click", () => {
-      editing = open ? null : s.name;
+  const list = listEditor({
+    label: "Custom tools",
+    rows: mine.map((s) => ({
+      key: s.name,
+      name: s.name,
+      summary: [s.description, summary(s)].filter(Boolean).join(" · "),
+      editor: () => form(s, rerender),
+    })),
+    open: editing,
+    setOpen: (key) => {
+      editing = key;
       rerender();
-    });
-    const el = h("div.agent", {}, head);
-    if (s.description) el.append(h("div.sub.agent-desc", {}, s.description));
-    if (open) el.append(form(s, rerender));
-    list.append(el);
-  }
-  if (!mine.length && editing !== "") list.append(h("p.ins-empty", {}, "No custom tools yet."));
-  if (editing === "") list.append(h("div.agent", {}, form(null, rerender)));
-  const add = h("button.btn", { type: "button" }, "Add a custom tool");
-  add.addEventListener("click", () => {
-    editing = "";
-    rerender();
+    },
+    add: {
+      label: "Add a custom tool",
+      run: () => {
+        editing = "";
+        rerender();
+      },
+      form: () => form(null, rerender),
+    },
+    empty: "No custom tools yet.",
   });
   return [
     h(
@@ -91,7 +95,6 @@ export function customTools(rerender: () => void): HTMLElement[] {
         "hex never stores the key. Give the name of an environment variable (hexd reads your login shell's variables when it starts) or a command that prints the key, such as secret-tool lookup …, op read … or security find-generic-password -w …. It's looked up at each launch and given only to that session.",
       ),
       list,
-      editing === "" ? "" : h("div.setrow", {}, h("span"), h("span.setctl", {}, add)),
     ),
   ];
 }

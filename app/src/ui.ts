@@ -323,7 +323,9 @@ let toastTimer: number | undefined;
  * A short message at the bottom. Longer ones (errors, mostly) stay longer,
  * can be selected, and have Copy and close buttons; hovering keeps any open.
  */
-export function toast(message: string) {
+/** Say something briefly at the bottom of the window; `action` adds a
+ * button (Undo) that runs it and closes the toast. */
+export function toast(message: string, action?: { label: string; run: () => void }) {
   let el = document.getElementById("toast");
   if (!el) {
     el = h("div.toast", { id: "toast", role: "status" });
@@ -347,8 +349,16 @@ export function toast(message: string) {
   } else {
     el.replaceChildren(text);
   }
+  if (action) {
+    const b = h("button.toast-btn", { type: "button" }, action.label);
+    b.addEventListener("click", () => {
+      el!.hidden = true;
+      action.run();
+    });
+    el.append(b);
+  }
   el.hidden = false;
-  hideSoon(long ? 12000 : 2600);
+  hideSoon(long ? 12000 : action ? 6000 : 2600);
 }
 
 function hideSoon(ms: number) {

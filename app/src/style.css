@@ -475,6 +475,22 @@ dialog.settings::backdrop { background: var(--win); }
 .set-crumb .set-link { text-transform: none; letter-spacing: 0; font-weight: 400; }
 .set-jump { display: flex; justify-content: space-between; align-items: center; gap: 12px; width: 100%; text-align: left; color: var(--fg); background: var(--panel); cursor: pointer; font: inherit; }
 .set-jump:hover { background: var(--hover-2); }
+/* The shared list editor (listedit.ts). */
+.set-page fieldset > .le { padding: 0; }
+.le { display: flex; flex-direction: column; }
+.le-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; align-items: center; padding: 9px 16px; border-top: 1px solid var(--line); }
+.le > :first-child { border-top: none; }
+.le-row.open { background: var(--hover); }
+.le-main { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.le-name { font-weight: 500; display: inline-flex; gap: 8px; align-items: center; min-width: 0; }
+.le-sum { font: 400 11.5px var(--mono); color: var(--faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.le-acts { display: flex; gap: 4px; align-items: center; }
+.le-x { font-size: 15px; }
+.le-edit { padding: 6px 16px 12px 28px; border-top: 1px solid var(--line); background: var(--hover); display: flex; flex-direction: column; gap: 2px; }
+.le-empty { margin: 0; padding: 12px 16px; color: var(--muted); font-size: 12.5px; }
+.le-add { text-align: left; padding: 10px 16px; border: none; border-top: 1px solid var(--line); background: none; color: var(--accent); cursor: pointer; font: inherit; }
+.le-add:hover { background: var(--hover); }
+.le > .le-add:first-child { border-top: none; }
 .set-stack { display: flex; flex-direction: column; gap: 8px; }
 .set-under { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
 .themes { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 10px; }

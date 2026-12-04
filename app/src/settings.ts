@@ -10,6 +10,7 @@ import { ACTIONS, type Action, comboOf, conflicts, defaults, pretty } from "./ke
 import { h, tilde, toast } from "./ui";
 import { limitsOf } from "./limitsfoot";
 import { customTools } from "./endpoints";
+import { listEditor } from "./listedit";
 import { changed, EXTRAS, matches, type Page, read, type Setting, SETTINGS, shown, type Value, write } from "./settingsSchema";
 
 export type Section = Page | "changed";
@@ -386,30 +387,30 @@ function keyboard(): HTMLElement[] {
 }
 
 function layouts(): HTMLElement[] {
-  const rows = config.layouts.map((l) => {
-    const edit = h("button.btn.small", { type: "button" }, "Edit");
-    edit.addEventListener("click", () => open(l.path));
-    return h(
-      "tr",
-      {},
-      h("td", {}, h("div", {}, l.name), h("span.sub", {}, `${l.id}.toml`)),
-      h("td", {}, h("span.sub", {}, `${tilde(l.project)} · ${l.shape} · ${l.panes.map((p) => (p.branch ? `${p.spell} (${p.branch})` : p.spell)).join(", ")}`)),
-      h("td.acts", {}, edit),
-    );
+  const list = listEditor({
+    label: "Project layouts",
+    rows: config.layouts.map((l) => ({
+      key: l.id,
+      name: l.name,
+      summary: `${tilde(l.project)} · ${l.shape} · ${l.panes.map((p) => (p.branch ? `${p.spell} (${p.branch})` : p.spell)).join(", ")}`,
+      action: { label: "Edit file", run: () => open(l.path) },
+    })),
+    open: null,
+    setOpen: () => {},
+    add: {
+      label: "New layout file",
+      run: () =>
+        void invoke<string>("new_layout_file")
+          .then((path) => open(path))
+          .catch((e) => toast(String(e))),
+    },
+    empty: "No layouts yet.",
   });
-  const create = h("button.btn", { type: "button" }, "New layout file");
-  create.addEventListener("click", () =>
-    invoke<string>("new_layout_file")
-      .then((path) => open(path))
-      .catch((e) => toast(String(e))),
-  );
   return [
     h(
       "fieldset",
       {},
       h("legend", {}, "Project layouts"),
-      rows.length ? h("table.kb", {}, h("tbody", {}, ...rows)) : h("div.preview", {}, "No layouts yet."),
-      h("div.row-actions", {}, create),
       h(
         "div.preview",
         {},
@@ -417,6 +418,7 @@ function layouts(): HTMLElement[] {
         h("b", {}, tilde(config.layoutsDir) || "the layouts folder"),
         "; open them from + in the tab bar.",
       ),
+      list,
     ),
   ];
 }
@@ -617,57 +619,73 @@ function orgKit(row: (label: string, sub: string, ...controls: HTMLElement[]) =>
   );
 }
 
+/** The list row open for editing, by list (`""`: a new item's form). */
+const openRow: Record<string, string | null> = {};
+const setOpen = (list: string) => (key: string | null) => {
+  openRow[list] = key;
+  rerender?.();
+};
+
+/** A text field that saves when you leave it. */
+function field(value: string, label: string, placeholder: string, apply: (v: string) => void): HTMLInputElement {
+  const el = h("input.settext", { type: "text", value, placeholder, "aria-label": label, spellcheck: false, autocomplete: "off" }) as HTMLInputElement;
+  el.addEventListener("change", () => apply(el.value.trim()));
+  return el;
+}
+
 /** Your own sandbox kits: folders on this machine, to try a kit out before
  * it goes to a project or the org. */
 function ownKits(): HTMLElement {
-  const kits = config.settings.sandbox?.kits ?? [];
-  const setKits = (change: (k: { path: string; folders?: string[] }[]) => void) =>
+  type Kit = { path: string; folders?: string[] };
+  const kits: Kit[] = config.settings.sandbox?.kits ?? [];
+  const setKits = (change: (k: Kit[]) => void) =>
     save((s) => {
       const next = structuredClone(s.sandbox.kits ?? []);
       change(next);
       s.sandbox = { ...s.sandbox, kits: next };
     });
-  const field = (value: string, label: string, placeholder: string, apply: (v: string) => void) => {
-    const el = h("input.settext", { type: "text", value, placeholder, "aria-label": label, spellcheck: false }) as HTMLInputElement;
-    el.addEventListener("change", () => apply(el.value.trim()));
-    return el;
-  };
-  const rows = kits.map((k, i) => {
-    const remove = h("button.icon-btn", { type: "button", "aria-label": "Remove kit", title: "Remove kit" }, "×");
-    remove.addEventListener("click", () => setKits((list) => list.splice(i, 1)));
-    return h(
-      "tr",
-      {},
-      h("td", {}, field(k.path, "Kit folder", "~/kits/node", (v) => setKits((list) => (list[i].path = v)))),
+  const rows = kits.map((k, i) => ({
+    key: String(i),
+    name: k.path ? (k.path.split(/[\\/]/).filter(Boolean).pop() ?? k.path) : "New kit",
+    summary: `${k.path ? tilde(k.path) : "no folder yet"} · ${k.folders?.length ? `for ${k.folders.join(", ")}` : "everywhere"}`,
+    editor: () =>
       h(
-        "td",
+        "div",
         {},
-        field((k.folders ?? []).join(", "), "Used for projects in", "everywhere", (v) =>
-          setKits((list) => {
-            const folders = v.split(",").map((f) => f.trim()).filter(Boolean);
-            if (folders.length) list[i].folders = folders;
-            else delete list[i].folders;
-          }),
+        setRow("Kit folder", "The folder with the kit's .yaml (and its files)", field(k.path, "Kit folder", "~/kits/node", (v) => setKits((list) => (list[i].path = v)))),
+        setRow(
+          "Used for projects in",
+          "Folders, comma-separated; empty: every project",
+          field((k.folders ?? []).join(", "), "Used for projects in", "everywhere", (v) =>
+            setKits((list) => {
+              const folders = v.split(",").map((f) => f.trim()).filter(Boolean);
+              if (folders.length) list[i].folders = folders;
+              else delete list[i].folders;
+            }),
+          ),
         ),
       ),
-      h("td.acts", {}, remove),
-    );
-  });
-  const add = h("button.btn.small", { type: "button" }, "Add kit");
-  add.addEventListener("click", () => setKits((list) => list.push({ path: "" })));
+    remove: { run: () => setKits((list) => list.splice(i, 1)), undo: () => setKits((list) => list.splice(i, 0, k)) },
+  }));
   return h(
     "fieldset",
     {},
     h("legend", {}, "Your sandbox kits"),
-    h("div.preview", {}, "Kit folders of your own (say, one for Node and one for Maven), layered over the org's kit and beneath the project's in local sandboxes, for the projects in the folders you name. A good place to try a kit before it goes into a project's .hex/sandbox/ or the org's kit. hex shows what each installs and runs, and asks the first time and whenever it changes."),
-    rows.length
-      ? h(
-          "div.route-wrap",
-          {},
-          h("table.kb.routes", {}, h("thead", {}, h("tr", {}, h("th", {}, "Kit folder"), h("th", {}, "Used for projects in (comma-separated)"), h("th", {}, ""))), h("tbody", {}, ...rows)),
-        )
-      : null,
-    h("div.route-acts", {}, add),
+    h("div.preview", {}, "Kit folders of your own (one for Node, one for Maven…), layered over the org's kit and beneath the project's in local sandboxes, for the projects you name. Try a kit here before it goes into a project's .hex/sandbox/ or the org's kit. hex shows what each installs and runs, and asks the first time and whenever it changes."),
+    listEditor({
+      label: "Your sandbox kits",
+      rows,
+      open: openRow.kits ?? null,
+      setOpen: setOpen("kits"),
+      add: {
+        label: "Add a kit",
+        run: () => {
+          setKits((list) => list.push({ path: "" }));
+          openRow.kits = String(kits.length);
+        },
+      },
+      empty: "No kits of your own yet.",
+    }),
   );
 }
 
@@ -675,73 +693,87 @@ function ownKits(): HTMLElement {
 function routing(): HTMLElement {
   const routes = config.settings.assistant.routes;
   const setRoutes = (change: (r: Route[]) => void) => save((s) => change(s.assistant.routes));
-  const field = (value: string, label: string, placeholder: string, apply: (v: string) => void, list?: string) => {
-    const el = h("input.settext", { type: "text", value, placeholder, "aria-label": label, spellcheck: false, list: list ?? null }) as HTMLInputElement;
-    el.addEventListener("change", () => apply(el.value.trim()));
+  const toolField = (value: string, i: number) => {
+    const el = h("input.settext", { type: "text", value, placeholder: "your default", "aria-label": "Tool", spellcheck: false, list: "routeSpells" }) as HTMLInputElement;
+    el.addEventListener("change", () => setRoutes((list) => (list[i].spell = el.value.trim())));
     return el;
   };
-  const rows = routes.map((r, i) => {
-    const remove = h("button.icon-btn", { type: "button", "aria-label": "Remove rule", title: "Remove rule" }, "×");
-    remove.addEventListener("click", () => setRoutes((list) => list.splice(i, 1)));
-    return h(
-      "tr",
-      {},
-      h("td", {}, field(r.when, "Kind of work", "e.g. Fixing a failing test", (v) => setRoutes((list) => (list[i].when = v)))),
-      h("td", {}, field(r.spell, "Tool", "your default", (v) => setRoutes((list) => (list[i].spell = v)), "routeSpells")),
+  const who = (r: Route) => [r.spell || "your default tool", r.team ? `${r.team} team` : r.agent ? `${r.agent} agent` : "", !r.team && !r.agent && r.model ? r.model : ""].filter(Boolean).join(" · ");
+  const rows = routes.map((r, i) => ({
+    key: String(i),
+    name: r.when || "New rule",
+    summary: who(r),
+    editor: () =>
       h(
-        "td",
+        "div",
         {},
-        // A team, or one of hex's agents on its own (it picks the model).
-        select(
-          r.team ? `team:${r.team}` : r.agent ? `agent:${r.agent}` : "",
-          [
-            ["", "Neither"],
-            ...["plan", "build"].map((t) => [`team:${t}`, `${t} team`] as [string, string]),
-            ...agentList()
-              .filter((a) => !a.def.runs_on)
-              .map((a) => [`agent:${a.name}`, `${a.name} agent`] as [string, string]),
-          ],
+        setRow("Kind of work", "In your words; the assistant matches the request to it", field(r.when, "Kind of work", "e.g. Fixing a failing test", (v) => setRoutes((list) => (list[i].when = v)))),
+        setRow("Tool", "Empty: your default (under Agents)", toolField(r.spell, i)),
+        setRow(
           "Team or agent",
-          (v) =>
-            setRoutes((list) => {
-              list[i].team = v.startsWith("team:") ? v.slice(5) : "";
-              list[i].agent = v.startsWith("agent:") ? v.slice(6) : "";
-            }),
+          "A team, or one of hex's agents on its own; it picks its own model",
+          // A team, or one of hex's agents on its own (it picks the model).
+          select(
+            r.team ? `team:${r.team}` : r.agent ? `agent:${r.agent}` : "",
+            [
+              ["", "Neither"],
+              ...["plan", "build"].map((t) => [`team:${t}`, `${t} team`] as [string, string]),
+              ...agentList()
+                .filter((a) => !a.def.runs_on)
+                .map((a) => [`agent:${a.name}`, `${a.name} agent`] as [string, string]),
+            ],
+            "Team or agent",
+            (v) =>
+              setRoutes((list) => {
+                list[i].team = v.startsWith("team:") ? v.slice(5) : "";
+                list[i].agent = v.startsWith("agent:") ? v.slice(6) : "";
+              }),
+          ),
         ),
-      ),
-      h(
-        "td",
-        {},
         r.team || r.agent
-          ? h("span.sub", {}, r.team ? "The team's" : "The agent's")
-          : providerOf(r.spell || defaultTool())
-            ? modelSelect(r.spell || defaultTool(), r.model, "Model", (v) => setRoutes((list) => (list[i].model = v)))
-            : field(r.model, "Model", "default", (v) => setRoutes((list) => (list[i].model = v))),
+          ? setRow("Model", "", h("span.sub", {}, r.team ? "The team's" : "The agent's"))
+          : setRow(
+              "Model",
+              "",
+              providerOf(r.spell || defaultTool())
+                ? modelSelect(r.spell || defaultTool(), r.model, "Model", (v) => setRoutes((list) => (list[i].model = v)))
+                : field(r.model, "Model", "default", (v) => setRoutes((list) => (list[i].model = v))),
+            ),
       ),
-      h("td.acts", {}, remove),
-    );
-  });
-  const add = h("button.btn.small", { type: "button" }, "Add rule");
-  add.addEventListener("click", () => setRoutes((list) => list.push({ when: "", spell: "", team: "", agent: "", model: "" })));
+    remove: { run: () => setRoutes((list) => list.splice(i, 1)), undo: () => setRoutes((list) => list.splice(i, 0, r)) },
+  }));
   const reset = h("button.btn.small", { type: "button" }, "Reset to defaults");
-  reset.addEventListener("click", () => save((s) => (s.assistant.routes = structuredClone(DEFAULT_ROUTES))));
+  reset.addEventListener("click", () => {
+    const before = structuredClone(routes);
+    save((s) => (s.assistant.routes = structuredClone(DEFAULT_ROUTES)));
+    toast("Routing rules reset", { label: "Undo", run: () => save((s) => (s.assistant.routes = before)) });
+  });
   return h(
     "fieldset",
     {},
     h("legend", {}, "Routing"),
-    h("div.preview", {}, "When you ask the assistant to start work, it uses the first rule that fits and shows which one on the approval card. Leave the tool empty for your default (under Agents). A team or an agent picks its own model for whichever tool runs it."),
+    h("div.preview", {}, "When you ask the assistant to start work, it uses the first rule that fits, top to bottom, and shows which one on the approval card."),
     h("datalist", { id: "routeSpells" }, ...[...providers().map((p) => p.id), "shell"].map((v) => h("option", { value: v }))),
-    h(
-      "div.route-wrap",
-      {},
-      h(
-        "table.kb.routes",
-        {},
-        h("thead", {}, h("tr", {}, h("th", {}, "Kind of work"), h("th", {}, "Tool"), h("th", {}, "Team or agent"), h("th", {}, "Model"), h("th", {}, ""))),
-        h("tbody", {}, ...rows),
-      ),
-    ),
-    h("div.route-acts", {}, add, reset),
+    listEditor({
+      label: "Routing rules",
+      rows,
+      open: openRow.routes ?? null,
+      setOpen: setOpen("routes"),
+      move: (i, by) =>
+        setRoutes((list) => {
+          const [r] = list.splice(i, 1);
+          list.splice(i + by, 0, r);
+        }),
+      add: {
+        label: "Add a rule",
+        run: () => {
+          setRoutes((list) => list.push({ when: "", spell: "", team: "", agent: "", model: "" }));
+          openRow.routes = String(routes.length);
+        },
+      },
+      empty: "No rules: new work uses your default tool.",
+    }),
+    h("div.route-acts", {}, reset),
   );
 }
 
@@ -904,9 +936,6 @@ function assistant(): HTMLElement[] {
 
 /* ---------- agents ---------- */
 
-/** The agent open for editing, if any. */
-let editing: string | null = null;
-let adding = false;
 let loadedAgents = false;
 
 const TOOLS: [AgentDef["tools"], string][] = [
@@ -927,15 +956,26 @@ function agentsSection(): HTMLElement[] {
     loadedAgents = true;
     loadAgents().catch((e) => toast(`Couldn't load the agents: ${e}`));
   }
-  const list = h("div.agent-list", {});
-  for (const a of agentList()) list.append(agentRow(a));
-  if (!agentList().length) list.append(h("p.ins-empty", {}, "Loading the agents…"));
-  const add = h("button.btn", { type: "button" }, "Add an agent");
-  add.addEventListener("click", () => {
-    adding = true;
-    rerender?.();
+  const list = listEditor({
+    label: "Agents",
+    rows: agentList().map((a) => ({
+      key: a.name,
+      name: a.name,
+      tag: a.custom ? (a.builtin ? "changed" : "yours") : undefined,
+      summary: summary(a.def),
+      editor: () => agentEditor(a),
+      remove: a.builtin
+        ? undefined
+        : {
+            run: () => void saveAgent(a.name, null).catch((e) => toast(String(e))),
+            undo: () => void saveAgent(a.name, a.def).catch((e) => toast(String(e))),
+          },
+    })),
+    open: openRow.agents ?? null,
+    setOpen: setOpen("agents"),
+    add: { label: "Add an agent", run: () => setOpen("agents")(""), form: () => newAgentForm() },
+    empty: "Loading the agents…",
   });
-  const addForm = adding ? newAgentForm() : null;
   return [
     h("fieldset", {}, h("legend", {}, "Which tool new work starts on"), ...toolOrder(setRow)),
     h(
@@ -944,7 +984,6 @@ function agentsSection(): HTMLElement[] {
       h("legend", {}, "Agents"),
       h("div.preview", {}, "Team leads, the agents they hand work to, and the ones hex runs itself. Pick each one's provider and model (Codex's list is its own; Claude Code's is hex's, where the aliases always mean the latest), effort and instructions. Saved to agents.toml; built-ins can be reset."),
       list,
-      addForm ?? h("div.setrow", {}, h("span"), h("span.setctl", {}, add)),
     ),
   ];
 }
@@ -1052,23 +1091,6 @@ function summary(d: AgentDef): string {
   return [on, ...models, d.effort].filter(Boolean).join(" · ") || "tool defaults";
 }
 
-function agentRow(a: AgentInfo): HTMLElement {
-  const open = editing === a.name;
-  const head = h(
-    "button.agent-head",
-    { type: "button", "aria-expanded": String(open) },
-    h("span.agent-name", {}, a.name, a.custom ? h("span.chip.agent-tag", {}, a.builtin ? "changed" : "yours") : ""),
-    h("span.sub", {}, summary(a.def)),
-  );
-  head.addEventListener("click", () => {
-    editing = open ? null : a.name;
-    rerender?.();
-  });
-  const el = h("div.agent", {}, head, h("div.sub.agent-desc", {}, a.def.description));
-  if (open) el.append(agentEditor(a));
-  return el;
-}
-
 function agentEditor(a: AgentInfo): HTMLElement {
   const def: AgentDef = structuredClone(a.def);
   const put = () => saveAgent(a.name, def).catch((e) => toast(`Couldn't save ${a.name}: ${e}`));
@@ -1163,14 +1185,6 @@ function agentEditor(a: AgentInfo): HTMLElement {
     reset.addEventListener("click", () => void saveAgent(a.name, null).catch((e) => toast(String(e))));
     acts.push(reset);
   }
-  if (!a.builtin) {
-    const remove = h("button.btn", { type: "button" }, "Remove");
-    remove.addEventListener("click", () => {
-      editing = null;
-      void saveAgent(a.name, null).catch((e) => toast(String(e)));
-    });
-    acts.push(remove);
-  }
   if (acts.length) rows.push(h("div.agent-acts", {}, ...acts));
   return h("div.agent-edit", {}, ...rows);
 }
@@ -1179,16 +1193,12 @@ function newAgentForm(): HTMLElement {
   const name = h("input.settext", { type: "text", placeholder: "e.g. security-reviewer", "aria-label": "New agent's name", spellcheck: false, autocomplete: "off" }) as HTMLInputElement;
   const create = h("button.btn.primary", { type: "button" }, "Add");
   const cancel = h("button.btn", { type: "button" }, "Cancel");
-  cancel.addEventListener("click", () => {
-    adding = false;
-    rerender?.();
-  });
+  cancel.addEventListener("click", () => setOpen("agents")(null));
   create.addEventListener("click", () => {
     const n = name.value.trim().toLowerCase().replace(/[^a-z0-9_-]+/g, "-");
     if (!n) return name.focus();
     if (agentList().some((a) => a.name === n)) return toast(`There's already an agent called ${n}`);
-    adding = false;
-    editing = n;
+    openRow.agents = n;
     void saveAgent(n, { description: "", prompt: "", tools: "read", teams: ["plan"] }).catch((e) => toast(String(e)));
   });
   name.addEventListener("keydown", (e) => {
