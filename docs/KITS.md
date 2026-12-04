@@ -316,9 +316,15 @@ credentials).
   card shows. Without it, hex stops there and passes on sbx's `sbx
   settings set` hint.
 
-**Still to check live:** a sandbox made with the signed kit beneath a
-project kit. It needs sbx's daemon to trust the test registry's
-certificate.
+- `live_sandbox_project_kit_tools_are_ready` (e2e, ignored by default)
+  takes the org kit too, via HEX_LIVE_ORG_KIT and HEX_LIVE_ORG_KIT_KEY.
+  With a second signed test kit ("Acme org base", which installs
+  `acme-check`) beneath the example project kit, the real local sandbox
+  had both kits' tools, one approval card covered both, and the agent's
+  instructions put the org's rule before the project's. It was ready
+  in 30 s. sbx's daemon had to be started with SSL_CERT_FILE trusting
+  the test registry. A real org registry with a public certificate
+  needs none of that, only `kit.allowedSources`.
 
 To make a signed kit for testing, with sbx and Podman only:
 

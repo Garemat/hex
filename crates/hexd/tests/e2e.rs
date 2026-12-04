@@ -3766,6 +3766,20 @@ async fn live_sandbox_project_kit_tools_are_ready() {
         .output()
         .unwrap();
     assert!(out.status.success());
+    // With HEX_LIVE_ORG_KIT (a signed `…@sha256:` mixin that installs
+    // acme-check) and HEX_LIVE_ORG_KIT_KEY, the org's kit goes beneath it.
+    let org = std::env::var("HEX_LIVE_ORG_KIT")
+        .ok()
+        .zip(std::env::var("HEX_LIVE_ORG_KIT_KEY").ok());
+    if let Some((reference, key)) = &org {
+        let settings = root.join("hex/settings.toml");
+        let base = std::fs::read_to_string(&settings).unwrap_or_default();
+        std::fs::write(
+            &settings,
+            format!("{base}\n[sandbox.org_kit]\nref = \"{reference}\"\nkey = \"{key}\"\n"),
+        )
+        .unwrap();
+    }
     send(
         &mut w,
         ClientMsg::Spawn {
@@ -3788,6 +3802,9 @@ async fn live_sandbox_project_kit_tools_are_ready() {
     })
     .await;
     assert!(format!("{:?}", card.details).contains("just@1.36.0"));
+    if org.is_some() {
+        assert!(card.title.contains("org"), "{}", card.title);
+    }
     send(
         &mut w,
         ClientMsg::Approve {
@@ -3830,7 +3847,7 @@ async fn live_sandbox_project_kit_tools_are_ready() {
             &name,
             "sh",
             "-c",
-            "just --version; cat ~/.claude/CLAUDE.md",
+            "command -v acme-check >/dev/null && acme-check; just --version; cat ~/.claude/CLAUDE.md",
         ])
         .output()
         .unwrap();
@@ -3866,6 +3883,14 @@ async fn live_sandbox_project_kit_tools_are_ready() {
         "{inside}"
     );
     assert!(inside.contains("just --list"), "{inside}");
+    if org.is_some() {
+        assert!(inside.contains("acme-check: org kit present"), "{inside}");
+        let (o, p) = (
+            inside.find("Acme org rule").expect("org guidance"),
+            inside.find("just --list").unwrap(),
+        );
+        assert!(o < p, "the org's guidance comes first:\n{inside}");
+    }
 }
 
 /// Live, in a real local sandbox (no prompt sent, so no model tokens): a
