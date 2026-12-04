@@ -36,6 +36,7 @@ import { renderLimitsFoot, setLimits } from "./limitsfoot";
 import { noteResets } from "./handover";
 import { onSpellsSaved, spellsChanged } from "./endpoints";
 import { shortBuild } from "./build";
+import { startUpdateChecks } from "./update";
 import { cacheOf, fmtDuration, h, hexmark, sessionLabel, setHome, stateText, toast, updateCache } from "./ui";
 
 /** Identifies this window's workspace writes so it can ignore their echo. */
@@ -524,6 +525,12 @@ void invoke<string | null>("app_profile").then((p) => {
 async function checkBuild(pid: number, theirs: string) {
   const ours = await invoke<string>("app_build").catch(() => "");
   if (!ours || theirs === ours) return;
+  // hex was just updated: bring hexd along without asking.
+  if (await invoke<boolean>("take_updated").catch(() => false)) {
+    status("Updating hexd…");
+    void invoke("restart_daemon", { pid }).catch((e) => toast(`Couldn't restart hexd: ${e}`));
+    return;
+  }
   const restart = h("button.btn.small", { type: "button", title: `hexd ${theirs || "(older)"} · app ${ours}` }, "Restart hexd");
   restart.addEventListener("click", () => {
     restart.disabled = true;
@@ -536,6 +543,8 @@ async function checkBuild(pid: number, theirs: string) {
 }
 
 /* ---------- start ---------- */
+
+startUpdateChecks();
 
 $<HTMLButtonElement>("#castBtn").addEventListener("click", () => app.openCast());
 $<HTMLButtonElement>("#settingsBtn").addEventListener("click", () => openSettings());

@@ -435,6 +435,7 @@ dialog.ask .cast-foot { justify-content: flex-end; }
 /* ---------- settings ---------- */
 .btn.icon { padding: 4px 9px; font-size: 15px; line-height: 1; }
 .btn.small { padding: 2px 8px; font-size: 12px; }
+.btn.update { color: var(--accent); border-color: var(--accent); }
 /* Settings fills the window: pages on the left, the open page's groups
    as cards on the right (docs/UI.md). */
 dialog.settings {
