@@ -21,7 +21,9 @@ With [Homebrew](https://brew.sh), on macOS (Apple silicon) or Linux
 (x86_64); `brew upgrade` then keeps hex up to date:
 
 ```sh
-brew install --cask garemat/tap/hex
+brew tap garemat/tap
+brew trust garemat/tap    # Homebrew 7 asks you to trust a tap before using it
+brew install --cask hex
 ```
 
 Or download an installer from [Releases](https://github.com/Garemat/hex/releases):
