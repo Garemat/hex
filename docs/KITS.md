@@ -310,14 +310,15 @@ credentials).
   "kit is not signed".
 - `live_a_signed_org_kit_is_checked` (in `kit.rs`, ignored by default)
   runs hex's `check_org` against it. The wrong key is refused at the
-  signature check. The right key passes, and hex then stops at `sbx kit
-  inspect`, because sbx refuses a registry outside
-  `kit.allowedSources`. hex's error passes on sbx's `sbx settings set`
-  hint.
+  signature check. The right key passes. With the test registry in
+  sbx's `kit.allowedSources`, hex then reads the kit's name, network
+  rules and guidance from `sbx kit inspect`, exactly what the approval
+  card shows. Without it, hex stops there and passes on sbx's `sbx
+  settings set` hint.
 
-**Still to check live:** reading the signed kit (with the test registry
-allowed in sbx), and a sandbox made with it beneath a project kit. The
-second needs sbx's daemon to trust the test registry's certificate.
+**Still to check live:** a sandbox made with the signed kit beneath a
+project kit. It needs sbx's daemon to trust the test registry's
+certificate.
 
 To make a signed kit for testing, with sbx and Podman only:
 
