@@ -1440,6 +1440,28 @@ impl DaemonMsg {
     }
 }
 
+/// What hex tells an agent in a Docker sandbox, in place of the long
+/// instructions Docker's kits add. The developer's own `sandbox.md` (in
+/// hex's config folder) comes after it. hexd writes it; the app shows it.
+pub const SANDBOX_NOTES: &str = "\
+# In a Docker sandbox
+
+You're in a Docker sandbox: a VM of its own that shares only this project \
+with the developer's machine. Install what you need (apt-get with sudo, \
+npm, pip); it stays in the sandbox.
+
+- Network: hosts the sandbox's policy doesn't allow are held until the \
+developer allows them in hex. If a request fails with a proxy or \
+connection error, say which host you need, and retry once it's allowed.
+- Services on the developer's machine are at host.docker.internal, not \
+localhost.
+- Git: commit as usual, and leave pushing to hex: it pushes your commits \
+from the developer's machine where the repo pushes after a commit, and \
+the developer opens pull requests. Don't push or open pull requests from \
+here, and there's no need to mention it.
+- The repo's git config and hooks are read-only here.
+";
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1,5 +1,6 @@
-// The settings dialog: theme, shortcuts, gestures and links. Every change
-// saves straight to settings.toml; editing the files by hand works too.
+// Settings: its own screen over the whole window, pages grouped on the
+// left. Every change saves straight to settings.toml (or the file it
+// belongs to); editing the files by hand works too. docs/UI.md.
 
 import { invoke } from "@tauri-apps/api/core";
 import { type AgentDef, type AgentInfo, agents as agentList, loadAgents, onAgents, saveAgent } from "./agents";
@@ -10,7 +11,52 @@ import { h, tilde, toast } from "./ui";
 import { limitsOf } from "./limitsfoot";
 import { customTools } from "./endpoints";
 
-export type Section = "appearance" | "keys" | "gestures" | "layouts" | "usage" | "assistant" | "agents" | "tools" | "startup";
+export type Section = "appearance" | "keys" | "gestures" | "layouts" | "assistant" | "agents" | "reviews" | "sandboxes" | "tools" | "usage" | "startup";
+
+/** The pages, by group, each with one line saying what it's for. */
+const PAGES: { group: string; pages: [Section, string, string][] }[] = [
+  {
+    group: "Look and feel",
+    pages: [
+      ["appearance", "Appearance", "The theme hex and its terminals use."],
+      ["keys", "Keyboard", "Shortcuts for hex's own actions. They take priority over the terminal."],
+      ["gestures", "Gestures and links", "Trackpad swipes, and how links in terminals open."],
+      ["layouts", "Project layouts", "Files that open a whole tab of sessions at once."],
+    ],
+  },
+  {
+    group: "Work",
+    pages: [
+      ["assistant", "Assistant", "The assistant that answers questions about your sessions and starts work for you."],
+      ["agents", "Agents", "Which tool new work starts on, and the agents teams and hex run."],
+      ["reviews", "Reviews", "A second opinion on plans, and checking finished builds against them."],
+      ["sandboxes", "Sandboxes", "Docker sandboxes on this machine and in Docker's cloud: what they start with, what the agent is told, and how the cloud is billed."],
+      ["tools", "Custom tools", "Agent tools of your own, and models on other servers."],
+    ],
+  },
+  {
+    group: "hex",
+    pages: [
+      ["usage", "Usage", "Token and cost totals, and plan limits."],
+      ["startup", "Startup", "Starting hex's sessions when you log in."],
+    ],
+  },
+];
+
+const BODY: Record<Section, () => HTMLElement[]> = {
+  appearance: () => appearance(),
+  keys: () => keyboard(),
+  gestures: () => gestures(),
+  layouts: () => layouts(),
+  assistant: () => assistant(),
+  agents: () => agentsSection(),
+  reviews: () => reviews(),
+  sandboxes: () => sandboxes(),
+  tools: () => customTools(() => rerender?.()),
+  usage: () => usage(),
+  startup: () => startup(),
+};
+
 let section: Section = "appearance";
 /** The action waiting for a key press, if any. */
 let capturing: Action | null = null;
@@ -20,6 +66,7 @@ let rerender: (() => void) | null = null;
 onConfigChange(() => rerender?.());
 onAgents(() => rerender?.());
 onProviders(() => rerender?.());
+window.addEventListener("hex-connection", () => rerender?.());
 
 function save(change: Parameters<typeof updateSettings>[0]) {
   updateSettings(change).catch((e) => toast(`Couldn't save settings: ${e}`));
@@ -29,6 +76,20 @@ function open(path: string | null | undefined) {
   if (path) invoke("open_path", { path }).catch((e) => toast(String(e)));
 }
 
+/** A setting: what it is and what it does on the left, its control on the right. */
+function setRow(label: string, sub: string, ...controls: (HTMLElement | string)[]): HTMLElement {
+  return h("label.setrow", {}, h("span", {}, h("span", {}, label), sub ? h("span.sub.block", {}, sub) : ""), h("span.setctl", {}, ...controls));
+}
+
+let version = "";
+void invoke<string>("app_build")
+  .then((v) => {
+    version = v;
+    rerender?.();
+  })
+  .catch(() => {});
+
+/** Settings fills the window: pages on the left, the open page on the right. */
 export function openSettings(start?: Section) {
   if (start) section = start;
   void loadProviders(true);
@@ -39,56 +100,46 @@ export function openSettings(start?: Section) {
   dialog?.remove();
   const dlg = h("dialog.settings", { "aria-labelledby": "setTitle" });
   dialog = dlg;
-  const nav = h("nav.set-nav", { "aria-label": "Settings sections" });
-  const body = h("div.set-body");
+  const nav = h("nav.set-nav", { "aria-label": "Settings pages" });
+  const about = h("div.set-about");
+  const page = h("div.set-page");
+  const content = h("div.set-content");
 
   const render = () => {
     nav.replaceChildren(
-      ...(
-        [
-          ["appearance", "Appearance"],
-          ["keys", "Keyboard"],
-          ["gestures", "Gestures & links"],
-          ["layouts", "Project layouts"],
-          ["usage", "Usage"],
-          ["assistant", "Assistant"],
-          ["agents", "Agents"],
-          ["tools", "Custom tools"],
-          ["startup", "Startup"],
-        ] as [Section, string][]
-      ).map(([id, label]) => {
-        const b = h("button", { type: "button", "aria-current": section === id ? "true" : "false" }, label);
-        b.addEventListener("click", () => {
-          section = id;
-          capturing = null;
-          render();
-        });
-        return b;
-      }),
+      ...PAGES.flatMap(({ group, pages }) => [
+        h("span.set-ng", {}, group),
+        ...pages.map(([id, label]) => {
+          const b = h("button", { type: "button", "aria-current": section === id ? "page" : "false" }, label);
+          b.addEventListener("click", () => {
+            section = id;
+            capturing = null;
+            render();
+            content.scrollTop = 0;
+          });
+          return b;
+        }),
+      ]),
     );
+    const offline = document.body.classList.contains("offline");
+    const folder = h("button.set-link", { type: "button" }, "Open the settings file");
+    folder.addEventListener("click", () => open(config.settingsPath));
+    about.replaceChildren(
+      h("span", {}, `hex${version ? ` ${version}` : ""} · hexd `, h(offline ? "span.warn" : "span.ok", {}, offline ? "● reconnecting…" : "● connected")),
+      folder,
+    );
+    const [, label, lead] = PAGES.flatMap((g) => g.pages).find(([id]) => id === section)!;
     const problems = config.problems.length
       ? h("div.problems", { role: "alert" }, h("b", {}, "Problems in your config files"), ...config.problems.map((p) => h("div", {}, p)))
       : null;
-    body.replaceChildren(...[problems, ...(section === "appearance" ? appearance() : section === "keys" ? keyboard() : section === "layouts" ? layouts() : section === "usage" ? usage() : section === "assistant" ? assistant() : section === "agents" ? agentsSection() : section === "tools" ? customTools(() => rerender?.()) : section === "startup" ? startup() : gestures())].filter((x): x is HTMLElement => !!x));
+    page.replaceChildren(h("header.set-head", {}, h("h1", { id: "setTitle" }, label), h("p.set-lead", {}, lead)), ...[problems, ...BODY[section]()].filter((x): x is HTMLElement => !!x));
   };
   rerender = render;
 
-  const close = h("button.icon-btn", { type: "button", "aria-label": "Close" }, "×");
+  const close = h("button.set-close", { type: "button", "aria-label": "Close settings" }, "×");
   close.addEventListener("click", () => dlg.close());
-  dlg.append(
-    h("div.cast-head", {}, h("h2", { id: "setTitle" }, "Settings"), close),
-    h("div.set-wrap", {}, nav, body),
-    h(
-      "div.cast-foot",
-      {},
-      h("span.hint", {}, "Saved to ", h("span.mono", {}, tilde(config.settingsPath) || "settings.toml"), " as you go"),
-      (() => {
-        const b = h("button.btn", { type: "button" }, "Open settings file");
-        b.addEventListener("click", () => open(config.settingsPath));
-        return b;
-      })(),
-    ),
-  );
+  content.append(h("div.set-closer", {}, close, h("span", { "aria-hidden": "true" }, "ESC")), page);
+  dlg.append(h("div.set-side", {}, nav, about), content);
   dlg.addEventListener("keydown", (e) => {
     e.stopPropagation();
     if (!capturing) return;
@@ -736,14 +787,41 @@ const TOOLS: [AgentDef["tools"], string][] = [
   ["all", "Everything (edit, run commands)"],
 ];
 
+/** With one agent tool installed there's no other provider to ask. */
+function lonelyNote(): HTMLElement | null {
+  return providers().length === 1
+    ? h("div.doc-note", { role: "note" }, `Only ${providers()[0].tool} is installed, so a second opinion or verification set to run on the other provider is skipped (quietly; nothing fails). Install another agent tool, such as Codex, to use them, or pick ${providers()[0].tool} for them under Agents.`)
+    : null;
+}
+
 function agentsSection(): HTMLElement[] {
   if (!loadedAgents) {
     loadedAgents = true;
     loadAgents().catch((e) => toast(`Couldn't load the agents: ${e}`));
   }
-  const row = (label: string, sub: string, ...controls: (HTMLElement | string)[]) =>
-    h("label.setrow", {}, h("span", {}, h("span", {}, label), sub ? h("span.sub.block", {}, sub) : ""), h("span.setctl", {}, ...controls));
+  const list = h("div.agent-list", {});
+  for (const a of agentList()) list.append(agentRow(a));
+  if (!agentList().length) list.append(h("p.ins-empty", {}, "Loading the agents…"));
+  const add = h("button.btn", { type: "button" }, "Add an agent");
+  add.addEventListener("click", () => {
+    adding = true;
+    rerender?.();
+  });
+  const addForm = adding ? newAgentForm() : null;
+  return [
+    h("fieldset", {}, h("legend", {}, "Which tool new work starts on"), ...toolOrder(setRow)),
+    h(
+      "fieldset",
+      {},
+      h("legend", {}, "Agents"),
+      h("div.preview", {}, "Team leads, the agents they hand work to, and the ones hex runs itself. Pick each one's provider and model (Codex's list is its own; Claude Code's is hex's, where the aliases always mean the latest), effort and instructions. Saved to agents.toml; built-ins can be reset."),
+      list,
+      addForm ?? h("div.setrow", {}, h("span"), h("span.setctl", {}, add)),
+    ),
+  ];
+}
 
+function reviews(): HTMLElement[] {
   const sp = config.settings.planning.second_pass;
   const setPass = (change: (p: typeof sp) => void) => save((s) => change(s.planning.second_pass));
   const passWhen = select(sp.when, [["ask", "Ask each time"], ["always", "Always"], ["never", "Never"]], "When", (v) => setPass((p) => (p.when = v)));
@@ -758,65 +836,98 @@ function agentsSection(): HTMLElement[] {
     box.addEventListener("change", () => setVerify((x) => (x.fix = box.checked ? [...new Set([...x.fix, tag])] : x.fix.filter((t) => t !== tag))));
     return h("label.inline-check", {}, box, `${tag}s`);
   });
-
-  const list = h("div.agent-list", {});
-  for (const a of agentList()) list.append(agentRow(a));
-  if (!agentList().length) list.append(h("p.ins-empty", {}, "Loading the agents…"));
-  const add = h("button.btn", { type: "button" }, "Add an agent");
-  add.addEventListener("click", () => {
-    adding = true;
-    rerender?.();
-  });
-  const addForm = adding ? newAgentForm() : null;
-
-  // With one agent tool installed there's no other provider to ask.
-  const lonely =
-    providers().length === 1
-      ? h("div.doc-note", { role: "note" }, `Only ${providers()[0].tool} is installed, so a second opinion or verification set to run on the other provider is skipped (quietly; nothing fails). Install another agent tool, such as Codex, to use them, or pick ${providers()[0].tool} for them under Agents.`)
-      : null;
+  const lonely = lonelyNote();
   return [
     ...(lonely ? [lonely] : []),
     h(
       "fieldset",
       {},
       h("legend", {}, "Second opinion on plans"),
-      h("div.preview", {}, "When a planning team saves a plan, the second-opinion agent (below) looks it over to catch what one model misses: by default on the other provider, read-only, on your own login, once per plan revision. It uses a lot of tokens on that provider's plan."),
-      row("When", "Ask puts a box on the start card, so you decide per piece of work", passWhen),
-      row("How", "A review is cheaper; an independent plan catches more, at about twice the tokens", passMode),
+      h("div.preview", {}, "When a planning team saves a plan, the second-opinion agent (under Agents) looks it over to catch what one model misses: by default on the other provider, read-only, on your own login, once per plan revision. It uses a lot of tokens on that provider's plan."),
+      setRow("When", "Ask puts a box on the start card, so you decide per piece of work", passWhen),
+      setRow("How", "A review is cheaper; an independent plan catches more, at about twice the tokens", passMode),
     ),
     h(
       "fieldset",
       {},
       h("legend", {}, "Verify builds"),
       h("div.preview", {}, "When a builder finishes, the verifier agent checks the work against the plan, read-only, and tags each finding as a blocker, suggestion or nitpick. The ones you tick here go straight back to the builder to fix."),
-      row("When", "Ask puts a box on the Build button's card", verifyWhen),
+      setRow("When", "Ask puts a box on the Build button's card", verifyWhen),
       h("div.setrow", {}, h("span", {}, h("span", {}, "Send to the builder"), h("span.sub.block", {}, "Findings left unticked stay in VERIFY.md for you")), h("span.setctl", {}, ...fixBoxes)),
     ),
+  ];
+}
+
+/** The sandbox notes as loaded: the file, its text, and hex's own. */
+let notes: { path: string; text: string; builtin: string } | null = null;
+let notesLoading = false;
+let showBuiltin = false;
+
+function sandboxes(): HTMLElement[] {
+  if (!notes && !notesLoading) {
+    notesLoading = true;
+    invoke<{ path: string; text: string; builtin: string }>("sandbox_notes")
+      .then((n) => (notes = n))
+      .catch((e) => toast(`Couldn't read your sandbox notes: ${e}`))
+      .finally(() => {
+        notesLoading = false;
+        rerender?.();
+      });
+  }
+  const box = h("textarea.settext.agent-prompt", {
+    id: "sandboxNotes",
+    rows: 6,
+    "aria-label": "Instructions for sandboxed agents",
+    placeholder: "## Commits\n\nUse Conventional Commits, unless the repo says otherwise.",
+    spellcheck: true,
+  }) as HTMLTextAreaElement;
+  box.value = notes?.text ?? "";
+  box.disabled = !notes;
+  box.addEventListener("keydown", (e) => e.stopPropagation());
+  box.addEventListener("change", () => {
+    const text = box.value;
+    invoke("save_sandbox_notes", { text })
+      .then(() => {
+        if (notes) notes.text = text.trim() ? `${text.trim()}\n` : "";
+        toast("Saved. Sandboxed sessions get it from their next start.");
+      })
+      .catch((e) => toast(`Couldn't save your sandbox notes: ${e}`));
+  });
+  const show = h("button.set-link", { type: "button" }, showBuiltin ? "Hide hex's notes" : "Show hex's notes");
+  show.addEventListener("click", () => {
+    showBuiltin = !showBuiltin;
+    rerender?.();
+  });
+  return [
     h(
       "fieldset",
       {},
-      h("legend", {}, "Docker cloud"),
-      row(
-        "Size",
-        "What a cloud session starts at, unless its spell sets cloud_size or you pick another when casting. Billed per second by size while it runs; fixed for the session's life",
-        select(config.settings.sandbox?.cloud_size ?? "small", CLOUD_SIZES, "Docker cloud size", (v) => save((s) => (s.sandbox = { ...s.sandbox, cloud_size: v }))),
-      ),
-      row(
-        "Pause when idle",
-        "A cloud session waiting on you this long has its sandbox stopped, so it isn't billed; the next key you type starts it again and carries on the conversation. Pausing doesn't touch the prompt cache, which is kept by the provider",
-        select(String(config.settings.sandbox?.cloud_idle_minutes ?? 5), CLOUD_IDLE, "Pause an idle cloud session after", (v) => save((s) => (s.sandbox = { ...s.sandbox, cloud_idle_minutes: Number(v) }))),
+      h("legend", {}, "Instructions for sandboxed agents"),
+      h(
+        "div.set-stack",
+        {},
+        h("label.sub.block", { for: "sandboxNotes" }, "Your own rules for every sandboxed session, added after hex's notes about the sandbox. A repo's own CLAUDE.md or AGENTS.md still applies."),
+        box,
+        h("div.set-under", {}, h("span.mono.sub", {}, tilde(notes?.path ?? "")), show),
+        showBuiltin && notes ? h("pre.ins-text", {}, notes.builtin) : null,
       ),
     ),
-    orgKit(row),
+    orgKit(setRow),
     ownKits(),
     h(
       "fieldset",
       {},
-      h("legend", {}, "Agents"),
-      ...toolOrder(row),
-      h("div.preview", {}, "The agents hex runs: team leads, the agents they hand work to, and the ones hex runs itself. Pick each one's provider and model (Codex's list is its own; Claude Code's is hex's, where the aliases always mean the latest), effort and instructions. Saved to agents.toml; built-ins can be reset."),
-      list,
-      addForm ?? h("div.setrow", {}, h("span"), h("span.setctl", {}, add)),
+      h("legend", {}, "Docker cloud"),
+      setRow(
+        "Size",
+        "What a cloud session starts at, unless its spell or the cast dialog picks another. Billed per second by size while it runs",
+        select(config.settings.sandbox?.cloud_size ?? "small", CLOUD_SIZES, "Docker cloud size", (v) => save((s) => (s.sandbox = { ...s.sandbox, cloud_size: v }))),
+      ),
+      setRow(
+        "Pause when idle",
+        "Stops its sandbox, so it isn't billed; your next key starts it again and carries on. The prompt cache isn't touched",
+        select(String(config.settings.sandbox?.cloud_idle_minutes ?? 5), CLOUD_IDLE, "Pause an idle cloud session after", (v) => save((s) => (s.sandbox = { ...s.sandbox, cloud_idle_minutes: Number(v) }))),
+      ),
     ),
   ];
 }

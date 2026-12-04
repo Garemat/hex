@@ -19,13 +19,12 @@
       <button class="btn icon" id="searchBtn" type="button" aria-label="Search every session" title="Search every session (Ctrl+Shift+F)"><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M15.5 15.5 21 21" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
       <button class="btn ins-toggle" id="instrBtn" type="button" aria-pressed="false" title="Instructions this session's agent loads, and the shared AGENTS.md (Ctrl+Shift+M)">Instructions</button>
       <button class="btn primary" id="castBtn" type="button">Cast <kbd>Ctrl ⇧ T</kbd></button>
-      <button class="btn icon" id="settingsBtn" type="button" aria-label="Settings" title="Settings (Ctrl+,)">⚙</button>
     </header>
     <aside class="sidebar" aria-label="Sessions">
       <div class="side-scroll" id="sessions"></div>
       <div class="limits-foot" id="limitsFoot" hidden></div>
       <div class="usage-foot" id="usageFoot" hidden></div>
-      <footer class="side-foot"><span id="status">connecting…</span><span id="conn"></span></footer>
+      <footer class="side-foot"><span id="status">connecting…</span><button class="cog" id="settingsBtn" type="button" aria-label="Settings (connecting to hexd)" title="Settings (Ctrl+,)"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg><span class="cog-dot" id="conn"></span></button></footer>
     </aside>
     <nav class="tabs" id="tabs" role="tablist" aria-label="Layout tabs"></nav>
     <main class="stage" id="stage" aria-label="Session grid"></main>

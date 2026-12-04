@@ -483,6 +483,8 @@ fn main() {
             config::list_themes,
             config::customise_theme,
             config::ensure_themes_dir,
+            config::sandbox_notes,
+            config::save_sandbox_notes,
             config::get_settings,
             config::set_settings,
             config::list_layouts,

@@ -32,24 +32,7 @@ pub const ENV_SANDBOX: &str = "HEX_SANDBOX";
 /// What an agent in a sandbox is told, in place of the ~20 KB Docker's kits
 /// add to every turn (much of it about pushing from inside, which hex
 /// doesn't do). `sandbox.md` in hex's config folder is added after it.
-const INSTRUCTIONS: &str = "\
-# In a Docker sandbox
-
-You're in a Docker sandbox: a VM of its own that shares only this project \
-with the developer's machine. Install what you need (apt-get with sudo, \
-npm, pip); it stays in the sandbox.
-
-- Network: hosts the sandbox's policy doesn't allow are held until the \
-developer allows them in hex. If a request fails with a proxy or \
-connection error, say which host you need, and retry once it's allowed.
-- Services on the developer's machine are at host.docker.internal, not \
-localhost.
-- Git: commit as usual, and leave pushing to hex: it pushes your commits \
-from the developer's machine where the repo pushes after a commit, and \
-the developer opens pull requests. Don't push or open pull requests from \
-here, and there's no need to mention it.
-- The repo's git config and hooks are read-only here.
-";
+const INSTRUCTIONS: &str = hex_protocol::SANDBOX_NOTES;
 
 /// hex's instructions for agents in sandboxes, then the developer's own
 /// (`sandbox.md` in hex's config folder), so hex's stay current.

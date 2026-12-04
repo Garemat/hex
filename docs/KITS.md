@@ -365,7 +365,7 @@ path = "~/kits/maven"
 folders = ["~/src/api", "~/src/batch"]
 ```
 
-(Settings → Agents → Your sandbox kits.)
+(Settings → Sandboxes → Kits.)
 - Checked, staged and hashed like a project kit, and approved by folder
   and hash: asked the first time and whenever it changes, on the same
   card as the org's and the project's.

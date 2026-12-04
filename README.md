@@ -410,9 +410,9 @@ Design and reasons: docs/SANDBOX.md.
 - **Cloud size**: micro (1 vCPU, 2 GB), small (2, 4), medium (4, 8),
   large (8, 16) or xl (16, 32), billed per second by size. The cast
   dialog picks it; the default comes from the spell's `cloud_size`, else
-  Settings → Agents → Docker cloud (small). Fixed for the session's life.
+  Settings → Sandboxes → Docker cloud (small). Fixed for the session's life.
 - **Paused when idle**: a cloud session waiting on you for 5 minutes
-  (Settings → Agents → Docker cloud → Pause when idle) is synced and its
+  (Settings → Sandboxes → Docker cloud → Pause when idle) is synced and its
   sandbox stopped, so it isn't billed; the pane shows "cloud · paused"
   and the next key you type starts it again and carries on the same
   conversation. It isn't paused while something inside is busy (a
@@ -428,9 +428,9 @@ Design and reasons: docs/SANDBOX.md.
   don't spend turns installing them. hex asks before building a kit and
   again whenever it changes (docs/KITS.md).
 - **Org sandbox kit**: a signed, digest-pinned kit your org publishes
-  (Settings → Agents → Org sandbox kit) goes beneath every project's
+  (Settings → Sandboxes → Kits) goes beneath every project's
   kit; hex checks its signature before each new sandbox.
-- **Your own sandbox kits** (Settings → Agents → Your sandbox kits): kit
+- **Your own sandbox kits** (Settings → Sandboxes → Kits): kit
   folders of your own for the projects you name (a Node kit here, a
   Maven one there), to try a kit before it goes to a project or the
   org. Kits may run commands inside the sandbox when it's made and each

@@ -48,6 +48,13 @@ const tabsEl = $<HTMLElement>("#tabs");
 const summaryEl = $<HTMLElement>("#summary");
 const statusEl = $<HTMLElement>("#status");
 const connEl = $<HTMLElement>("#conn");
+/** The cog's dot and label say whether hexd is there; Settings listens too. */
+function showConnection(ok: boolean) {
+  connEl.className = `cog-dot ${ok ? "ok" : "warn"}`;
+  $<HTMLButtonElement>("#settingsBtn").setAttribute("aria-label", `Settings (${ok ? "hexd connected" : "reconnecting to hexd"})`);
+  $<HTMLButtonElement>("#settingsBtn").title = `Settings (Ctrl+,) · ${ok ? "hexd connected" : "reconnecting to hexd…"}`;
+  window.dispatchEvent(new Event("hex-connection"));
+}
 
 const sessions = new Map<string, SessionInfo>();
 /** Don't write the workspace back until we've seen the daemon's copy. */
@@ -490,14 +497,13 @@ function onDaemon(ev: DaemonEvent) {
       // The session list follows; reattach once we know which sessions survived.
       reattachPending = true;
       document.body.classList.remove("offline");
-      connEl.textContent = "● connected";
-      connEl.className = "ok";
+      showConnection(true);
       break;
     case "disconnected":
       clearApprovals();
       document.body.classList.add("offline");
-      connEl.textContent = "● reconnecting…";
-      connEl.className = "warn";
+      showConnection(false);
+      status("Reconnecting to hexd…");
       break;
     case "welcome":
       status(`hexd · pid ${ev.daemon_pid}`);

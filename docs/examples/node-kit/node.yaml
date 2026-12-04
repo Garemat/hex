@@ -2,7 +2,7 @@
 # An example kit for a Node project (docs/KITS.md): Node and npm in the
 # sandbox, and the project's dependencies installed before the agent
 # starts and brought up to date each time the sandbox starts. Use it as
-# your own kit (Settings → Agents → Your sandbox kits) to try it, then
+# your own kit (Settings → Sandboxes → Kits) to try it, then
 # copy it to a project's .hex/sandbox/ or into the org's kit.
 schemaVersion: "3"
 kind: mixin

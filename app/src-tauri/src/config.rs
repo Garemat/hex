@@ -1191,3 +1191,45 @@ mod tests {
         assert!(bad.problem.is_some());
     }
 }
+
+/* ---------- sandbox notes ---------- */
+
+/// What every sandboxed agent is told: hex's own notes, and the
+/// developer's `sandbox.md` added after them (hexd reads the same file).
+#[derive(Debug, Clone, Serialize)]
+pub struct SandboxNotes {
+    pub path: PathBuf,
+    pub text: String,
+    pub builtin: &'static str,
+}
+
+fn sandbox_notes_path() -> Option<PathBuf> {
+    config_dir().map(|d| d.join("sandbox.md"))
+}
+
+#[tauri::command]
+pub fn sandbox_notes() -> CmdResult<SandboxNotes> {
+    let path = sandbox_notes_path().ok_or("no config folder")?;
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    Ok(SandboxNotes {
+        path,
+        text,
+        builtin: hex_protocol::SANDBOX_NOTES,
+    })
+}
+
+/// Save the developer's own sandbox notes (empty: none).
+#[tauri::command]
+pub fn save_sandbox_notes(text: String) -> CmdResult<()> {
+    let path = sandbox_notes_path().ok_or("no config folder")?;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    let text = text.trim();
+    let body = if text.is_empty() {
+        String::new()
+    } else {
+        format!("{text}\n")
+    };
+    std::fs::write(&path, body).map_err(|e| e.to_string())
+}

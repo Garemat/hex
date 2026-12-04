@@ -10,7 +10,7 @@
   --term: #111215;
   --fg: #e4e5e8;
   --muted: #9a9ba1;
-  --faint: #66676d;
+  --faint: #828389;
   --accent: #dfe0e3;
   --accent-ink: #1b1c1f;
   --select-solid: #dfe0e340;
@@ -204,10 +204,17 @@ body.resizing-y, body.resizing-y * { cursor: row-resize !important; user-select:
 .row.st-attention .state { color: var(--attention); }
 .row .new { position: absolute; left: 5px; top: 50%; width: 5px; height: 5px; margin-top: -2.5px; border-radius: 50%; background: var(--accent); }
 .side-foot {
-  padding: 8px 14px; border-top: 1px solid var(--line);
+  padding: 5px 8px 5px 14px; border-top: 1px solid var(--line);
   font: 400 11px var(--mono); color: var(--faint);
-  display: flex; justify-content: space-between; gap: 8px;
+  display: flex; justify-content: space-between; align-items: center; gap: 8px;
 }
+#status { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Settings, with a dot for whether hexd is there. */
+.cog { position: relative; flex: none; width: 30px; height: 30px; display: flex; align-items: center; justify-content: center; border: none; border-radius: 6px; background: none; color: var(--muted); cursor: pointer; }
+.cog:hover { background: var(--hover-2); color: var(--fg); }
+.cog-dot { position: absolute; right: 4px; bottom: 4px; width: 8px; height: 8px; border-radius: 50%; border: 2px solid var(--panel); background: var(--faint); }
+.cog-dot.ok { background: var(--idle); }
+.cog-dot.warn { background: var(--attention); }
 .side-foot .ok { color: var(--idle); }
 .side-foot .warn { color: var(--attention); }
 
@@ -374,19 +381,45 @@ dialog.ask .cast-foot { justify-content: flex-end; }
 /* ---------- settings ---------- */
 .btn.icon { padding: 4px 9px; font-size: 15px; line-height: 1; }
 .btn.small { padding: 2px 8px; font-size: 12px; }
+/* Settings fills the window: pages on the left, the open page's groups
+   as cards on the right (docs/UI.md). */
 dialog.settings {
-  width: min(780px, calc(100% - 32px)); max-height: calc(100% - 32px);
-  padding: 0; border: 1px solid var(--line); border-radius: 12px;
-  background: var(--panel); color: var(--fg); box-shadow: 0 30px 80px var(--shadow);
+  width: 100vw; height: 100vh; max-width: none; max-height: none; margin: 0;
+  padding: 0; border: none; border-radius: 0;
+  background: var(--win); color: var(--fg);
 }
-dialog.settings[open] { display: flex; flex-direction: column; }
-dialog.settings::backdrop { background: color-mix(in oklch, var(--win) 70%, transparent); }
-.set-wrap { display: grid; grid-template-columns: 170px minmax(0, 1fr); min-height: 0; flex: 1; }
-.set-nav { display: flex; flex-direction: column; gap: 2px; padding: 10px 8px; border-right: 1px solid var(--line); }
-.set-nav button { text-align: left; border: none; background: none; padding: 6px 10px; border-radius: 6px; cursor: pointer; color: var(--muted); }
-.set-nav button:hover { color: var(--fg); }
-.set-nav button[aria-current="true"] { background: var(--hover-2); color: var(--fg); }
-.set-body { padding: 14px 18px 18px; display: flex; flex-direction: column; gap: 18px; overflow-y: auto; max-height: min(70vh, 640px); }
+dialog.settings[open] { display: grid; grid-template-columns: 272px minmax(0, 1fr); }
+dialog.settings::backdrop { background: var(--win); }
+.set-side { display: flex; flex-direction: column; min-height: 0; background: var(--panel); border-right: 1px solid var(--line); }
+.set-nav { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 1px; padding: 18px 12px 12px; }
+.set-ng { padding: 14px 10px 4px; font: 600 10.5px var(--ui); letter-spacing: .09em; text-transform: uppercase; color: var(--faint); }
+.set-ng:first-child { padding-top: 4px; }
+.set-nav button { text-align: left; border: none; background: none; padding: 6px 10px; border-radius: 6px; cursor: pointer; color: var(--muted); font-size: 13.5px; }
+.set-nav button:hover { color: var(--fg); background: var(--hover); }
+.set-nav button[aria-current="page"] { background: var(--select); color: var(--fg); }
+.set-about { padding: 12px 22px 16px; border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--faint); }
+.set-about .ok { color: var(--idle); }
+.set-about .warn { color: var(--attention); }
+.set-link { border: none; background: none; padding: 0; color: var(--accent); font: inherit; font-size: 12px; text-align: left; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+.set-content { position: relative; overflow-y: auto; min-height: 0; }
+.set-page { max-width: 720px; padding: 44px 56px 72px; display: flex; flex-direction: column; gap: 28px; }
+.set-head h1 { margin: 0; font: 600 22px var(--ui); }
+.set-lead { margin: 6px 0 0; color: var(--muted); font-size: 13.5px; max-width: 560px; }
+.set-closer { position: fixed; top: 40px; right: 40px; z-index: 1; display: flex; flex-direction: column; align-items: center; gap: 6px; color: var(--faint); font: 600 10.5px var(--ui); letter-spacing: .06em; }
+.set-close { width: 36px; height: 36px; border-radius: 50%; border: 1.5px solid var(--line); background: var(--win); color: var(--muted); font-size: 17px; line-height: 1; cursor: pointer; }
+.set-close:hover { border-color: var(--muted); color: var(--fg); }
+/* A group: its heading, then its rows as one card. */
+.set-page fieldset { gap: 0; }
+.set-page fieldset > legend { margin-bottom: 8px; }
+.set-page fieldset > :not(legend) { background: var(--panel); border: 1px solid var(--line); border-top: none; padding: 10px 16px; }
+.set-page fieldset > legend + * { border-top: 1px solid var(--line); border-radius: 10px 10px 0 0; }
+.set-page fieldset > :not(legend) + :not(legend) { border-top: 1px solid var(--line); }
+.set-page fieldset > :last-child { border-radius: 0 0 10px 10px; }
+.set-page fieldset > legend + :last-child { border-radius: 10px; }
+.set-page fieldset > .preview { font: 400 12px/1.5 var(--ui); color: var(--muted); }
+.set-page .setrow { padding: 10px 16px; }
+.set-stack { display: flex; flex-direction: column; gap: 8px; }
+.set-under { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
 .themes { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 10px; }
 .theme-card { padding: 0; overflow: hidden; text-align: left; cursor: pointer; color: var(--fg); background: var(--panel); border: 1px solid var(--line); border-radius: 8px; }
 .theme-card[aria-pressed="true"] { outline: 2px solid var(--accent); outline-offset: 2px; }
@@ -480,8 +513,12 @@ legend { padding: 0; margin-bottom: 8px; font: 600 10.5px var(--ui); letter-spac
 }
 @media (max-width: 760px) {
   .modes { grid-template-columns: minmax(0, 1fr); }
-  .set-wrap { grid-template-columns: minmax(0, 1fr); }
-  .set-nav { flex-direction: row; flex-wrap: wrap; border-right: none; border-bottom: 1px solid var(--line); }
+  dialog.settings[open] { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+  .set-side { border-right: none; border-bottom: 1px solid var(--line); }
+  .set-nav { flex-direction: row; flex-wrap: wrap; padding: 10px 12px; }
+  .set-ng, .set-about { display: none; }
+  .set-page { padding: 24px 16px 48px; }
+  .set-closer { top: 12px; right: 12px; }
   body { grid-template-columns: 220px minmax(0, 1fr) auto auto; }
   .ask-panel { width: 300px; }
   .ins-panel { width: 300px; }
