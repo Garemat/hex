@@ -430,6 +430,9 @@ Design and reasons: docs/SANDBOX.md.
 - **Org sandbox kit**: a signed, digest-pinned kit your org publishes
   (Settings → Sandboxes → Kits) goes beneath every project's
   kit; hex checks its signature before each new sandbox.
+- **Other agent tools**: GitHub Copilot CLI, Gemini CLI, OpenCode,
+  Cursor Agent and Aider show up as spells when they're installed, as
+  plain terminals (basic support: no state, resume or teams yet).
 - **Your own sandbox kits** (Settings → Sandboxes → Kits): kit
   folders of your own for the projects you name (a Node kit here, a
   Maven one there), to try a kit before it goes to a project or the

@@ -240,3 +240,13 @@ Each step keeps the e2e suite green.
   AGENTS.md text must be joined into one value.
 - **Windows**: program matching by stem, `.cmd` shims (already handled for
   the assistant) move into the registry's `installed` check.
+
+## Tools without an adapter (2026-12-04)
+
+Agent tools hex knows by name but has no adapter for (GitHub Copilot
+CLI `copilot`, Gemini CLI `gemini`, OpenCode `opencode`, Cursor Agent
+`cursor-agent`, Aider `aider`) are offered as spells when they're on the
+PATH (`BASIC` in `spells.rs`), described as basic support: a plain
+terminal, with no state tracking, resume, teams, plan limits or sandbox
+setup. They can be cast and tried; one that people use gets a real
+adapter. A spell of the same name in spells.toml replaces it.

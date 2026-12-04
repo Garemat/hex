@@ -460,6 +460,46 @@ fn endpoint_key(ep: &hex_protocol::Endpoint) -> anyhow::Result<Option<String>> {
 /// hex's own spells, which Settings doesn't replace or remove.
 const BUILT_IN: &[&str] = &["claude", "codex", "shell"];
 
+/// Agent tools hex has no adapter for yet: offered when installed, as a
+/// plain terminal (no state, resume, teams or limits), so they can be
+/// cast and tried. (program, name people know it by)
+const BASIC: &[(&str, &str)] = &[
+    ("copilot", "GitHub Copilot CLI"),
+    ("gemini", "Gemini CLI"),
+    ("opencode", "OpenCode"),
+    ("cursor-agent", "Cursor Agent"),
+    ("aider", "Aider"),
+];
+
+/// The basic-support spells for the tools `found` says are installed.
+fn basic_tools(found: impl Fn(&str) -> bool) -> Vec<Spell> {
+    BASIC
+        .iter()
+        .filter(|(cmd, _)| found(cmd))
+        .map(|(cmd, name)| Spell {
+            name: (*cmd).into(),
+            def: SpellDef {
+                cmd: Some((*cmd).into()),
+                args: vec![],
+                env: BTreeMap::new(),
+                description: Some(format!(
+                    "{name} · basic support: a plain terminal, without hex's state, resume or teams"
+                )),
+                tool: None,
+                adapter: None,
+                idle_after_ms: None,
+                attention: None,
+                resume: None,
+                model_args: None,
+                effort_args: None,
+                prompt_args: None,
+                endpoint: None,
+                cloud_size: None,
+            },
+        })
+        .collect()
+}
+
 /// Add or change the user's spell `name` in spells.toml (keeping the keys
 /// Settings doesn't edit, and the file's comments), or remove it.
 pub fn save(name: &str, edit: Option<&hex_protocol::SpellEdit>) -> anyhow::Result<()> {
@@ -625,7 +665,8 @@ impl Spells {
                 cmd: s.def.cmd.clone(),
                 endpoint: s.def.endpoint.clone(),
                 cloud_size: s.def.cloud_size.clone(),
-                custom: !BUILT_IN.contains(&s.name.as_str()),
+                custom: !BUILT_IN.contains(&s.name.as_str())
+                    && !BASIC.iter().any(|(cmd, _)| *cmd == s.name),
             })
             .collect()
     }
@@ -638,7 +679,7 @@ struct SpellsFile {
 }
 
 fn defaults() -> Vec<Spell> {
-    vec![
+    let mut spells = vec![
         Spell {
             name: "claude".into(),
             def: SpellDef {
@@ -696,7 +737,9 @@ fn defaults() -> Vec<Spell> {
                 cloud_size: None,
             },
         },
-    ]
+    ];
+    spells.extend(basic_tools(|cmd| locate(cmd).is_some()));
+    spells
 }
 
 /// Overrides hex's config folder (tests, portable setups).
@@ -734,6 +777,24 @@ pub fn load() -> anyhow::Result<Spells> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn known_tools_without_an_adapter_are_offered_as_plain_terminals() {
+        let found = basic_tools(|cmd| cmd == "gemini");
+        assert_eq!(found.len(), 1);
+        let gemini = &found[0];
+        assert_eq!(gemini.name, "gemini");
+        assert!(gemini.tool().is_none(), "no adapter: a plain terminal");
+        assert!(
+            gemini
+                .def
+                .description
+                .as_deref()
+                .unwrap()
+                .contains("basic support")
+        );
+        assert!(basic_tools(|_| false).is_empty());
+    }
 
     #[test]
     fn user_spells_override_and_extend_defaults() {
