@@ -985,3 +985,4 @@ dialog.sbx::backdrop { background: color-mix(in oklch, var(--win) 60%, transpare
   .sbx-row { grid-template-columns: minmax(0, 1fr); gap: 4px; }
   .sbx-actions { justify-content: flex-end; }
 }
+.setctl.wrap { flex-wrap: wrap; justify-content: flex-end; gap: 4px 12px; }

@@ -4,7 +4,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { type AgentDef, type AgentInfo, agents as agentList, loadAgents, onAgents, saveAgent } from "./agents";
-import { type AssistantSettings, config, DEFAULT_ROUTES, type Route, type GestureId, isLinux, isMac, type Nav, onConfigChange, type Provider, updateSettings } from "./config";
+import { type AssistantSettings, config, DEFAULT_ROUTES, type Route, type GestureId, isLinux, isMac, onConfigChange, type Provider, updateSettings } from "./config";
 import { allEfforts, loadProviders, modelSelect, onProviders, provider as providerOf, providerLabel, providers } from "./catalog";
 import { ACTIONS, type Action, comboOf, conflicts, defaults, pretty } from "./keys";
 import { h, tilde, toast } from "./ui";
@@ -423,19 +423,13 @@ function layouts(): HTMLElement[] {
   ];
 }
 
-const NAVS: [Nav, string][] = [
-  ["sessions", "Sessions"],
-  ["tabs", "Tabs"],
-  ["projects", "Projects"],
-  ["off", "Off"],
-];
-
-const GESTURES: { id: GestureId; label: string; sub: string; linux?: boolean }[] = [
-  { id: "grid", label: "Two fingers sideways over the grid", sub: "Up and down scrolls the terminal" },
-  { id: "tab_bar", label: "Two fingers sideways over the tab bar", sub: "" },
-  { id: "vertical", label: "Two fingers up or down, holding", sub: "Anywhere in the window" },
-  { id: "three_sideways", label: "Three fingers sideways", sub: "Anywhere. Set it off if your desktop uses these", linux: true },
-  { id: "three_vertical", label: "Three fingers up or down", sub: "Anywhere. Set it off if your desktop uses these", linux: true },
+/** Gestures that can be flipped, for the Reverse row. */
+const GESTURES: { id: GestureId; label: string; short: string; linux?: boolean }[] = [
+  { id: "grid", label: "Two fingers sideways over the grid", short: "grid" },
+  { id: "tab_bar", label: "Two fingers sideways over the tab bar", short: "tab bar" },
+  { id: "vertical", label: "Two fingers up or down", short: "up/down" },
+  { id: "three_sideways", label: "Three fingers sideways", short: "three sideways", linux: true },
+  { id: "three_vertical", label: "Three fingers up or down", short: "three up/down", linux: true },
 ];
 
 function select<T extends string>(value: T, options: [T, string][], label: string, set: (v: T) => void, disabled = false) {
@@ -444,32 +438,6 @@ function select<T extends string>(value: T, options: [T, string][], label: strin
   el.disabled = disabled;
   el.addEventListener("change", () => set(el.value as T));
   return el;
-}
-
-function gestureRow(row: (typeof GESTURES)[number]): HTMLElement {
-  const g = config.settings.gestures;
-  const unavailable = row.linux === true && !isLinux;
-  const modifier =
-    row.id === "vertical"
-      ? [" ", select(g.modifier, [["alt", isMac ? "Option" : "Alt"], ["ctrl", "Ctrl"]], "Modifier", (v) => save((s) => (s.gestures.modifier = v)))]
-      : [];
-  const reverse = h("input", { type: "checkbox", "aria-label": `Reverse ${row.label.toLowerCase()}` }) as HTMLInputElement;
-  reverse.checked = g.reverse.includes(row.id);
-  reverse.disabled = unavailable;
-  reverse.addEventListener("change", () =>
-    save((s) => {
-      s.gestures.reverse = s.gestures.reverse.filter((id) => id !== row.id);
-      if (reverse.checked) s.gestures.reverse.push(row.id);
-    }),
-  );
-  const sub = unavailable ? "Your system keeps three-finger swipes for itself" : row.sub;
-  return h(
-    `tr${unavailable ? ".off" : ""}`,
-    {},
-    h("td", {}, h("div", {}, row.label, ...modifier), sub ? h("span.sub", {}, sub) : ""),
-    h("td", {}, select(unavailable ? "off" : g[row.id], NAVS, row.label, (v) => save((s) => (s.gestures[row.id] = v)), unavailable)),
-    h("td.acts", {}, h("label.rev", {}, reverse, "Reverse")),
-  );
 }
 
 function startup(): HTMLElement[] {
@@ -526,8 +494,7 @@ function limitsLine(id: string): string {
 }
 
 /** The order new work tries tools in, and what happens near a limit. */
-function toolOrder(row: (label: string, sub: string, ...controls: (HTMLElement | string)[]) => HTMLElement): HTMLElement[] {
-  const r = config.settings.routing;
+function toolOrder(): HTMLElement[] {
   const ids = orderedTools();
   const setOrder = (next: string[]) =>
     save((s) => {
@@ -558,31 +525,10 @@ function toolOrder(row: (label: string, sub: string, ...controls: (HTMLElement |
       h("span.setctl", {}, up, down),
     );
   });
-  const percent = (value: number, label: string, set: (v: number) => void, min = 1, max = 100) => {
-    const el = h("input.setnum", { type: "number", min, max, step: 1, value, "aria-label": label }) as HTMLInputElement;
-    el.addEventListener("change", () => {
-      const v = Math.round(Number(el.value));
-      if (Number.isFinite(v) && v >= min && v <= max) set(v);
-      else el.value = String(value);
-    });
-    return el;
-  };
-  const at = (w: string) => r.switch_at[w] ?? 90;
-  const setAt = (w: string) => (v: number) => save((s) => (s.routing.switch_at = { ...s.routing.switch_at, [w]: v }));
   return [
     h("div.preview", {}, "New work starts on the first tool in this order with room left on its plan. A tool past its switch point is skipped until its limit resets. A spell, tool or model you name yourself is never swapped."),
     h("ol.tool-order", { "aria-label": "Tool order" }, ...items),
-    row(
-      "Near a limit",
-      "Ask puts the switch on the card you already get",
-      select(r.fallback, [["ask", "Ask"], ["auto", "Switch by itself"], ["never", "Keep the order"]], "Near a limit", (v) => save((s) => (s.routing.fallback = v))),
-    ),
-    row("Switch at", "Percent of the 5 hour and weekly limits used", percent(at("5h"), "5 hour switch point", setAt("5h")), "5h", percent(at("week"), "Weekly switch point", setAt("week")), "week"),
-    row(
-      "Reserve for hex's agents",
-      "The assistant, second opinion and verifier move this many points earlier, leaving the rest for your sessions",
-      percent(r.reserve, "Reserve", (v) => save((s) => (s.routing.reserve = v)), 0, 50),
-    ),
+    ...rows("agents", "Which tool new work starts on"),
   ];
 }
 
@@ -977,7 +923,7 @@ function agentsSection(): HTMLElement[] {
     empty: "Loading the agents…",
   });
   return [
-    h("fieldset", {}, h("legend", {}, "Which tool new work starts on"), ...toolOrder(setRow)),
+    h("fieldset", {}, h("legend", {}, "Which tool new work starts on"), ...toolOrder()),
     h(
       "fieldset",
       {},
@@ -1235,26 +1181,25 @@ function usage(): HTMLElement[] {
 
 function gestures(): HTMLElement[] {
   const g = config.settings.gestures;
-  const distance = h("input", { type: "range", min: 60, max: 320, step: 10, value: g.swipe_distance, "aria-label": "Swipe distance" });
-  const distanceValue = h("span.mono", {}, `${g.swipe_distance}px`);
-  let timer: number | undefined;
-  distance.addEventListener("input", () => {
-    distanceValue.textContent = `${distance.value}px`;
-    clearTimeout(timer);
-    timer = window.setTimeout(() => save((s) => (s.gestures.swipe_distance = Number(distance.value))), 250);
+  const flips = GESTURES.filter((x) => !(x.linux && !isLinux)).map((x) => {
+    const box = h("input", { type: "checkbox", "aria-label": `Reverse ${x.label.toLowerCase()}` }) as HTMLInputElement;
+    box.checked = g.reverse.includes(x.id);
+    box.addEventListener("change", () =>
+      save((s) => {
+        s.gestures.reverse = s.gestures.reverse.filter((id) => id !== x.id);
+        if (box.checked) s.gestures.reverse.push(x.id);
+      }),
+    );
+    return h("label.inline-check", {}, box, x.short);
   });
   return [
     h(
       "fieldset",
       {},
       h("legend", {}, "Trackpad"),
-      h("table.kb.gestures", {}, h("tbody", {}, ...GESTURES.map(gestureRow))),
-      h(
-        "div.preview",
-        {},
-        "Sessions step through the sidebar from top to bottom, changing tab when needed. Projects jump to the next project's session. Swiping left or up goes back; tick Reverse to flip a gesture.",
-      ),
-      h("label.setrow", {}, h("span", {}, h("span", {}, "Swipe distance "), distanceValue, h("span.sub.block", {}, "How far to swipe with two fingers before it switches")), distance),
+      h("div.preview", {}, "Sessions step through the sidebar from top to bottom, changing tab when needed. Projects jump to the next project's session. Swiping left or up goes back."),
+      ...rows("gestures", "Trackpad"),
+      h("div.setrow", {}, h("span", {}, h("span", {}, "Reverse"), h("span.sub.block", {}, "Flip a gesture's direction")), h("span.setctl.wrap", {}, ...flips)),
     ),
     h("fieldset", {}, h("legend", {}, "Links"), ...rows("gestures", "Links")),
   ];
