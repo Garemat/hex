@@ -126,3 +126,23 @@ jobs:
     uses: ./.github/workflows/release-macos.yml
     with:
       tag: v${{ needs.version.outputs.version }}
+
+  # Opens the winget-pkgs PR for the new version from the Garemat fork.
+  # Needs the WINGET_TOKEN secret (a classic token with public_repo);
+  # without it this does nothing. The first version was submitted by hand.
+  winget:
+    name: winget
+    needs: [version, publish]
+    runs-on: ubuntu-latest
+    env:
+      WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+    steps:
+      - if: env.WINGET_TOKEN != ''
+        uses: vedantmgoyal9/winget-releaser@v2
+        with:
+          identifier: Garemat.hex
+          version: ${{ needs.version.outputs.version }}
+          release-tag: v${{ needs.version.outputs.version }}
+          installers-regex: '_x64-setup\.exe$'
+          fork-user: Garemat
+          token: ${{ secrets.WINGET_TOKEN }}
