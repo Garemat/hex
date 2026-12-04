@@ -133,6 +133,44 @@ pub fn save_review(folder: &Path, n: u32, text: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// A plan's branch: `<kind>/<its title, kebab-cased>`, `feat` when its
+/// planner didn't say (as the app's `planBranch`).
+pub fn branch_for(title: &str, kind: Option<&str>) -> String {
+    let kind = kind
+        .filter(|k| hex_protocol::PLAN_KINDS.contains(k))
+        .unwrap_or("feat");
+    let lower = title.to_lowercase();
+    let mut rest = lower.trim();
+    for prefix in ["implementation plan", "plan"] {
+        if let Some(r) = rest.strip_prefix(prefix) {
+            let r = r.trim_start();
+            if let Some(r) = r.strip_prefix([':', '-', '–', '—']) {
+                rest = r;
+                break;
+            }
+        }
+    }
+    let words = rest
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| !w.is_empty());
+    let mut slug = String::new();
+    for w in words {
+        let next = if slug.is_empty() {
+            w.to_owned()
+        } else {
+            format!("{slug}-{w}")
+        };
+        if next.len() > 40 {
+            break;
+        }
+        slug = next;
+    }
+    if slug.is_empty() {
+        slug = "plan".into();
+    }
+    format!("{kind}/{slug}")
+}
+
 /// Keep what kind of change revision `n` plans (one of `PLAN_KINDS`).
 pub fn save_kind(folder: &Path, n: u32, kind: &str) -> anyhow::Result<()> {
     let Some(state) = crate::workspace::state_dir() else {
@@ -188,6 +226,27 @@ fn save_in(state: Option<&Path>, folder: &Path, plan: &str) -> anyhow::Result<u3
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_plans_branch_is_its_kind_and_title() {
+        assert_eq!(
+            branch_for("Cache timer reset", Some("fix")),
+            "fix/cache-timer-reset"
+        );
+        assert_eq!(
+            branch_for("Plan: Sandbox kits for Node", None),
+            "feat/sandbox-kits-for-node"
+        );
+        assert_eq!(
+            branch_for(
+                "Rework the cast dialog — tabs, keyboard & picker",
+                Some("refactor")
+            ),
+            "refactor/rework-the-cast-dialog-tabs-keyboard"
+        );
+        assert_eq!(branch_for("", Some("docs")), "docs/plan");
+        assert_eq!(branch_for("Thing", Some("nonsense")), "feat/thing");
+    }
 
     #[test]
     fn a_revision_keeps_its_kind() {

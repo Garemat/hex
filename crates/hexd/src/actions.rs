@@ -692,6 +692,31 @@ impl Daemon {
                 if let Some(t) = &team {
                     details.push(("Team".into(), t.clone()));
                 }
+                // A plan on the main clone is built on a branch of its own.
+                let branch = {
+                    let f = folder.clone();
+                    let on_main = tokio::task::spawn_blocking(move || {
+                        repo::details(&f).ok().is_some_and(|d| {
+                            dunce::canonicalize(&d.root).ok() == dunce::canonicalize(&f).ok()
+                        })
+                    })
+                    .await
+                    .unwrap_or(false);
+                    on_main.then(|| {
+                        text("branch").map(str::to_owned).unwrap_or_else(|| {
+                            plans::branch_for(&title_line, plans::kind(&folder, n).as_deref())
+                        })
+                    })
+                };
+                if let Some(b) = &branch {
+                    details.push((
+                        "Branch".into(),
+                        format!(
+                            "{b}, new, in {} (the plan is on the main clone)",
+                            tilde(&repo::worktree_path(&folder, b))
+                        ),
+                    ));
+                }
                 details.push(("First message".into(), build_brief(n, "")));
                 // Whether the build gets verified is decided here, once.
                 let verify = self.verify_policy(&spell);
@@ -727,7 +752,7 @@ impl Daemon {
                         Some(spell),
                         team,
                         picked.get("verify").copied(),
-                        None,
+                        branch,
                     )
                     .await?;
                 self.publish(DaemonMsg::ShowSession { session: info.id });

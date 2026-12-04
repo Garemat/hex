@@ -419,7 +419,9 @@ fn write_agents(agents: &[(&str, &AgentDef)], folder: &Path) -> anyhow::Result<(
         file.insert("description".into(), a.description.clone().into());
         let mut instructions = a.prompt.clone();
         if a.saves_plan {
-            instructions.push_str("\nSave the plan with hex's save_plan tool.");
+            instructions.push_str(
+                "\nSave the plan with hex's save_plan tool, with its kind (feat, fix, refactor…).",
+            );
         }
         file.insert("developer_instructions".into(), instructions.into());
         if let Some(model) = Teams::model("codex", a) {

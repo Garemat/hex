@@ -185,7 +185,7 @@ pub fn specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "build_from_plan",
-            description: "Start a builder from a saved plan (PLAN.md): a fresh session in the plan's folder, as the 'build' team when the agent supports it, told to build from that revision, keep to its decisions and ask before settling open questions. The user sees it first and may refuse. Use when the user is happy with a plan and wants it built.",
+            description: "Start a builder from a saved plan (PLAN.md): a fresh session in the plan's folder, as the 'build' team when the agent supports it, told to build from that revision, keep to its decisions and ask before settling open questions. A plan on the main clone is built on a new branch in a worktree of its own, named from the plan's kind and title unless you give `branch`. The user sees it first and may refuse. Use when the user is happy with a plan and wants it built.",
             schema: json!({
                 "type": "object",
                 "properties": {
@@ -195,6 +195,7 @@ pub fn specs() -> Vec<ToolSpec> {
                     "revision": {"type": "integer", "description": "Plan revision to build from (default: the latest)."},
                     "spell": {"type": "string", "description": "What runs the build (default: the user's default agent tool)."},
                     "team": {"type": "string", "description": "Team for the builder (default 'build' for Claude Code and Codex)."},
+                    "branch": {"type": "string", "description": "For a plan on the main clone: the new branch to build on, as type/kebab-name (default: from the plan's kind and title)."},
                 },
             }),
         },

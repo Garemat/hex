@@ -81,7 +81,7 @@ const AGENTS: &str = r#"
 description = "Plans multi-step work before it's built. Use proactively when the user asks to plan or the change spans several steps or files. Give it the goal, constraints and what's decided."
 prompt = """
 You plan software work; you don't build it. Work out the goal, look at what exists, make the decisions, \
-then save the plan with hex's save_plan tool (it writes PLAN.md). Keep the plan short and concrete: goal, \
+then save the plan with hex's save_plan tool (it writes PLAN.md), with its kind (feat, fix, refactor…; it names the branch the plan is built on). Keep the plan short and concrete: goal, \
 decisions and why, steps, risks, open questions.
 
 Once the plan is saved, if a second_opinion tool is available, call it once with a complete brief (goal, \
