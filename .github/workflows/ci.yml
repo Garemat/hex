@@ -19,9 +19,36 @@ env:
   RUSTFLAGS: -D warnings
 
 jobs:
+  # Changes to docs, the release workflows or repo settings alone don't need
+  # a build. The platform jobs still run (they're required checks, and a
+  # skipped workflow would leave them pending) but skip their steps.
+  changes:
+    name: What changed
+    runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.c.outputs.code }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: c
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if [ -z "$BASE" ] || ! git cat-file -e "$BASE" 2>/dev/null || [ "$BASE" = 0000000000000000000000000000000000000000 ]; then
+            echo "code=true" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          changed=$(git diff --name-only "$BASE" HEAD)
+          printf 'Changed:\n%s\n' "$changed"
+          other=$(printf '%s\n' "$changed" | grep -v -E '^(docs/|LICENSE|SECURITY\.md$|\.github/dependabot\.yml$|\.github/workflows/release[^/]*\.yml$)|\.md$' || true)
+          if [ -n "$other" ]; then echo "code=true"; else echo "code=false"; fi >> "$GITHUB_OUTPUT"
+
   check:
     name: ${{ matrix.name }}
+    needs: changes
     runs-on: ${{ matrix.os }}
+    env:
+      CODE: ${{ needs.changes.outputs.code }}
     strategy:
       fail-fast: false
       matrix:
@@ -31,9 +58,10 @@ jobs:
           - { name: Windows, os: windows-latest }
     steps:
       - uses: actions/checkout@v4
+        if: env.CODE == 'true'
 
       - name: Linux build dependencies
-        if: runner.os == 'Linux'
+        if: env.CODE == 'true' && runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
@@ -42,36 +70,44 @@ jobs:
             libayatana-appindicator3-dev libxdo-dev
 
       - uses: dtolnay/rust-toolchain@stable
+        if: env.CODE == 'true'
         with:
           components: clippy, rustfmt
 
       - uses: Swatinem/rust-cache@v2
+        if: env.CODE == 'true'
 
       - uses: actions/setup-node@v4
+        if: env.CODE == 'true'
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: app/package-lock.json
 
       - name: Frontend dependencies
+        if: env.CODE == 'true'
         working-directory: app
         run: npm ci
 
       # The Tauri crate embeds app/dist, so build the frontend first.
       - name: Frontend typecheck and build
+        if: env.CODE == 'true'
         working-directory: app
         run: npm run build
 
       - name: Frontend tests
+        if: env.CODE == 'true'
         working-directory: app
         run: npm test
 
       - name: Rust formatting
-        if: runner.os == 'Linux'
+        if: env.CODE == 'true' && runner.os == 'Linux'
         run: cargo fmt --all --check
 
       - name: Clippy
+        if: env.CODE == 'true'
         run: cargo clippy --workspace --all-targets --locked
 
       - name: Rust tests
+        if: env.CODE == 'true'
         run: cargo test --workspace --locked
