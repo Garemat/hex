@@ -1029,6 +1029,11 @@ impl Daemon {
                     daemon_pid: std::process::id(),
                     build: hex_protocol::BUILD.into(),
                 });
+                // A window that says hello again (its listener started after
+                // it connected) missed the readings sent on connect.
+                reply(DaemonMsg::Limits {
+                    limits: self.limits.all(),
+                });
             }
             ClientMsg::Shutdown => {
                 tracing::info!("shutting down on request");
