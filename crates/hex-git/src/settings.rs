@@ -20,11 +20,27 @@ pub fn config_dir() -> Option<PathBuf> {
     }
 }
 
-/// Where hex keeps state (logs, the events file).
+/// Where hex keeps state (logs, the events file): `hex`, or `hex-<name>`
+/// under a profile (`HEX_PROFILE`, as hex-protocol reads it).
 pub fn state_dir() -> Option<PathBuf> {
     match std::env::var_os(ENV_STATE_DIR) {
         Some(d) if !d.is_empty() => Some(d.into()),
-        _ => dirs::data_local_dir().map(|d| d.join("hex")),
+        _ => dirs::data_local_dir().map(|d| d.join(folder(std::env::var("HEX_PROFILE").ok()))),
+    }
+}
+
+fn folder(profile: Option<String>) -> String {
+    let p: String = profile
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+        .take(16)
+        .collect();
+    match p.trim_matches('-') {
+        "" => "hex".into(),
+        p => format!("hex-{p}"),
     }
 }
 

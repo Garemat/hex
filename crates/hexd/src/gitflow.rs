@@ -46,6 +46,14 @@ pub fn bin() -> anyhow::Result<PathBuf> {
     }
     let dir = install_dir().ok_or_else(|| anyhow::anyhow!("no folder to install hex-git in"))?;
     let target = dir.join(exe("hex-git"));
+    // Under a profile (a dev build) the installed copy stays the usual
+    // hex's: repos' hooks run it, so a dev build mustn't replace it.
+    if hex_protocol::profile::name().is_some() {
+        if target.exists() {
+            return Ok(target);
+        }
+        return sibling().ok_or_else(|| anyhow::anyhow!("hex-git isn't installed next to hexd"));
+    }
     if let Some(src) = sibling() {
         let newer = match (std::fs::metadata(&src), std::fs::metadata(&target)) {
             (Ok(s), Ok(t)) => s.len() != t.len() || s.modified().ok() > t.modified().ok(),

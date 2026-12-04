@@ -953,7 +953,7 @@ pub fn spawn_daemon() -> anyhow::Result<()> {
     let path = hexd_path();
 
     let log = dirs::data_local_dir()
-        .map(|d| d.join("hex"))
+        .map(|d| d.join(hex_protocol::profile::named("hex")))
         .and_then(|dir| {
             std::fs::create_dir_all(&dir)
                 .ok()

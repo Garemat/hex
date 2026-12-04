@@ -80,6 +80,7 @@ fn main() -> anyhow::Result<()> {
     unsafe {
         login_env::adopt();
         forget_parent_agent();
+        hex_protocol::profile::leave_session();
     }
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -102,6 +103,7 @@ async fn run() -> anyhow::Result<()> {
         .create_tokio()
         .with_context(|| format!("binding {addr}"))?;
     tracing::info!(%addr, pid = std::process::id(), "hexd listening");
+    write_pid();
 
     let daemon = daemon::Daemon::new(spells::load()?, addr);
     loop {
@@ -142,6 +144,15 @@ unsafe fn forget_parent_agent() {
     for name in PARENT_AGENT_MARKERS {
         // SAFETY: the caller guarantees no other threads are running.
         unsafe { std::env::remove_var(name) };
+    }
+}
+
+/// `hexd.pid` in the state folder, so this profile's hexd can be restarted
+/// without touching another's (`kill $(cat ~/.local/share/hex-dev/hexd.pid)`).
+fn write_pid() {
+    if let Some(dir) = workspace::state_dir() {
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = std::fs::write(dir.join("hexd.pid"), format!("{}\n", std::process::id()));
     }
 }
 

@@ -414,7 +414,24 @@ async fn restart_daemon(client: State<'_, DaemonClient>, pid: u32) -> CmdResult<
     Ok(())
 }
 
+/// The profile this window and its hexd run under (`HEX_PROFILE`), if any.
+#[tauri::command]
+fn app_profile() -> Option<String> {
+    hex_protocol::profile::name()
+}
+
 fn main() {
+    // SAFETY: no other threads exist yet.
+    unsafe {
+        hex_protocol::profile::leave_session();
+        // A dev build is the dev profile unless told otherwise
+        // (`HEX_PROFILE=` for the usual hex), so it never takes over the
+        // installed hex's hexd. hexd inherits the choice.
+        if cfg!(debug_assertions) && std::env::var_os(hex_protocol::profile::ENV_PROFILE).is_none()
+        {
+            std::env::set_var(hex_protocol::profile::ENV_PROFILE, "dev");
+        }
+    }
     // Start-at-login runs `hex --daemon`: start hexd and exit, no window.
     if std::env::args().any(|a| a == autostart::DAEMON_FLAG) {
         if let Err(e) = daemon::spawn_daemon() {
@@ -433,10 +450,14 @@ fn main() {
             config::watch(app.handle().clone());
             if let Some(window) = app.get_webview_window("main") {
                 gestures::install(&window);
+                if let Some(p) = hex_protocol::profile::name() {
+                    let _ = window.set_title(&format!("hex ({p})"));
+                }
             }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            app_profile,
             refresh,
             is_connected,
             spawn_session,

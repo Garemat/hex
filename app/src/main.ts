@@ -512,6 +512,12 @@ function onDaemon(ev: DaemonEvent) {
   }
 }
 
+/** Name the profile (`HEX_PROFILE`, a dev build's `dev`) beside the logo. */
+void invoke<string | null>("app_profile").then((p) => {
+  if (!p) return;
+  document.getElementById("askBtn")?.append(h("span.profile-badge", { title: `This is the ${p} profile: its own hexd, sessions and sandboxes` }, p));
+}).catch(() => {});
+
 /** Offer to restart hexd when it comes from a different build than this app. */
 async function checkBuild(pid: number, theirs: string) {
   const ours = await invoke<string>("app_build").catch(() => "");

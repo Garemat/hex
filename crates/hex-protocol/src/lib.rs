@@ -9,6 +9,7 @@ use std::{collections::BTreeMap, fmt, path::PathBuf, str::FromStr};
 use uuid::Uuid;
 
 pub mod assistant;
+pub mod profile;
 pub mod transport;
 
 /// Bumped on breaking protocol changes.

@@ -41,6 +41,13 @@ pub fn autostart_status() -> Result<Status, String> {
 
 #[tauri::command]
 pub fn set_autostart(enabled: bool) -> Result<Status, String> {
+    // The login entry is the usual hex's; a profile mustn't replace or
+    // remove it.
+    if let Some(p) = hex_protocol::profile::name() {
+        return Err(format!(
+            "Start at login is for the installed hex, not the {p} profile."
+        ));
+    }
     if enabled {
         platform::enable(&app_path()?)?;
     } else {
