@@ -99,11 +99,12 @@ cd app && npm run bundle
 
 builds `hexd`, `hex-hook` and `hex-git` in release mode, bundles them inside
 the app, and writes installers for the current platform to
-`target/release/bundle/`. Pushing a `v*` tag does the same for every platform
-in GitHub Actions (`.github/workflows/release.yml`: Linux AppImage, deb and
-rpm; macOS on Apple silicon; Windows msi and exe) and attaches the results to
-a draft release. Running the workflow by hand (Actions → Release → Run
-workflow) makes a draft named after the version and run number. The builds
+`target/release/bundle/`. A merge into `main` that raises the version
+(`Cargo.toml`, `app/package.json` and `tauri.conf.json`, kept equal) does the
+same for every platform in GitHub Actions (`.github/workflows/release.yml`:
+Linux AppImage, deb and rpm; macOS on Apple silicon; Windows msi and exe),
+tags the merge `v<version>` and publishes the release once all three have
+built. Merges that leave the version alone release nothing. The builds
 aren't code-signed yet.
 
 ## Tracking agent state
