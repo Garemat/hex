@@ -5018,3 +5018,72 @@ async fn live_cloud_claude_transcript_comes_back() {
     .await;
     tokio::time::sleep(Duration::from_secs(20)).await;
 }
+
+/// "Restart hexd": hexd starts its replacement itself (so it works whoever
+/// started it), and the replacement brings the sessions back.
+#[tokio::test]
+async fn restart_replaces_hexd_and_keeps_sessions() {
+    let mut d = start().await;
+    let work = d.dir.as_ref().unwrap().path().join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let (mut r, mut w) = transport::connect_to(&d.addr).await.unwrap();
+    let shell = spawn(&mut r, &mut w, 1, "echo", &work).await;
+    let old = d.child.id();
+
+    send(&mut w, ClientMsg::Restart { hexd: None }).await;
+    // The old hexd exits by itself.
+    let status = timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(s) = d.child.try_wait().unwrap() {
+                return s;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the old hexd didn't exit");
+    assert!(status.success());
+
+    // A new one takes the socket.
+    let mut conn = None;
+    for _ in 0..100 {
+        if let Ok(c) = transport::connect_to(&d.addr).await {
+            conn = Some(c);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let (mut r, mut w) = conn.expect("no hexd came back");
+    send(
+        &mut w,
+        ClientMsg::Hello {
+            client: "test".into(),
+            version: hex_protocol::PROTOCOL_VERSION,
+        },
+    )
+    .await;
+    let pid = expect(&mut r, |m| match m {
+        DaemonMsg::Welcome { daemon_pid, .. } => Some(daemon_pid),
+        _ => None,
+    })
+    .await;
+    // Not our child: end it when the test does.
+    struct Kill(u32);
+    impl Drop for Kill {
+        fn drop(&mut self) {
+            let _ = std::process::Command::new("kill")
+                .arg(self.0.to_string())
+                .status();
+        }
+    }
+    let _new = Kill(pid);
+    assert_ne!(pid, old);
+
+    send(&mut w, ClientMsg::ListSessions).await;
+    let sessions = expect(&mut r, |m| match m {
+        DaemonMsg::Sessions { sessions } => Some(sessions),
+        _ => None,
+    })
+    .await;
+    assert!(sessions.iter().any(|s| s.id == shell), "{sessions:?}");
+}

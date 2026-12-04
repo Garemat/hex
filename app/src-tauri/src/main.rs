@@ -402,16 +402,35 @@ fn app_build() -> &'static str {
     hex_protocol::BUILD
 }
 
-/// Replace the running hexd: ask it to exit, and if it doesn't know how (an
-/// older build), end its process. The reconnect loop then starts ours.
+/// Replace the running hexd. It starts its own replacement (this app's
+/// hexd when the app may start one, else its own program rebuilt), so a
+/// restart works whoever started it. An older hexd doesn't know how: ask it
+/// to exit (or end it) and the reconnect loop starts ours.
 #[tauri::command]
 async fn restart_daemon(client: State<'_, DaemonClient>, pid: u32) -> CmdResult<()> {
+    let hexd = daemon::may_spawn().then(|| daemon::hexd_path().display().to_string());
+    let before = client.connection();
+    client.restart(hexd)?;
+    if gone(&client, before, 3000).await {
+        return Ok(());
+    }
     let _ = client.shutdown();
-    tokio::time::sleep(std::time::Duration::from_millis(800)).await;
-    if client.is_connected() {
+    if !gone(&client, before, 800).await {
         system::end_process(pid)?;
     }
     Ok(())
+}
+
+/// Whether the connection to hexd drops (or is already a new one) within `ms`.
+async fn gone(client: &DaemonClient, before: u64, ms: u64) -> bool {
+    let dropped = || !client.is_connected() || client.connection() != before;
+    for _ in 0..ms / 100 {
+        if dropped() {
+            return true;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    dropped()
 }
 
 /// The profile this window and its hexd run under (`HEX_PROFILE`), if any.
