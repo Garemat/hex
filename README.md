@@ -1,3 +1,5 @@
+<img src="docs/brand/familiar.png" width="128" height="128" alt="">
+
 # hex
 
 A cross-platform terminal for running many AI agent sessions at once. Agents
