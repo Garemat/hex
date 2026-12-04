@@ -91,25 +91,8 @@ export interface OrgKit {
   projects?: Record<string, string>;
 }
 
-/** Docker's cloud sizes, smallest first. */
-export type CloudSize = "micro" | "small" | "medium" | "large" | "xl";
-export const CLOUD_SIZES: [CloudSize, string][] = [
-  ["micro", "micro · 1 vCPU, 2 GB"],
-  ["small", "small · 2 vCPU, 4 GB"],
-  ["medium", "medium · 4 vCPU, 8 GB"],
-  ["large", "large · 8 vCPU, 16 GB"],
-  ["xl", "xl · 16 vCPU, 32 GB"],
-];
-
-/** How long an idle cloud session runs before it's paused. */
-export const CLOUD_IDLE: [string, string][] = [
-  ["2", "2 minutes"],
-  ["5", "5 minutes"],
-  ["10", "10 minutes"],
-  ["15", "15 minutes"],
-  ["30", "30 minutes"],
-  ["0", "Never"],
-];
+export { CLOUD_IDLE, CLOUD_SIZES, type CloudSize } from "./settingsSchema";
+import type { CloudSize } from "./settingsSchema";
 
 /** Which tool new work starts on, by order and plan limits. */
 export interface Routing {

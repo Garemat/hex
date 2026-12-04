@@ -1233,3 +1233,28 @@ pub fn save_sandbox_notes(text: String) -> CmdResult<()> {
     };
     std::fs::write(&path, body).map_err(|e| e.to_string())
 }
+
+#[cfg(test)]
+mod registry {
+    /// The app's settings registry (settingsSchema.ts) names real keys, and
+    /// its defaults are the Rust ones, so "Changed from default" is right.
+    #[test]
+    fn the_settings_registry_matches_the_defaults() {
+        let src = include_str!("../../src/settingsSchema.ts");
+        let defaults = serde_json::to_value(super::Settings::default()).unwrap();
+        let mut seen = 0;
+        let mut key = None;
+        for line in src.lines().map(str::trim) {
+            if let Some(k) = line.strip_prefix("key: \"").and_then(|l| l.strip_suffix("\",")) {
+                key = Some(k.to_owned());
+            } else if let (Some(k), Some(d)) = (&key, line.strip_prefix("default: ")) {
+                let want: serde_json::Value = serde_json::from_str(d.trim_end_matches(',')).unwrap();
+                let got = k.split('.').fold(&defaults, |v, part| &v[part]);
+                assert_eq!(got, &want, "{k}: the registry's default isn't the Rust one");
+                seen += 1;
+                key = None;
+            }
+        }
+        assert!(seen >= 10, "read {seen} settings from the registry");
+    }
+}

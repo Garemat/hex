@@ -4,14 +4,15 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { type AgentDef, type AgentInfo, agents as agentList, loadAgents, onAgents, saveAgent } from "./agents";
-import { type AssistantSettings, CLOUD_IDLE, CLOUD_SIZES, config, DEFAULT_ROUTES, type Route, type GestureId, isLinux, isMac, type Nav, onConfigChange, type Provider, updateSettings } from "./config";
+import { type AssistantSettings, config, DEFAULT_ROUTES, type Route, type GestureId, isLinux, isMac, type Nav, onConfigChange, type Provider, updateSettings } from "./config";
 import { allEfforts, loadProviders, modelSelect, onProviders, provider as providerOf, providerLabel, providers } from "./catalog";
 import { ACTIONS, type Action, comboOf, conflicts, defaults, pretty } from "./keys";
 import { h, tilde, toast } from "./ui";
 import { limitsOf } from "./limitsfoot";
 import { customTools } from "./endpoints";
+import { changed, EXTRAS, matches, type Page, read, type Setting, SETTINGS, shown, type Value, write } from "./settingsSchema";
 
-export type Section = "appearance" | "keys" | "gestures" | "layouts" | "assistant" | "agents" | "reviews" | "sandboxes" | "tools" | "usage" | "startup";
+export type Section = Page | "changed";
 
 /** The pages, by group, each with one line saying what it's for. */
 const PAGES: { group: string; pages: [Section, string, string][] }[] = [
@@ -44,6 +45,7 @@ const PAGES: { group: string; pages: [Section, string, string][] }[] = [
 ];
 
 const BODY: Record<Section, () => HTMLElement[]> = {
+  changed: () => changedPage(),
   appearance: () => appearance(),
   keys: () => keyboard(),
   gestures: () => gestures(),
@@ -58,6 +60,8 @@ const BODY: Record<Section, () => HTMLElement[]> = {
 };
 
 let section: Section = "appearance";
+/** What's typed in the search box. */
+let query = "";
 /** The action waiting for a key press, if any. */
 let capturing: Action | null = null;
 let dialog: HTMLDialogElement | null = null;
@@ -81,6 +85,97 @@ function setRow(label: string, sub: string, ...controls: (HTMLElement | string)[
   return h("label.setrow", {}, h("span", {}, h("span", {}, label), sub ? h("span.sub.block", {}, sub) : ""), h("span.setctl", {}, ...controls));
 }
 
+/** A setting from the registry, drawn as its row. `marked`: say when it's
+ * changed, with a way back to the default (search and Changed). */
+function settingRow(def: Setting, marked = false): HTMLElement {
+  const value = read(config.settings, def.key) ?? def.default;
+  const blocked = def.when?.();
+  const why = typeof blocked === "string" ? blocked : "";
+  const set = (v: Value) => save((st) => write(st, def.key, v));
+  let control: HTMLElement;
+  if ("bool" in def.kind) {
+    const box = h("input", { type: "checkbox", "aria-label": def.label }) as HTMLInputElement;
+    box.checked = !!value;
+    box.disabled = !!why;
+    box.addEventListener("change", () => set(box.checked));
+    control = box;
+  } else if ("choice" in def.kind) {
+    control = select(String(value), def.kind.choice, def.label, (v) => set(typeof def.default === "number" ? Number(v) : v), !!why);
+  } else if ("number" in def.kind) {
+    const { min, max, unit } = def.kind.number;
+    const el = h("input.setnum", { type: "number", min, max, step: 1, value: Number(value), "aria-label": def.label }) as HTMLInputElement;
+    el.disabled = !!why;
+    el.addEventListener("change", () => {
+      const v = Math.round(Number(el.value));
+      if (Number.isFinite(v) && v >= min && v <= max) set(v);
+      else el.value = String(value);
+    });
+    control = h("span.setctl", {}, el, unit ? h("span.sub", {}, unit) : "");
+  } else {
+    const el = h("input.settext", { type: "text", value: String(value), placeholder: def.kind.text.placeholder, "aria-label": def.label, spellcheck: false, autocomplete: "off" }) as HTMLInputElement;
+    el.disabled = !!why;
+    el.addEventListener("change", () => set(el.value.trim()));
+    control = el;
+  }
+  const isChanged = marked && changed(config.settings, def);
+  const reset = h("button.set-link", { type: "button" }, `Reset to ${shown(def, def.default)}`);
+  reset.addEventListener("click", (e) => {
+    e.preventDefault();
+    set(def.default);
+  });
+  return h(
+    "label.setrow",
+    {},
+    h("span", {}, h("span", {}, def.label, isChanged ? h("span.set-changed", {}, "changed") : ""), h("span.sub.block", {}, why || def.help)),
+    h("span.setctl", {}, isChanged ? reset : "", control),
+  );
+}
+
+/** The registry's rows for one group of a page, in order. */
+function rows(page: Page, group: string): HTMLElement[] {
+  return SETTINGS.filter((d) => d.page === page && d.group === group).map((d) => settingRow(d));
+}
+
+const pageLabel = (id: Section) => (id === "changed" ? "Changed from default" : (PAGES.flatMap((g) => g.pages).find(([p]) => p === id)?.[1] ?? id));
+
+/** Settings and editors matching the search, by page. */
+function hits(q: string) {
+  const settings = SETTINGS.filter((d) => matches(q, pageLabel(d.page), d.group, d.label, d.help));
+  const extras = EXTRAS.filter((x) => matches(q, pageLabel(x.page), x.group, x.label, x.help));
+  return { settings, extras, count: (p: Page) => settings.filter((d) => d.page === p).length + extras.filter((x) => x.page === p).length };
+}
+
+function searchPage(q: string, go: (p: Section) => void): HTMLElement[] {
+  const { settings, extras } = hits(q);
+  const total = settings.length + extras.length;
+  const pages = [...new Set([...settings.map((d) => d.page), ...extras.map((x) => x.page)])];
+  const order = PAGES.flatMap((g) => g.pages.map(([id]) => id));
+  pages.sort((a, b) => order.indexOf(a) - order.indexOf(b));
+  if (!total) return [h("p.set-lead", {}, "Nothing matches. Try another word, or look through the pages on the left.")];
+  return pages.map((page) => {
+    const openPage = h("button.set-link", { type: "button" }, "Open page");
+    openPage.addEventListener("click", () => go(page));
+    const items = [
+      ...settings.filter((d) => d.page === page).map((d) => settingRow(d, true)),
+      ...extras
+        .filter((x) => x.page === page)
+        .map((x) => {
+          const b = h("button.set-jump", { type: "button" }, h("span", {}, h("span", {}, x.label), h("span.sub.block", {}, x.help)), h("span", { "aria-hidden": "true" }, "›"));
+          b.addEventListener("click", () => go(page));
+          return b;
+        }),
+    ];
+    return h("fieldset", {}, h("legend", {}, h("span.set-crumb", {}, pageLabel(page), openPage)), ...items);
+  });
+}
+
+function changedPage(): HTMLElement[] {
+  const list = SETTINGS.filter((d) => changed(config.settings, d));
+  return list.length
+    ? [h("fieldset", {}, h("legend", {}, `${list.length} changed`), ...list.map((d) => settingRow(d, true)))]
+    : [h("p.set-lead", {}, "Everything listed here is at its default. Themes, shortcuts, agents and kits have their own pages.")];
+}
+
 let version = "";
 void invoke<string>("app_build")
   .then((v) => {
@@ -101,25 +196,39 @@ export function openSettings(start?: Section) {
   const dlg = h("dialog.settings", { "aria-labelledby": "setTitle" });
   dialog = dlg;
   const nav = h("nav.set-nav", { "aria-label": "Settings pages" });
+  const search = h("input", { id: "setSearch", type: "search", placeholder: "Search settings", "aria-label": "Search settings", spellcheck: false, autocomplete: "off" }) as HTMLInputElement;
+  search.value = query;
+  const find = h("label.set-find", { for: "setSearch" }, h("span", { "aria-hidden": "true" }, "⌕"), search);
   const about = h("div.set-about");
   const page = h("div.set-page");
   const content = h("div.set-content");
 
+  const go = (id: Section) => {
+    section = id;
+    capturing = null;
+    query = "";
+    search.value = "";
+    render();
+    content.scrollTop = 0;
+  };
   const render = () => {
+    const q = query.trim();
+    const found = q ? hits(q) : null;
+    const navButton = (id: Section, label: string, count?: number) => {
+      const n = found && id !== "changed" ? found.count(id) : null;
+      const b = h(
+        `button${n === 0 ? ".dim" : ""}`,
+        { type: "button", "aria-current": !q && section === id ? "page" : "false" },
+        label,
+        n ? h("span.set-count", {}, String(n)) : count ? h("span.set-count", {}, String(count)) : "",
+      );
+      b.addEventListener("click", () => go(id));
+      return b;
+    };
+    const changedCount = SETTINGS.filter((d) => changed(config.settings, d)).length;
     nav.replaceChildren(
-      ...PAGES.flatMap(({ group, pages }) => [
-        h("span.set-ng", {}, group),
-        ...pages.map(([id, label]) => {
-          const b = h("button", { type: "button", "aria-current": section === id ? "page" : "false" }, label);
-          b.addEventListener("click", () => {
-            section = id;
-            capturing = null;
-            render();
-            content.scrollTop = 0;
-          });
-          return b;
-        }),
-      ]),
+      ...PAGES.flatMap(({ group, pages }) => [h("span.set-ng", {}, group), ...pages.map(([id, label]) => navButton(id, label))]),
+      navButton("changed", "Changed from default", changedCount),
     );
     const offline = document.body.classList.contains("offline");
     const folder = h("button.set-link", { type: "button" }, "Open the settings file");
@@ -128,10 +237,18 @@ export function openSettings(start?: Section) {
       h("span", {}, `hex${version ? ` ${version}` : ""} · hexd `, h(offline ? "span.warn" : "span.ok", {}, offline ? "● reconnecting…" : "● connected")),
       folder,
     );
-    const [, label, lead] = PAGES.flatMap((g) => g.pages).find(([id]) => id === section)!;
+    const [, label, lead] =
+      section === "changed"
+        ? [section, "Changed from default", "Settings you've changed, with a way back to each default."]
+        : PAGES.flatMap((g) => g.pages).find(([id]) => id === section)!;
     const problems = config.problems.length
       ? h("div.problems", { role: "alert" }, h("b", {}, "Problems in your config files"), ...config.problems.map((p) => h("div", {}, p)))
       : null;
+    if (found) {
+      const total = found.settings.length + found.extras.length;
+      page.replaceChildren(h("header.set-head", {}, h("h1", { id: "setTitle" }, total ? `${total} ${total === 1 ? "match" : "matches"} for “${q}”` : `No matches for “${q}”`), total ? h("p.set-lead", {}, "Change them here, or open their page.") : ""), ...searchPage(q, go));
+      return;
+    }
     page.replaceChildren(h("header.set-head", {}, h("h1", { id: "setTitle" }, label), h("p.set-lead", {}, lead)), ...[problems, ...BODY[section]()].filter((x): x is HTMLElement => !!x));
   };
   rerender = render;
@@ -139,9 +256,30 @@ export function openSettings(start?: Section) {
   const close = h("button.set-close", { type: "button", "aria-label": "Close settings" }, "×");
   close.addEventListener("click", () => dlg.close());
   content.append(h("div.set-closer", {}, close, h("span", { "aria-hidden": "true" }, "ESC")), page);
-  dlg.append(h("div.set-side", {}, nav, about), content);
+  dlg.append(h("div.set-side", {}, find, nav, about), content);
+  search.addEventListener("input", () => {
+    query = search.value;
+    render();
+    content.scrollTop = 0;
+  });
+  search.addEventListener("keydown", (e) => {
+    // Esc clears the search first, then closes Settings.
+    if (e.key === "Escape" && search.value) {
+      e.preventDefault();
+      e.stopPropagation();
+      query = "";
+      search.value = "";
+      render();
+    }
+  });
   dlg.addEventListener("keydown", (e) => {
     e.stopPropagation();
+    if (!capturing && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f") {
+      e.preventDefault();
+      search.focus();
+      search.select();
+      return;
+    }
     if (!capturing) return;
     e.preventDefault();
     if (e.key === "Escape") {
@@ -707,10 +845,6 @@ function assistant(): HTMLElement[] {
   );
   const agentTool = a.tool || defaultTool();
 
-  const confirm = h("input", { type: "checkbox", "aria-label": "Ask before acting" }) as HTMLInputElement;
-  confirm.checked = a.confirm !== "never";
-  confirm.addEventListener("change", () => set((x) => (x.confirm = confirm.checked ? "always" : "never")));
-  const workFolder = text(a.work_folder, "New projects go in", "~/hex/work", null, (v) => set((x) => (x.work_folder = v)));
 
   const result = h("div.preview", { "aria-live": "polite" });
   const test = h("button.btn", { type: "button" }, "Test");
@@ -762,13 +896,7 @@ function assistant(): HTMLElement[] {
       "fieldset",
       {},
       h("legend", {}, "Actions"),
-      h(
-        "label.setrow",
-        {},
-        h("span", {}, h("span", {}, "Ask before acting"), h("span.sub.block", {}, "The assistant, and MCP clients using hex's tools, can start sessions and send messages to them. With this on, each action waits for you to allow it.")),
-        confirm,
-      ),
-      row("New projects go in", "Folder for new work the assistant starts. Each project gets its own git folder.", workFolder),
+      ...rows("assistant", "Actions"),
     ),
     routing(),
   ];
@@ -822,14 +950,8 @@ function agentsSection(): HTMLElement[] {
 }
 
 function reviews(): HTMLElement[] {
-  const sp = config.settings.planning.second_pass;
-  const setPass = (change: (p: typeof sp) => void) => save((s) => change(s.planning.second_pass));
-  const passWhen = select(sp.when, [["ask", "Ask each time"], ["always", "Always"], ["never", "Never"]], "When", (v) => setPass((p) => (p.when = v)));
-  const passMode = select(sp.mode, [["review", "Review the plan"], ["independent", "Plan independently"]], "How", (v) => setPass((p) => (p.mode = v)));
-
   const vf = config.settings.build.verify;
   const setVerify = (change: (v: typeof vf) => void) => save((s) => change(s.build.verify));
-  const verifyWhen = select(vf.when, [["ask", "Ask each time"], ["always", "Always"], ["never", "Never"]], "When", (v) => setVerify((x) => (x.when = v)));
   const fixBoxes = (["blocker", "suggestion", "nitpick"] as const).map((tag) => {
     const box = h("input", { type: "checkbox", "aria-label": `Fix ${tag}s` }) as HTMLInputElement;
     box.checked = vf.fix.includes(tag);
@@ -844,15 +966,14 @@ function reviews(): HTMLElement[] {
       {},
       h("legend", {}, "Second opinion on plans"),
       h("div.preview", {}, "When a planning team saves a plan, the second-opinion agent (under Agents) looks it over to catch what one model misses: by default on the other provider, read-only, on your own login, once per plan revision. It uses a lot of tokens on that provider's plan."),
-      setRow("When", "Ask puts a box on the start card, so you decide per piece of work", passWhen),
-      setRow("How", "A review is cheaper; an independent plan catches more, at about twice the tokens", passMode),
+      ...rows("reviews", "Second opinion on plans"),
     ),
     h(
       "fieldset",
       {},
       h("legend", {}, "Verify builds"),
       h("div.preview", {}, "When a builder finishes, the verifier agent checks the work against the plan, read-only, and tags each finding as a blocker, suggestion or nitpick. The ones you tick here go straight back to the builder to fix."),
-      setRow("When", "Ask puts a box on the Build button's card", verifyWhen),
+      ...rows("reviews", "Verify builds"),
       h("div.setrow", {}, h("span", {}, h("span", {}, "Send to the builder"), h("span.sub.block", {}, "Findings left unticked stay in VERIFY.md for you")), h("span.setctl", {}, ...fixBoxes)),
     ),
   ];
@@ -918,16 +1039,7 @@ function sandboxes(): HTMLElement[] {
       "fieldset",
       {},
       h("legend", {}, "Docker cloud"),
-      setRow(
-        "Size",
-        "What a cloud session starts at, unless its spell or the cast dialog picks another. Billed per second by size while it runs",
-        select(config.settings.sandbox?.cloud_size ?? "small", CLOUD_SIZES, "Docker cloud size", (v) => save((s) => (s.sandbox = { ...s.sandbox, cloud_size: v }))),
-      ),
-      setRow(
-        "Pause when idle",
-        "Stops its sandbox, so it isn't billed; your next key starts it again and carries on. The prompt cache isn't touched",
-        select(String(config.settings.sandbox?.cloud_idle_minutes ?? 5), CLOUD_IDLE, "Pause an idle cloud session after", (v) => save((s) => (s.sandbox = { ...s.sandbox, cloud_idle_minutes: Number(v) }))),
-      ),
+      ...rows("sandboxes", "Docker cloud"),
     ),
   ];
 }
@@ -1088,28 +1200,13 @@ function newAgentForm(): HTMLElement {
 
 function usage(): HTMLElement[] {
   const u = config.settings.usage;
-  const footer = select(
-    u.footer,
-    [
-      ["tokens", "Token totals"],
-      ["cost", "Cost at API prices"],
-      ["off", "Off"],
-    ],
-    "Sidebar usage line",
-    (v) => save((s) => (s.usage.footer = v)),
-  );
   const custom = Object.keys(u.context_windows).length + Object.keys(u.prices).length;
   return [
     h(
       "fieldset",
       {},
       h("legend", {}, "Usage"),
-      h(
-        "label.setrow",
-        {},
-        h("span", {}, h("span", {}, "Sidebar usage line"), h("span.sub.block", {}, "Adds up every Claude conversation open in hex. Token totals suit a subscription; cost suits an API key.")),
-        footer,
-      ),
+      ...rows("usage", "Usage"),
       h(
         "div.preview",
         {},
@@ -1122,31 +1219,12 @@ function usage(): HTMLElement[] {
         {},
         '[usage.context_windows]\n"my-local-model" = 32000\n\n[usage.prices."claude-opus-5-5"]   # $ per million tokens\ninput = 4\noutput = 20\ncache_read = 0.2            # optional; writes default to 1.25x / 2x input',
       ),
-      limitsToggle(u.limits),
     ),
   ];
 }
 
-function limitsToggle(on: boolean): HTMLElement {
-  const box = h("input", { type: "checkbox", id: "set-limits" });
-  box.checked = on;
-  box.addEventListener("change", () => save((s) => (s.usage.limits = box.checked)));
-  return h(
-    "label.setrow",
-    {},
-    h("span", {}, h("span", {}, "Plan limits in the sidebar"), h("span.sub.block", {}, "How much of each tool's 5 hour and weekly limits you've used, read with the tool's own usage command. Click a row to check now.")),
-    box,
-  );
-}
-
 function gestures(): HTMLElement[] {
   const g = config.settings.gestures;
-  const toggle = (label: string, on: boolean, set: (v: boolean) => void, sub: string) => {
-    const box = h("input", { type: "checkbox" });
-    box.checked = on;
-    box.addEventListener("change", () => set(box.checked));
-    return h("label.setrow", {}, h("span", {}, h("span", {}, label), h("span.sub.block", {}, sub)), box);
-  };
   const distance = h("input", { type: "range", min: 60, max: 320, step: 10, value: g.swipe_distance, "aria-label": "Swipe distance" });
   const distanceValue = h("span.mono", {}, `${g.swipe_distance}px`);
   let timer: number | undefined;
@@ -1168,16 +1246,6 @@ function gestures(): HTMLElement[] {
       ),
       h("label.setrow", {}, h("span", {}, h("span", {}, "Swipe distance "), distanceValue, h("span.sub.block", {}, "How far to swipe with two fingers before it switches")), distance),
     ),
-    h(
-      "fieldset",
-      {},
-      h("legend", {}, "Links"),
-      toggle(
-        `Hold ${isMac ? "Cmd" : "Ctrl"} to open links`,
-        config.settings.links.require_modifier,
-        (v) => save((s) => (s.links.require_modifier = v)),
-        "Off: a plain click opens links and files in the terminal",
-      ),
-    ),
+    h("fieldset", {}, h("legend", {}, "Links"), ...rows("gestures", "Links")),
   ];
 }

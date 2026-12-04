@@ -35,6 +35,13 @@ Where they disagree, the choice made for hex is said below.
 
 ## Settings: structure
 
+Settings is its own screen over the whole window, opened from the cog
+at the bottom of the sidebar (its dot shows whether hexd is connected)
+or `Ctrl+,`. Pages are listed on the left, with search above them and
+hex's version and hexd's connection below; the open page is a readable
+column on the right, its groups drawn as cards. A round × with "ESC"
+under it closes it; Esc clears the search first.
+
 Three levels at most: **page → group → row**.
 
 | Group | Pages |
@@ -62,7 +69,9 @@ with a reset button.
 
 ## Settings: the registry
 
-Each simple setting is one entry in `app/src/settingsSchema.ts`:
+Each simple setting is one entry in `SETTINGS` in
+`app/src/settingsSchema.ts`; the hand-built editors are listed in its
+`EXTRAS` so search finds them too:
 
 ```ts
 {
@@ -87,8 +96,9 @@ Each simple setting is one entry in `app/src/settingsSchema.ts`:
 - `help` is one line. Longer explanations go behind a **Learn more**
   link to the docs (VS Code: no long descriptions; link the docs).
 - The Rust settings structs keep their doc comments; the registry's
-  `help` is the user-facing line. A test checks every registry key
-  exists in the Rust `Settings` struct, so a key can't drift.
+  `help` is the user-facing line. A test in the app's `config.rs`
+  checks every registry key and default against the Rust `Settings`
+  defaults, so neither can drift.
 
 ### Row patterns
 
@@ -138,9 +148,9 @@ Only where rows can't express it, each written once:
 
 ## Contrast
 
-Small grey text uses `--faint: #8d8e94` (was `#66676d`, which fails
-4.5:1 on the panel colour). Labels in `--muted`. Don't go lower for
-text people must read.
+Small grey text uses `--faint`, set in each theme to reach 4.5:1 on
+its panel colour (Graphite: `#828389`, was `#66676d` at 3:1). Labels
+in `--muted`. Don't go lower for text people must read.
 
 ## The cast dialog
 

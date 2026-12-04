@@ -418,6 +418,17 @@ dialog.settings::backdrop { background: var(--win); }
 .set-page fieldset > legend + :last-child { border-radius: 10px; }
 .set-page fieldset > .preview { font: 400 12px/1.5 var(--ui); color: var(--muted); }
 .set-page .setrow { padding: 10px 16px; }
+.set-find { margin: 18px 14px 0; display: flex; align-items: center; gap: 8px; padding: 5px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--win); color: var(--faint); }
+.set-find:focus-within { border-color: var(--accent); }
+.set-find input { flex: 1; min-width: 0; border: none; background: none; outline: none; color: var(--fg); }
+.set-nav button { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.set-nav button.dim { color: var(--faint); opacity: .6; }
+.set-count { font: 400 11px var(--mono); color: var(--faint); }
+.set-changed { margin-left: 8px; font: 500 11px var(--ui); color: var(--working); }
+.set-crumb { display: inline-flex; gap: 12px; align-items: baseline; }
+.set-crumb .set-link { text-transform: none; letter-spacing: 0; font-weight: 400; }
+.set-jump { display: flex; justify-content: space-between; align-items: center; gap: 12px; width: 100%; text-align: left; color: var(--fg); background: var(--panel); cursor: pointer; font: inherit; }
+.set-jump:hover { background: var(--hover-2); }
 .set-stack { display: flex; flex-direction: column; gap: 8px; }
 .set-under { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
 .themes { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 10px; }
