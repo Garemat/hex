@@ -1817,6 +1817,8 @@ mod tests {
         }
     }
 
+    // Mount specs are unix paths; sandboxes don't run on Windows.
+    #[cfg(unix)]
     #[test]
     fn git_configuration_is_covered_and_hooks_are_empty() {
         let t = tempfile::tempdir().unwrap();
