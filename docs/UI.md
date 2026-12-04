@@ -168,13 +168,19 @@ tabs they belong to.
 
 **Branches: work starts on the main clone; the worktree comes when the
 work is known.**
-- **Cast** defaults to Main clone. A new worktree is still one key
-  away for when you know the branch already.
+- **Cast** defaults to Main clone. A new worktree, with its branch
+  name box, is still one key away (`Ctrl+N`) for when you know the
+  branch already.
 - **Plan it first** on the main clone is the usual path for real work.
-  When you press **Build**, hex creates the worktree: a branch named
-  from the plan's title (`feat/<slug>`, editable on the Build card),
-  `PLAN.md` copied in, and the builder started there, on the planner's
-  runtime. *(To build: today Build uses the plan's own folder.)*
+  When you press **Build**, hex creates the worktree: `PLAN.md` copied
+  in, and the builder started there, on the planner's runtime. *(To
+  build: today Build uses the plan's own folder.)*
+- **The branch name** is a text field on the Build card, filled in as
+  `<type>/<slug of the plan's title>` and editable before you confirm.
+  The type is the plan's `kind`, which the planner gives when it saves
+  the plan: one of the commit types (feat, fix, docs, chore, refactor,
+  perf, test, ci, build, style); `feat` when it doesn't say. Checked
+  against the same branch rules as the cast dialog.
 - **The assistant** already creates the worktree when it starts work.
 - **Docker cloud** always works on a branch: New branch or Existing
   branch, no Main clone.
