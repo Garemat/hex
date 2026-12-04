@@ -1,9 +1,11 @@
 name: Release
 
 # A merge into main whose version (Cargo.toml, app/package.json,
-# tauri.conf.json) has no release yet builds installers for every platform,
-# tags the merge v<version> and publishes the release once all three built.
-# Merges that don't change the version release nothing.
+# tauri.conf.json) has no release yet builds the Linux and Windows
+# installers, tags the merge v<version> and publishes the release once both
+# built. macOS follows in release-macos.yml, so a wait for one of GitHub's
+# Macs never holds a release up. Merges that don't change the version
+# release nothing.
 on:
   push:
     branches: [main]
@@ -58,7 +60,6 @@ jobs:
       matrix:
         include:
           - { name: Linux (AppImage, deb, rpm), os: ubuntu-22.04 }
-          - { name: macOS (Apple silicon), os: macos-latest }
           - { name: Windows (msi, exe), os: windows-latest }
     steps:
       - uses: actions/checkout@v4
@@ -105,6 +106,7 @@ jobs:
           releaseCommitish: ${{ github.sha }}
           releaseBody: |
             Installers for Linux (AppImage, deb, rpm), macOS (Apple silicon) and Windows.
+            The macOS installer is added when GitHub has a Mac free, usually within the hour.
             These builds are not code-signed yet, so macOS and Windows will warn before the first launch.
           releaseDraft: true
           prerelease: false
@@ -117,3 +119,10 @@ jobs:
       - env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: gh release edit "v${{ needs.version.outputs.version }}" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+
+  macos:
+    name: macOS
+    needs: [version, publish]
+    uses: ./.github/workflows/release-macos.yml
+    with:
+      tag: v${{ needs.version.outputs.version }}

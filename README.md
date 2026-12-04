@@ -17,7 +17,14 @@ of the tools you already use.
 
 ## Install
 
-Download an installer from [Releases](https://github.com/Garemat/hex/releases):
+With [Homebrew](https://brew.sh), on macOS (Apple silicon) or Linux
+(x86_64); `brew upgrade` then keeps hex up to date:
+
+```sh
+brew install --cask garemat/tap/hex
+```
+
+Or download an installer from [Releases](https://github.com/Garemat/hex/releases):
 
 - **Linux:** the AppImage runs anywhere, including immutable distros like
   Bazzite or Silverblue (`chmod +x hex_*.AppImage`, then run it). There are
@@ -103,10 +110,12 @@ builds `hexd`, `hex-hook` and `hex-git` in release mode, bundles them inside
 the app, and writes installers for the current platform to
 `target/release/bundle/`. A merge into `main` that raises the version
 (`Cargo.toml`, `app/package.json` and `tauri.conf.json`, kept equal) does the
-same for every platform in GitHub Actions (`.github/workflows/release.yml`:
-Linux AppImage, deb and rpm; macOS on Apple silicon; Windows msi and exe),
-tags the merge `v<version>` and publishes the release once all three have
-built. Merges that leave the version alone release nothing. The builds
+same in GitHub Actions: `.github/workflows/release.yml` builds Linux
+(AppImage, deb, rpm) and Windows (msi, exe), tags the merge `v<version>` and
+publishes the release once both have built; `release-macos.yml` then adds
+the macOS (Apple silicon) installer, retrying every six hours if GitHub had
+no Mac free. The Homebrew tap (Garemat/homebrew-tap) follows each release
+within the hour. Merges that leave the version alone release nothing. The builds
 aren't code-signed yet.
 
 ## Tracking agent state
