@@ -1628,6 +1628,7 @@ fn write_instructions(sbx: &Path, plan: &Plan, cloud: bool) {
 
 /// Become `sbx exec` for the agent.
 fn exec_agent(sbx: &Path, plan: &Plan) -> i32 {
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut cmd = agent_cmd(sbx, plan, false, (plan.cols, plan.rows), &plan.argv);
     #[cfg(unix)]
     {

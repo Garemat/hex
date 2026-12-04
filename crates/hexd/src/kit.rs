@@ -233,6 +233,9 @@ fn stage_from(source: &Path, into: &Path, personal: bool) -> anyhow::Result<Kit>
             std::fs::create_dir_all(parent)?;
         }
         std::fs::write(&path, bytes)?;
+        // Windows has no executable bit to keep.
+        #[cfg(not(unix))]
+        let _ = exec;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
