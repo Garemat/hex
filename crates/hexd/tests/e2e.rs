@@ -2840,6 +2840,8 @@ async fn work_and_sessions_can_be_removed() {
 /// socket, no GitHub token, the endpoint key only in sbx's store), its
 /// terminal has a size, and its sandbox stops when it ends and goes when
 /// it's removed. Teams stay on this machine.
+// Sandboxes are Linux-only in hex for now.
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn a_session_runs_in_its_own_sandbox() {
     let d = start().await;
@@ -3279,6 +3281,8 @@ async fn a_session_runs_in_its_own_sandbox() {
 /// A project's sandbox kit (docs/KITS.md): asked about before its first
 /// use and whenever it changes, then built in sbx's builder sandbox and
 /// layered over the agent's kit.
+// Sandboxes are Linux-only in hex for now.
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn a_project_kit_is_approved_then_used() {
     let d = start().await;
@@ -3415,6 +3419,8 @@ async fn a_project_kit_is_approved_then_used() {
 /// The developer's own kits (docs/KITS.md): for the folders settings
 /// name, asked about with the project's on one card, and layered between
 /// the agent's kit and the project's, commands and all.
+// Sandboxes are Linux-only in hex for now.
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn own_kits_go_beneath_the_project_kit_where_wanted() {
     let d = start().await;
@@ -3587,6 +3593,8 @@ async fn a_folders_sandbox_kits_are_listed() {
 /// The org's kit (docs/KITS.md, Phase 2): pinned and signed, checked with
 /// sbx, asked about with the project's on one card, and layered beneath
 /// it; a project can opt out, and an unsigned one stops the session.
+// Sandboxes are Linux-only in hex for now.
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn the_org_kit_is_checked_and_layered_beneath_the_project_kit() {
     let d = start().await;
@@ -3739,6 +3747,8 @@ async fn the_org_kit_is_checked_and_layered_beneath_the_project_kit() {
 
 /// A plan made in a sandbox is built in one: the builder runs where its
 /// planner did, with its own registered tools server.
+// Sandboxes are Linux-only in hex for now.
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn a_sandboxed_plan_is_built_in_a_sandbox() {
     let d = start().await;

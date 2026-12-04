@@ -1256,7 +1256,10 @@ mod registry {
                 let got = k.split('.').fold(&defaults, |v, part| &v[part]);
                 // Left out of the file while empty (skip_serializing_if).
                 let empty = got.is_null() && want == serde_json::json!("");
-                assert!(empty || got == &want, "{k}: the registry's default {want} isn't the Rust one, {got}");
+                assert!(
+                    empty || got == &want,
+                    "{k}: the registry's default {want} isn't the Rust one, {got}"
+                );
                 seen += 1;
                 key = None;
             }

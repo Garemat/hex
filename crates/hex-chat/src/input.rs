@@ -9,6 +9,8 @@ use tokio::sync::mpsc;
 
 enum Key {
     Line(String),
+    // Only the unix key reader sends it (Esc while busy).
+    #[cfg_attr(not(unix), allow(dead_code))]
     Stop,
 }
 
