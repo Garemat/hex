@@ -26,6 +26,12 @@ brew trust garemat/tap    # Homebrew 7 asks you to trust a tap before using it
 brew install --cask hex
 ```
 
+On Windows, with winget (once hex is accepted into winget's catalogue):
+
+```sh
+winget install Garemat.hex
+```
+
 Or download an installer from [Releases](https://github.com/Garemat/hex/releases):
 
 - **Linux:** the AppImage runs anywhere, including immutable distros like
