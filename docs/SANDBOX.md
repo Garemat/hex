@@ -519,8 +519,8 @@ Differences from the design, found while building:
   over the file stops the kit starting (it writes the file at creation),
   so `hexd sandbox-run` writes hex's short page there after start, each
   launch (the kit doesn't write it again). The adapter names the file
-  (`guest_instructions`); `sandbox.md` in hex's config folder replaces
-  the text.
+  (`guest_instructions`); `sandbox.md` in hex's config folder is added
+  after hex's text (since 2026-12-04; it used to replace it).
 - **Sign-in.** sbx keeps Claude's OAuth globally after one `/login`
   inside a sandbox (checked: a fresh sandbox answered without asking).
   Codex's own `/login` stays in that sandbox; `sbx secret set openai

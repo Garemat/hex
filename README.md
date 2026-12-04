@@ -395,7 +395,9 @@ Design and reasons: docs/SANDBOX.md.
   sandbox can't reach yet.
 - Docker's kits give Claude Code and Codex about 20 KB of instructions,
   read every turn (much of it about pushing from inside). hex writes a
-  short page in their place; put your own in `~/.config/hex/sandbox.md`.
+  short page in their place. Rules of your own for every sandboxed session
+  (commit conventions, say) go in `~/.config/hex/sandbox.md`, added after
+  hex's page.
 - **Docker cloud** (a Docker Agentic Platform account; billed per second
   while it runs): the session runs in a cloud sandbox that shares
   nothing with your machine. Its branch goes in as a git bundle (not

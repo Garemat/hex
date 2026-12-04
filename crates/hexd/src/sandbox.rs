@@ -31,7 +31,7 @@ pub const ENV_KEY: &str = "HEX_SANDBOX_KEY";
 pub const ENV_SANDBOX: &str = "HEX_SANDBOX";
 /// What an agent in a sandbox is told, in place of the ~20 KB Docker's kits
 /// add to every turn (much of it about pushing from inside, which hex
-/// doesn't do). `sandbox.md` in hex's config folder replaces it.
+/// doesn't do). `sandbox.md` in hex's config folder is added after it.
 const INSTRUCTIONS: &str = "\
 # In a Docker sandbox
 
@@ -51,13 +51,19 @@ here, and there's no need to mention it.
 - The repo's git config and hooks are read-only here.
 ";
 
-/// hex's instructions for agents in sandboxes: `sandbox.md` in hex's
-/// config folder, else its own.
+/// hex's instructions for agents in sandboxes, then the developer's own
+/// (`sandbox.md` in hex's config folder), so hex's stay current.
 fn instructions() -> String {
-    crate::spells::config_path()
-        .and_then(|p| std::fs::read_to_string(p.with_file_name("sandbox.md")).ok())
-        .filter(|t| !t.trim().is_empty())
-        .unwrap_or_else(|| INSTRUCTIONS.to_owned())
+    let own = crate::spells::config_path()
+        .and_then(|p| std::fs::read_to_string(p.with_file_name("sandbox.md")).ok());
+    with_own(own.as_deref())
+}
+
+fn with_own(own: Option<&str>) -> String {
+    match own.map(str::trim).filter(|t| !t.is_empty()) {
+        Some(own) => format!("{INSTRUCTIONS}\n{own}\n"),
+        None => INSTRUCTIONS.to_owned(),
+    }
 }
 
 /// sbx's MCP gateway, as a sandbox reaches it: the MCP servers registered
@@ -1767,6 +1773,15 @@ mod tests {
         assert_eq!(resumed_argv(&plan, ""), plan.argv);
         plan.resume_args = None;
         assert_eq!(resumed_argv(&plan, "abc"), plan.argv);
+    }
+
+    #[test]
+    fn your_sandbox_rules_come_after_hex_s() {
+        assert_eq!(with_own(None), INSTRUCTIONS);
+        assert_eq!(with_own(Some("  \n")), INSTRUCTIONS);
+        let text = with_own(Some("## Commits\n\nUse Conventional Commits.\n"));
+        assert!(text.starts_with(INSTRUCTIONS));
+        assert!(text.ends_with("## Commits\n\nUse Conventional Commits.\n"));
     }
 
     #[test]
