@@ -1245,10 +1245,14 @@ mod registry {
         let mut seen = 0;
         let mut key = None;
         for line in src.lines().map(str::trim) {
-            if let Some(k) = line.strip_prefix("key: \"").and_then(|l| l.strip_suffix("\",")) {
+            if let Some(k) = line
+                .strip_prefix("key: \"")
+                .and_then(|l| l.strip_suffix("\","))
+            {
                 key = Some(k.to_owned());
             } else if let (Some(k), Some(d)) = (&key, line.strip_prefix("default: ")) {
-                let want: serde_json::Value = serde_json::from_str(d.trim_end_matches(',')).unwrap();
+                let want: serde_json::Value =
+                    serde_json::from_str(d.trim_end_matches(',')).unwrap();
                 let got = k.split('.').fold(&defaults, |v, part| &v[part]);
                 assert_eq!(got, &want, "{k}: the registry's default isn't the Rust one");
                 seen += 1;

@@ -9,6 +9,7 @@ import { addedRanges, describeEdit } from "./diff";
 import { renderMarkdown } from "./markdown";
 import type { PaneNode, PlanRevision, SessionInfo } from "./protocol";
 import { basename, fmtDuration, h, sessionLabel, tilde, toast } from "./ui";
+import { buildBranch } from "./buildbranch";
 
 interface DocState {
   path: string;
@@ -98,6 +99,9 @@ async function view(st: DocState, n: number) {
 /** Start a builder from the plan revision on screen, below this pane. */
 async function build(app: App, st: DocState, pane: string, planSession: SessionInfo | undefined) {
   const revision = st.viewing?.n ?? st.revision;
+  // On the main clone, the build gets a branch of its own.
+  const branch = await buildBranch(folderOf(st.path));
+  if (branch === null) return;
   st.busy = true;
   rerender(st.path);
   try {
@@ -105,6 +109,7 @@ async function build(app: App, st: DocState, pane: string, planSession: SessionI
       folder: folderOf(st.path),
       revision,
       spell: planSession?.spell ?? null,
+      branch: branch ?? null,
     });
     app.sessions.set(s.id, s);
     app.place(s.id, pane, "bottom");

@@ -420,11 +420,27 @@ impl Daemon {
                 if plan.is_empty() {
                     return Err("the plan is empty".into());
                 }
+                let kind = match input["kind"].as_str().map(str::trim) {
+                    None | Some("") => None,
+                    Some(k) if hex_protocol::PLAN_KINDS.contains(&k) => Some(k.to_owned()),
+                    Some(k) => {
+                        return Err(format!(
+                            "kind {k:?} isn't one of {}",
+                            hex_protocol::PLAN_KINDS.join(", ")
+                        ));
+                    }
+                };
                 let path = folder.join("PLAN.md");
-                let revision = tokio::task::spawn_blocking(move || plans::save(&folder, &plan))
-                    .await
-                    .map_err(|e| e.to_string())?
-                    .map_err(|e| format!("couldn't save the plan: {e:#}"))?;
+                let revision = tokio::task::spawn_blocking(move || {
+                    let n = plans::save(&folder, &plan)?;
+                    if let Some(k) = kind {
+                        plans::save_kind(&folder, n, &k)?;
+                    }
+                    anyhow::Ok(n)
+                })
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| format!("couldn't save the plan: {e:#}"))?;
                 if let Some(work) = self.works.of_session(from) {
                     let title = std::fs::read_to_string(&path)
                         .ok()
@@ -711,6 +727,7 @@ impl Daemon {
                         Some(spell),
                         team,
                         picked.get("verify").copied(),
+                        None,
                     )
                     .await?;
                 self.publish(DaemonMsg::ShowSession { session: info.id });
@@ -861,6 +878,7 @@ impl Daemon {
         id: &str,
         verify: Option<bool>,
         spell: Option<String>,
+        branch: Option<String>,
     ) -> Result<SessionInfo, String> {
         use hex_protocol::Stage;
         let work = self.works.get(id).ok_or("that piece of work isn't known")?;
@@ -884,7 +902,7 @@ impl Daemon {
                 .and_then(|p| self.session(&p))
                 .map(|s| s.info().spell)
         });
-        self.build_from_plan(work.folder.clone(), None, spell, None, verify)
+        self.build_from_plan(work.folder.clone(), None, spell, None, verify, branch)
             .await
     }
 
@@ -914,8 +932,59 @@ impl Daemon {
         spell: Option<String>,
         team: Option<String>,
         verify: Option<bool>,
+        branch: Option<String>,
     ) -> Result<SessionInfo, String> {
         let (n, text) = Self::plan_for_build(&folder, revision)?;
+        // The piece of work this plan belongs to: the builder runs where its
+        // planner did (a sandboxed plan is built in a sandbox).
+        let real = dunce::canonicalize(&folder).unwrap_or_else(|_| folder.clone());
+        let work = self.works.all().into_iter().rev().find(|w| {
+            !matches!(
+                w.stage,
+                hex_protocol::Stage::Building | hex_protocol::Stage::Done
+            ) && dunce::canonicalize(&w.folder).unwrap_or_else(|_| w.folder.clone()) == real
+        });
+        let runtime = work
+            .as_ref()
+            .and_then(|w| w.planner)
+            .and_then(|p| self.session(&p))
+            .map_or_else(Default::default, |p| p.info().runtime());
+        // A plan made on the main clone is built on a branch of its own:
+        // a new worktree, with the plan (and its kind) as its first revision.
+        let (folder, n) = match branch
+            .map(|b| b.trim().to_owned())
+            .filter(|b| !b.is_empty())
+        {
+            None => (folder, n),
+            Some(branch) => {
+                let (from, plan, kind) = (folder.clone(), text.clone(), plans::kind(&folder, n));
+                let moved = tokio::task::spawn_blocking(move || {
+                    let wt = crate::repo::create_worktree(&from, &branch, true)?;
+                    let first = plans::save(&wt, &plan)?;
+                    if let Some(k) = kind {
+                        plans::save_kind(&wt, first, &k)?;
+                    }
+                    anyhow::Ok((wt, first))
+                })
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| format!("couldn't make the build's worktree: {e:#}"))?;
+                if let Some(w) = &work {
+                    let to = moved.0.clone();
+                    self.update_work(
+                        &w.id,
+                        Some((
+                            "moved_to_worktree",
+                            None,
+                            serde_json::json!({"folder": to, "revision": n}),
+                        )),
+                        |w| w.folder = to,
+                    );
+                }
+                moved
+            }
+        };
+        let work = work.and_then(|w| self.works.get(&w.id));
         let current = std::fs::read_to_string(folder.join("PLAN.md")).unwrap_or_default();
         let (built_from, note) = if current.trim_end() == text.trim_end() {
             (n, String::new())
@@ -946,20 +1015,6 @@ impl Daemon {
             let program = self.spells().get(&spell).and_then(|s| s.tool_id());
             crate::teams::supports(program).then(|| "build".to_owned())
         });
-        // The piece of work this plan belongs to: the builder runs where its
-        // planner did (a sandboxed plan is built in a sandbox).
-        let real = dunce::canonicalize(&folder).unwrap_or_else(|_| folder.clone());
-        let work = self.works.all().into_iter().rev().find(|w| {
-            !matches!(
-                w.stage,
-                hex_protocol::Stage::Building | hex_protocol::Stage::Done
-            ) && dunce::canonicalize(&w.folder).unwrap_or_else(|_| w.folder.clone()) == real
-        });
-        let runtime = work
-            .as_ref()
-            .and_then(|w| w.planner)
-            .and_then(|p| self.session(&p))
-            .map_or_else(Default::default, |p| p.info().runtime());
         let builder = self.spawn_session(SpawnRequest {
             spell,
             cwd: Some(folder.clone()),

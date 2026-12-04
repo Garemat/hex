@@ -294,6 +294,8 @@ export interface PlanRevision {
   saved_ms: number;
   title: string;
   reviewed: boolean;
+  /** What kind of change it plans, as its planner said (feat, fix…). */
+  kind?: string | null;
 }
 
 /** Background work (a second opinion), for a card. */

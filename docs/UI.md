@@ -183,8 +183,7 @@ work is known.**
   branch already.
 - **Plan it first** on the main clone is the usual path for real work.
   When you press **Build**, hex creates the worktree: `PLAN.md` copied
-  in, and the builder started there, on the planner's runtime. *(To
-  build: today Build uses the plan's own folder.)*
+  in, and the builder started there, on the planner's runtime.
 - **The branch name** is a text field on the Build card, filled in as
   `<type>/<slug of the plan's title>` and editable before you confirm.
   The type is the plan's `kind`, which the planner gives when it saves
@@ -202,11 +201,20 @@ the spells from the installed tools, and what each tab offers from
 what that runtime supports. A new runtime or tool adds entries, not
 markup.
 
-## Order of work
+## As built (2026-12-04)
 
-1. Registry, renderer, row and list patterns; move Settings onto them
-   page by page, starting with the new Sandboxes page (with the
-   `sandbox.md` text box).
-2. Search and the Changed filter.
-3. Cast dialog: tabs, project picker, keyboard flow, Plan it first.
-4. Build creates the worktree from the plan.
+1. Settings as its own screen, from the sidebar's cog; Agents split
+   into Agents, Reviews and Sandboxes; `sandbox.md` editable there.
+2. The registry (`settingsSchema.ts`), search, and Changed from default.
+   Pages still drawn by hand move onto the registry as they're touched.
+3. The cast dialog: tabs, project picker, keyboard flow, Plan it first.
+4. Build makes the worktree: `save_plan` takes a `kind`; on the main
+   clone both Build buttons ask for the branch (`buildbranch.ts`), and
+   hexd creates the worktree, saves the plan there, moves the piece of
+   work over and starts the builder on the planner's runtime
+   (e2e: `a_plan_on_the_main_clone_is_built_on_a_new_branch`).
+
+Not yet: the assistant's own build tool still builds in the plan's
+folder; the list pattern isn't shared yet (kits, agents, routing each
+draw their own); the "In the sandbox" kits box on the cast dialog's
+sandbox tab.

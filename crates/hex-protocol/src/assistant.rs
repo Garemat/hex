@@ -37,7 +37,10 @@ pub fn team_specs() -> Vec<ToolSpec> {
             description: "Save the plan for this session's work. hex writes it to PLAN.md in the session's folder (it works even when your own workspace is read-only) and keeps each revision, so the next session (a builder) can start from it. Send the whole plan each time: goal, decisions and why, steps, risks, open questions. Then point to PLAN.md instead of repeating it.",
             schema: json!({
                 "type": "object",
-                "properties": {"plan": {"type": "string", "description": "The full plan, in markdown."}},
+                "properties": {
+                    "plan": {"type": "string", "description": "The full plan, in markdown."},
+                    "kind": {"type": "string", "enum": crate::PLAN_KINDS, "description": "What kind of change it is, as in Conventional Commits (feat for something new, fix for a bug, refactor, docs, chore…). The branch it's built on is named from this and the plan's title."},
+                },
                 "required": ["plan"],
             }),
         },

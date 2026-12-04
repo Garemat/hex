@@ -415,6 +415,7 @@ impl DaemonClient {
         folder: PathBuf,
         revision: Option<u32>,
         spell: Option<String>,
+        branch: Option<String>,
     ) -> Result<SessionInfo, String> {
         match self
             .request(Duration::from_secs(30), |req| ClientMsg::BuildFromPlan {
@@ -423,6 +424,7 @@ impl DaemonClient {
                 revision,
                 spell,
                 team: None,
+                branch,
             })
             .await?
         {
@@ -437,6 +439,7 @@ impl DaemonClient {
         work: String,
         verify: Option<bool>,
         spell: Option<String>,
+        branch: Option<String>,
     ) -> Result<SessionInfo, String> {
         match self
             .request(Duration::from_secs(30), |req| ClientMsg::BuildWork {
@@ -444,6 +447,7 @@ impl DaemonClient {
                 work,
                 verify,
                 spell,
+                branch,
             })
             .await?
         {

@@ -325,8 +325,9 @@ async fn build_work(
     work: String,
     verify: Option<bool>,
     spell: Option<String>,
+    branch: Option<String>,
 ) -> CmdResult<SessionInfo> {
-    client.build_work(work, verify, spell).await
+    client.build_work(work, verify, spell, branch).await
 }
 
 /// Hand a session's work to another tool (the next with room when `tool`
@@ -357,8 +358,11 @@ async fn build_from_plan(
     folder: PathBuf,
     revision: Option<u32>,
     spell: Option<String>,
+    branch: Option<String>,
 ) -> CmdResult<SessionInfo> {
-    client.build_from_plan(folder, revision, spell).await
+    client
+        .build_from_plan(folder, revision, spell, branch)
+        .await
 }
 
 /// Type a message into a session as the user (its agent must be waiting).

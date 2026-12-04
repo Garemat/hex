@@ -1780,6 +1780,7 @@ async fn builds_from_a_chosen_plan_revision() {
             revision: Some(1),
             spell: Some("fakeclaude".into()),
             team: None,
+            branch: None,
         },
     )
     .await;
@@ -1823,6 +1824,119 @@ async fn builds_from_a_chosen_plan_revision() {
         "the build team's builder: {args}"
     );
     assert!(folder.join(".claude/agents/hex-planner.md").exists());
+}
+
+/// A plan made on the main clone is built on a branch of its own: a new
+/// worktree beside the main clone, with the plan in it, where the builder
+/// starts. The main clone is left as it was.
+#[tokio::test]
+async fn a_plan_on_the_main_clone_is_built_on_a_new_branch() {
+    let d = start().await;
+    let (mut r, mut w) = transport::connect_to(&d.addr).await.unwrap();
+    let base = d.dir.as_ref().unwrap().path().join("repos");
+    let main = base.join("app");
+    std::fs::create_dir_all(&main).unwrap();
+    test_git(&main, &["init", "--quiet", "--template=", "-b", "trunk"]);
+    std::fs::write(main.join("README.md"), "app\n").unwrap();
+    test_git(&main, &["add", "README.md"]);
+    test_git(
+        &main,
+        &[
+            "-c",
+            "core.hooksPath=/dev/null",
+            "commit",
+            "--quiet",
+            "-m",
+            "start",
+        ],
+    );
+    send(
+        &mut w,
+        ClientMsg::WriteDoc {
+            req: 1,
+            path: main.join("PLAN.md"),
+            text: "# Cache timer reset\n\nReset it on resume.\n".into(),
+        },
+    )
+    .await;
+    expect(&mut r, |m| match m {
+        DaemonMsg::Doc { req: 1, .. } => Some(()),
+        DaemonMsg::Error { message, .. } => panic!("{message}"),
+        _ => None,
+    })
+    .await;
+    send(
+        &mut w,
+        ClientMsg::BuildFromPlan {
+            req: 2,
+            folder: main.clone(),
+            revision: None,
+            spell: Some("fakeclaude".into()),
+            team: None,
+            branch: Some("fix/cache-timer-reset".into()),
+        },
+    )
+    .await;
+    let session = expect(&mut r, |m| match m {
+        DaemonMsg::Spawned { req: 2, session } => Some(session),
+        DaemonMsg::Error { message, .. } => panic!("{message}"),
+        _ => None,
+    })
+    .await;
+    let wt = base.join("fix-cache-timer-reset");
+    assert_eq!(
+        session
+            .cwd
+            .as_deref()
+            .map(|p| dunce::canonicalize(p).unwrap()),
+        Some(dunce::canonicalize(&wt).unwrap()),
+        "the builder starts in the new worktree"
+    );
+    assert_eq!(
+        std::fs::read_to_string(wt.join("PLAN.md")).unwrap(),
+        "# Cache timer reset\n\nReset it on resume.\n"
+    );
+    let head = std::process::Command::new("git")
+        .args(["rev-parse", "--abbrev-ref", "HEAD"])
+        .current_dir(&wt)
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&head.stdout).trim(),
+        "fix/cache-timer-reset"
+    );
+    let main_head = std::process::Command::new("git")
+        .args(["rev-parse", "--abbrev-ref", "HEAD"])
+        .current_dir(&main)
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&main_head.stdout).trim(), "trunk");
+
+    // Taken already: refused, nothing started.
+    send(
+        &mut w,
+        ClientMsg::BuildFromPlan {
+            req: 3,
+            folder: main.clone(),
+            revision: None,
+            spell: Some("fakeclaude".into()),
+            team: None,
+            branch: Some("fix/cache-timer-reset".into()),
+        },
+    )
+    .await;
+    expect(&mut r, |m| match m {
+        DaemonMsg::Error {
+            req: Some(3),
+            message,
+        } => {
+            assert!(message.contains("worktree"), "{message}");
+            Some(())
+        }
+        DaemonMsg::Spawned { req: 3, .. } => panic!("built twice on one branch"),
+        _ => None,
+    })
+    .await;
 }
 
 #[track_caller]
@@ -1904,6 +2018,7 @@ async fn work_goes_from_planning_to_building() {
             work: work.id.clone(),
             verify: None,
             spell: None,
+            branch: None,
         },
     )
     .await;
@@ -1935,6 +2050,7 @@ async fn work_goes_from_planning_to_building() {
             work: work.id.clone(),
             verify: Some(true),
             spell: None,
+            branch: None,
         },
     )
     .await;
@@ -3653,6 +3769,7 @@ async fn a_sandboxed_plan_is_built_in_a_sandbox() {
             revision: None,
             spell: Some("fakeclaude".into()),
             team: None,
+            branch: None,
         },
     )
     .await;

@@ -20,6 +20,7 @@ import type { PaneNode, RouteInfo, SessionInfo, Stage, WorkInfo } from "./protoc
 import { provider as providerOf } from "./catalog";
 import { cacheRing, contextChip, h, hexmark, modelChip, stateKey, stateText, toast } from "./ui";
 import { gitOn } from "./gitflow";
+import { buildBranch } from "./buildbranch";
 
 type Face = "review" | "plan" | "planner";
 /** At "ready", which face each work shows (the review comes first). */
@@ -236,7 +237,13 @@ export function buildWorkPane(app: App, node: PaneNode, w: WorkInfo, focused: bo
                 enabled: true,
                 why: "End the planner and start building from this plan, here",
                 run: () =>
-                  void invoke("build_work", { work: w.id, verify: verifyChoice.get(w.id) ?? null, spell: buildSpell(w) }).catch((e) => toast(`Couldn't start the build: ${e}`)),
+                  void buildBranch(w.folder)
+                    .then((branch) => {
+                      // Cancelled: nothing starts.
+                      if (branch === null) return;
+                      return invoke("build_work", { work: w.id, verify: verifyChoice.get(w.id) ?? null, spell: buildSpell(w), branch: branch ?? null });
+                    })
+                    .catch((e) => toast(`Couldn't start the build: ${e}`)),
               }
             : undefined,
       });

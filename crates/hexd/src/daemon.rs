@@ -1464,17 +1464,20 @@ impl Daemon {
                 work,
                 verify,
                 spell,
+                branch,
             } => {
                 let daemon = self.clone();
                 let tx = tx.clone();
                 tokio::spawn(async move {
-                    let _ = tx.send(match daemon.build_work(&work, verify, spell).await {
-                        Ok(session) => DaemonMsg::Spawned { req, session },
-                        Err(message) => DaemonMsg::Error {
-                            req: Some(req),
-                            message,
+                    let _ = tx.send(
+                        match daemon.build_work(&work, verify, spell, branch).await {
+                            Ok(session) => DaemonMsg::Spawned { req, session },
+                            Err(message) => DaemonMsg::Error {
+                                req: Some(req),
+                                message,
+                            },
                         },
-                    });
+                    );
                 });
             }
             ClientMsg::ReadDoc { req, path } => blocking(tx, req, move || {
@@ -1529,13 +1532,14 @@ impl Daemon {
                 revision,
                 spell,
                 team,
+                branch,
             } => {
                 let daemon = self.clone();
                 let tx = tx.clone();
                 tokio::spawn(async move {
                     let _ = tx.send(
                         match daemon
-                            .build_from_plan(folder, revision, spell, team, None)
+                            .build_from_plan(folder, revision, spell, team, None, branch)
                             .await
                         {
                             Ok(session) => DaemonMsg::Spawned { req, session },

@@ -848,7 +848,17 @@ pub struct PlanRevision {
     pub title: String,
     /// It had a second opinion.
     pub reviewed: bool,
+    /// What kind of change it plans, as its planner said: one of
+    /// [`PLAN_KINDS`]. Names the branch it's built on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
 }
+
+/// The kinds of change a plan can be, as in Conventional Commits; a
+/// plan's branch is named `<kind>/<slug of its title>`.
+pub const PLAN_KINDS: &[&str] = &[
+    "feat", "fix", "docs", "chore", "refactor", "perf", "test", "ci", "build", "style",
+];
 
 /// Work hex is doing in the background (a second opinion), for a card.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1086,6 +1096,10 @@ pub enum ClientMsg {
         spell: Option<String>,
         #[serde(default)]
         team: Option<String>,
+        /// Build on this new branch, in a worktree of its own, instead of
+        /// in `folder` (a plan made on the main clone).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        branch: Option<String>,
     },
     /// Type `text` into a session as the user (one paste, then Enter), if
     /// its agent is waiting for a prompt. Replies `Done`.
@@ -1107,6 +1121,10 @@ pub enum ClientMsg {
         /// Build with this spell instead of the planner's (plan limits).
         #[serde(default)]
         spell: Option<String>,
+        /// Build on this new branch, in a worktree of its own (a plan made
+        /// on the main clone).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        branch: Option<String>,
     },
     /// Publish a built piece of work: checks, push, then find or open its
     /// PR (docs/GIT.md). Replies `Done`; progress comes as `WorkUpdated`.

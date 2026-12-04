@@ -99,6 +99,10 @@ fn revisions_in(state: &Path, folder: &Path) -> Vec<hex_protocol::PlanRevision> 
                 saved_ms,
                 title,
                 reviewed: dir.join(format!("review-{n}.txt")).exists(),
+                kind: std::fs::read_to_string(dir.join(format!("kind-{n}.txt")))
+                    .ok()
+                    .map(|k| k.trim().to_owned())
+                    .filter(|k| !k.is_empty()),
             })
         })
         .collect();
@@ -127,6 +131,26 @@ pub fn save_review(folder: &Path, n: u32, text: &str) -> anyhow::Result<()> {
     std::fs::create_dir_all(&dir)?;
     std::fs::write(dir.join(format!("review-{n}.txt")), text)?;
     Ok(())
+}
+
+/// Keep what kind of change revision `n` plans (one of `PLAN_KINDS`).
+pub fn save_kind(folder: &Path, n: u32, kind: &str) -> anyhow::Result<()> {
+    let Some(state) = crate::workspace::state_dir() else {
+        return Ok(());
+    };
+    let dir = revisions_dir(&state, folder);
+    std::fs::create_dir_all(&dir)?;
+    std::fs::write(dir.join(format!("kind-{n}.txt")), kind)?;
+    Ok(())
+}
+
+/// The kind of change revision `n` plans, if its planner said.
+pub fn kind(folder: &Path, n: u32) -> Option<String> {
+    let dir = revisions_dir(&crate::workspace::state_dir()?, folder);
+    std::fs::read_to_string(dir.join(format!("kind-{n}.txt")))
+        .ok()
+        .map(|k| k.trim().to_owned())
+        .filter(|k| !k.is_empty())
 }
 
 /// Save `plan` as `folder/PLAN.md` and as a new revision; returns its number.
@@ -164,6 +188,20 @@ fn save_in(state: Option<&Path>, folder: &Path, plan: &str) -> anyhow::Result<u3
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_revision_keeps_its_kind() {
+        let state = tempfile::tempdir().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let n = save_in(Some(state.path()), folder.path(), "# Fix the timer\n").unwrap();
+        let dir = revisions_dir(state.path(), folder.path());
+        std::fs::write(dir.join(format!("kind-{n}.txt")), "fix\n").unwrap();
+        let revs = revisions_in(state.path(), folder.path());
+        assert_eq!(revs[0].kind.as_deref(), Some("fix"));
+        assert_eq!(revs[0].title, "Fix the timer");
+        save_in(Some(state.path()), folder.path(), "# Again\n").unwrap();
+        assert_eq!(revisions_in(state.path(), folder.path())[1].kind, None);
+    }
 
     #[test]
     fn plans_are_written_and_numbered() {
