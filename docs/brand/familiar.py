@@ -32,7 +32,7 @@ PLATE = (21, 22, 25)  # hex's window colour, behind the macOS icon
 
 def hexagon(n):
     """A flat-topped hexagon with clean 1:2 pixel steps on its slants."""
-    top, half, edge = (6, 10, 8) if n == 32 else (3, 5, 4)
+    top, half, edge = (5, 11, 8) if n == 32 else (2, 6, 4)
     cells = set()
     for i in range(2 * half):
         d = min(i, 2 * half - 1 - i)  # rows from the nearer flat edge
@@ -49,7 +49,7 @@ def features(n):
     if n == 16:
         eyes = block(5, 7, 1, 2, "eye") + block(9, 8, 2, 1, "eye")  # open, winking
         glint = [(4, 5, "hi")]
-        spark = [(13, 2, "amber"), (12, 3, "amber"), (13, 3, "glow"), (14, 3, "amber"), (13, 4, "amber")]
+        spark = [(14, 0, "amber"), (13, 1, "amber"), (14, 1, "glow"), (15, 1, "amber"), (14, 2, "amber")]
         return eyes + glint + spark
     eyes = block(10, 13, 2, 5, "eye") + block(18, 16, 4, 2, "eye")
     glint = block(8, 9, 2, 1, "hi") + block(7, 10, 1, 2, "hi")
