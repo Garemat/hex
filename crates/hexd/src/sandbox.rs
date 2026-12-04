@@ -126,7 +126,10 @@ pub fn name_for(cwd: &Path, id: SessionId) -> String {
         .filter(|c| *c != '-')
         .take(8)
         .collect();
-    format!("hex-{project}-{short}")
+    format!(
+        "{}{project}-{short}",
+        hex_protocol::profile::sandbox_prefix()
+    )
 }
 
 /// Its folder in hex's state.
@@ -1089,7 +1092,10 @@ pub fn list() -> (Vec<hex_protocol::SandboxEntry>, Vec<String>) {
 fn entry(v: &serde_json::Value, cloud: bool) -> Option<hex_protocol::SandboxEntry> {
     let text = |k: &str| v[k].as_str().map(str::to_owned);
     let name = text("name")?;
-    let record = name.starts_with("hex-").then(|| record_of(&name)).flatten();
+    let record = name
+        .starts_with(&hex_protocol::profile::sandbox_prefix())
+        .then(|| record_of(&name))
+        .flatten();
     let folder = record
         .as_ref()
         .and_then(|r| r.cwd.clone())
@@ -1195,6 +1201,7 @@ fn parse_pending(json: &[u8]) -> Vec<Pending> {
     let Ok(serde_json::Value::Array(all)) = serde_json::from_slice(json) else {
         return Vec::new();
     };
+    let prefix = hex_protocol::profile::sandbox_prefix();
     all.iter()
         .filter_map(|a| {
             let id = a["id"].as_str()?;
@@ -1206,7 +1213,7 @@ fn parse_pending(json: &[u8]) -> Vec<Pending> {
                 .filter_map(|o| o["id"].as_str())
                 .collect();
             (id.starts_with("network:")
-                && sandbox.starts_with("hex-")
+                && sandbox.starts_with(&prefix)
                 && options.contains(&"allow")
                 && options.contains(&"dismiss"))
             .then(|| Pending {

@@ -39,6 +39,7 @@ mod workspace;
 use anyhow::Context;
 use hex_protocol::transport;
 use interprocess::local_socket::{ListenerOptions, tokio::prelude::*};
+use std::path::PathBuf;
 use tracing_subscriber::EnvFilter;
 
 fn main() -> anyhow::Result<()> {
@@ -80,6 +81,7 @@ fn main() -> anyhow::Result<()> {
     unsafe {
         login_env::adopt();
         forget_parent_agent();
+        hex_protocol::profile::leave_session();
     }
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -96,12 +98,22 @@ async fn run() -> anyhow::Result<()> {
         .init();
 
     let addr = transport::socket_address();
-    prepare_address(&addr).await?;
+    // A replacement waits for the hexd it replaces to let go of the socket.
+    let replacing = std::env::args().any(|a| a == REPLACE_FLAG);
+    let mut waited = 0;
+    while let Err(e) = prepare_address(&addr).await {
+        if !replacing || waited >= 100 {
+            return Err(e);
+        }
+        waited += 1;
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
     let listener = ListenerOptions::new()
         .name(transport::socket_name(&addr)?)
         .create_tokio()
         .with_context(|| format!("binding {addr}"))?;
     tracing::info!(%addr, pid = std::process::id(), "hexd listening");
+    write_pid();
 
     let daemon = daemon::Daemon::new(spells::load()?, addr);
     loop {
@@ -145,6 +157,52 @@ unsafe fn forget_parent_agent() {
     }
 }
 
+/// Marks a hexd started by another to take its place (`ClientMsg::Restart`).
+const REPLACE_FLAG: &str = "--replace";
+
+/// Start the hexd that replaces this one: `exe`, else this program (as it
+/// is on disk now, so a rebuild is picked up). Its pid.
+pub(crate) fn replace(exe: Option<PathBuf>) -> anyhow::Result<u32> {
+    let exe = match exe {
+        Some(e) => e,
+        None => {
+            let me = std::env::current_exe()?;
+            // Linux names a replaced binary "<path> (deleted)".
+            let s = me.to_string_lossy();
+            PathBuf::from(s.strip_suffix(" (deleted)").unwrap_or(&s).to_owned())
+        }
+    };
+    let mut cmd = std::process::Command::new(&exe);
+    cmd.arg(REPLACE_FLAG)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        cmd.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
+    }
+    let child = cmd
+        .spawn()
+        .with_context(|| format!("starting {}", exe.display()))?;
+    Ok(child.id())
+}
+
+/// `hexd.pid` in the state folder, so this profile's hexd can be restarted
+/// without touching another's (`kill $(cat ~/.local/share/hex-dev/hexd.pid)`).
+fn write_pid() {
+    if let Some(dir) = workspace::state_dir() {
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = std::fs::write(dir.join("hexd.pid"), format!("{}\n", std::process::id()));
+    }
+}
+
 /// Make sure the socket directory exists (owner-only) and clear a stale socket.
 #[cfg(unix)]
 async fn prepare_address(addr: &str) -> anyhow::Result<()> {
@@ -164,6 +222,9 @@ async fn prepare_address(addr: &str) -> anyhow::Result<()> {
 }
 
 #[cfg(windows)]
-async fn prepare_address(_addr: &str) -> anyhow::Result<()> {
+async fn prepare_address(addr: &str) -> anyhow::Result<()> {
+    if transport::connect().await.is_ok() {
+        anyhow::bail!("another hexd is already listening on {addr}");
+    }
     Ok(())
 }

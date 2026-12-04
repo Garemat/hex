@@ -38,7 +38,8 @@ pub fn codec() -> LengthDelimitedCodec {
         .new_codec()
 }
 
-/// The daemon's socket address. `HEX_SOCKET` overrides the default.
+/// The daemon's socket address. `HEX_SOCKET` overrides the default, which
+/// depends on the profile (`hexd.sock`, `hexd-dev.sock`).
 ///
 /// On unix this is a filesystem path (so it can later be bind-mounted into
 /// Docker sandboxes); on Windows it is a named-pipe name.
@@ -56,7 +57,7 @@ fn default_socket_address() -> String {
         std::env::temp_dir().join(format!("hex-{user}"))
     });
     base.join("hex")
-        .join("hexd.sock")
+        .join(format!("{}.sock", crate::profile::named("hexd")))
         .to_string_lossy()
         .into_owned()
 }
@@ -64,7 +65,7 @@ fn default_socket_address() -> String {
 #[cfg(windows)]
 fn default_socket_address() -> String {
     let user = std::env::var("USERNAME").unwrap_or_else(|_| "user".into());
-    format!("hexd-{user}")
+    format!("{}-{user}", crate::profile::named("hexd"))
 }
 
 pub fn socket_name(addr: &str) -> io::Result<Name<'_>> {

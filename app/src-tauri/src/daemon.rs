@@ -48,6 +48,8 @@ type Pending = oneshot::Sender<Result<DaemonMsg, String>>;
 #[derive(Default)]
 struct Shared {
     connected: AtomicBool,
+    /// Counts connections, so a caller can tell a reconnect happened.
+    connections: AtomicU64,
     pending: Mutex<HashMap<u64, Pending>>,
     outputs: Mutex<HashMap<SessionId, Channel<InvokeResponseBody>>>,
     sessions: Mutex<HashMap<SessionId, SessionInfo>>,
@@ -74,6 +76,11 @@ impl DaemonClient {
 
     pub fn is_connected(&self) -> bool {
         self.shared.connected.load(Ordering::SeqCst)
+    }
+
+    /// Which connection this is (it goes up on every reconnect).
+    pub fn connection(&self) -> u64 {
+        self.shared.connections.load(Ordering::SeqCst)
     }
 
     fn send(&self, msg: ClientMsg) -> Result<(), String> {
@@ -740,6 +747,16 @@ impl DaemonClient {
     pub fn shutdown(&self) -> Result<(), String> {
         self.send(ClientMsg::Shutdown)
     }
+
+    /// Ask hexd to replace itself with `hexd` (none: its own program).
+    pub fn restart(&self, hexd: Option<String>) -> Result<(), String> {
+        self.send(ClientMsg::Restart { hexd })
+    }
+}
+
+/// Whether this window starts hexd itself (`HEX_SPAWN_DAEMON=0` says no).
+pub fn may_spawn() -> bool {
+    std::env::var(ENV_SPAWN_DAEMON).map_or(true, |v| v != "0")
 }
 
 /// Connect, serve, and reconnect forever.
@@ -748,7 +765,7 @@ async fn supervise(
     shared: Arc<Shared>,
     mut rx: mpsc::UnboundedReceiver<ClientMsg>,
 ) {
-    let may_spawn = std::env::var(ENV_SPAWN_DAEMON).map_or(true, |v| v != "0");
+    let may_spawn = may_spawn();
     let mut last_spawn: Option<Instant> = None;
     let mut backoff = BACKOFF_MIN;
 
@@ -774,6 +791,7 @@ async fn supervise(
 
         // Outputs are re-registered by the frontend when it re-attaches.
         shared.outputs.lock().clear();
+        shared.connections.fetch_add(1, Ordering::SeqCst);
         shared.connected.store(true, Ordering::SeqCst);
         let _ = app.emit(DAEMON_EVENT, json!({ "type": "connected" }));
 
@@ -953,7 +971,7 @@ pub fn spawn_daemon() -> anyhow::Result<()> {
     let path = hexd_path();
 
     let log = dirs::data_local_dir()
-        .map(|d| d.join("hex"))
+        .map(|d| d.join(hex_protocol::profile::named("hex")))
         .and_then(|dir| {
             std::fs::create_dir_all(&dir)
                 .ok()

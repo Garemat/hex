@@ -402,19 +402,55 @@ fn app_build() -> &'static str {
     hex_protocol::BUILD
 }
 
-/// Replace the running hexd: ask it to exit, and if it doesn't know how (an
-/// older build), end its process. The reconnect loop then starts ours.
+/// Replace the running hexd. It starts its own replacement (this app's
+/// hexd when the app may start one, else its own program rebuilt), so a
+/// restart works whoever started it. An older hexd doesn't know how: ask it
+/// to exit (or end it) and the reconnect loop starts ours.
 #[tauri::command]
 async fn restart_daemon(client: State<'_, DaemonClient>, pid: u32) -> CmdResult<()> {
+    let hexd = daemon::may_spawn().then(|| daemon::hexd_path().display().to_string());
+    let before = client.connection();
+    client.restart(hexd)?;
+    if gone(&client, before, 3000).await {
+        return Ok(());
+    }
     let _ = client.shutdown();
-    tokio::time::sleep(std::time::Duration::from_millis(800)).await;
-    if client.is_connected() {
+    if !gone(&client, before, 800).await {
         system::end_process(pid)?;
     }
     Ok(())
 }
 
+/// Whether the connection to hexd drops (or is already a new one) within `ms`.
+async fn gone(client: &DaemonClient, before: u64, ms: u64) -> bool {
+    let dropped = || !client.is_connected() || client.connection() != before;
+    for _ in 0..ms / 100 {
+        if dropped() {
+            return true;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    dropped()
+}
+
+/// The profile this window and its hexd run under (`HEX_PROFILE`), if any.
+#[tauri::command]
+fn app_profile() -> Option<String> {
+    hex_protocol::profile::name()
+}
+
 fn main() {
+    // SAFETY: no other threads exist yet.
+    unsafe {
+        hex_protocol::profile::leave_session();
+        // A dev build is the dev profile unless told otherwise
+        // (`HEX_PROFILE=` for the usual hex), so it never takes over the
+        // installed hex's hexd. hexd inherits the choice.
+        if cfg!(debug_assertions) && std::env::var_os(hex_protocol::profile::ENV_PROFILE).is_none()
+        {
+            std::env::set_var(hex_protocol::profile::ENV_PROFILE, "dev");
+        }
+    }
     // Start-at-login runs `hex --daemon`: start hexd and exit, no window.
     if std::env::args().any(|a| a == autostart::DAEMON_FLAG) {
         if let Err(e) = daemon::spawn_daemon() {
@@ -433,10 +469,14 @@ fn main() {
             config::watch(app.handle().clone());
             if let Some(window) = app.get_webview_window("main") {
                 gestures::install(&window);
+                if let Some(p) = hex_protocol::profile::name() {
+                    let _ = window.set_title(&format!("hex ({p})"));
+                }
             }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            app_profile,
             refresh,
             is_connected,
             spawn_session,

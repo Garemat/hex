@@ -43,9 +43,8 @@ struct Process {
 
 /// Where the tool runs: an empty folder of hex's own.
 pub(crate) fn workdir() -> PathBuf {
-    let dir = dirs::data_local_dir()
-        .unwrap_or_else(std::env::temp_dir)
-        .join("hex")
+    let dir = crate::workspace::state_dir()
+        .unwrap_or_else(|| std::env::temp_dir().join("hex"))
         .join("assistant");
     let _ = std::fs::create_dir_all(&dir);
     dir

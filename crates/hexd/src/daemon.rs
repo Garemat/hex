@@ -1044,6 +1044,20 @@ impl Daemon {
                 // only a running hexd extends, stops them.
                 std::process::exit(0);
             }
+            ClientMsg::Restart { hexd } => {
+                tracing::info!("restarting on request");
+                self.save_manifest();
+                match crate::replace(hexd.map(std::path::PathBuf::from)) {
+                    Ok(pid) => {
+                        tracing::info!(pid, "started the replacement; exiting");
+                        std::process::exit(0);
+                    }
+                    Err(e) => reply(DaemonMsg::Error {
+                        req: None,
+                        message: format!("couldn't start a new hexd: {e:#}"),
+                    }),
+                }
+            }
             ClientMsg::ListSessions => reply(DaemonMsg::Sessions {
                 sessions: self.list(),
             }),

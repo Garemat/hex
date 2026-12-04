@@ -9,6 +9,7 @@ use std::{collections::BTreeMap, fmt, path::PathBuf, str::FromStr};
 use uuid::Uuid;
 
 pub mod assistant;
+pub mod profile;
 pub mod transport;
 
 /// Bumped on breaking protocol changes.
@@ -937,6 +938,13 @@ pub enum ClientMsg {
     /// Stop hexd (e.g. to replace it with a newer build). Its sessions end
     /// and come back, from the manifest, when the next hexd starts.
     Shutdown,
+    /// Replace hexd with a fresh one: it saves its sessions, starts `hexd`
+    /// (a path; none for the same program, as rebuilt), and exits. The new
+    /// one waits for the socket, then brings the sessions back.
+    Restart {
+        #[serde(default)]
+        hexd: Option<String>,
+    },
     ListSessions,
     ListSpells,
     /// Whether sessions can run in Docker sandboxes here
