@@ -853,4 +853,38 @@ capabilities:
         std::os::unix::fs::symlink(root.path().join(DIR), other.path().join(DIR)).unwrap();
         assert!(find(other.path()).is_none());
     }
+
+    /// A real signed kit, with real sbx (`docs/KITS.md` says how to make one
+    /// on this machine). Set HEX_LIVE_ORG_KIT to its `…@sha256:` reference,
+    /// HEX_LIVE_ORG_KIT_KEY to the public key it was signed with and
+    /// HEX_LIVE_ORG_KIT_OTHER_KEY to any other public key.
+    #[test]
+    #[ignore]
+    fn live_a_signed_org_kit_is_checked() {
+        let var = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("set {k}"));
+        let reference = var("HEX_LIVE_ORG_KIT");
+        let org = |key: String| OrgKit {
+            reference: reference.clone(),
+            trust: Trust::Key(PathBuf::from(key)),
+        };
+        // Someone else's key: refused, with sbx's reason.
+        let e = check_org(&org(var("HEX_LIVE_ORG_KIT_OTHER_KEY"))).unwrap_err();
+        assert!(e.contains("didn't pass its signature check"), "{e}");
+        assert!(e.contains("verif"), "{e}");
+        // The signer's key: it passes, and hex reads the kit, or says why
+        // sbx won't let it (the registry isn't in sbx's kit.allowedSources).
+        match check_org(&org(var("HEX_LIVE_ORG_KIT_KEY"))) {
+            Ok(applied) => {
+                eprintln!("read: {applied:?}");
+                assert_eq!(applied.reference, reference);
+                assert!(applied.network.iter().any(|h| h == "github.com:443"));
+                assert!(applied.guidance.is_some_and(|g| g.contains("just")));
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                assert!(!e.contains("signature check"), "{e}");
+                assert!(e.contains("allowlist"), "{e}");
+            }
+        }
+    }
 }

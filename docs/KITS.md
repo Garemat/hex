@@ -300,12 +300,42 @@ credentials).
   verify call with the key, one card for both kits, `--kit` order, no
   session when the signature check fails, opt-out.
 
-**Not checked live:** no signed v3 kit could be published from this
-machine (it has no Docker Buildx), and none of Docker's own published
-kits are signed. Real `sbx kit verify` was run against those unsigned
-kits and printed exactly what hex reads (`{"verified": false, "error":
-"kit is not signed"}`). The first real org kit published from CI is the
-live test.
+**Checked live (2026-12-04), on this machine:**
+- A real v3 kit (`docs/examples/sandbox-kit`) was built with the Buildx
+  inside sbx's own kit builder, which also works when the host has no
+  Docker. It was pushed to a local HTTPS registry and signed with
+  `sbx kit sign --key` (that needs an unencrypted PEM key).
+- Real `sbx kit verify` gave `verified: true` with the signer's key, and
+  refused another key ("invalid signature"). An unsigned digest gave
+  "kit is not signed".
+- `live_a_signed_org_kit_is_checked` (in `kit.rs`, ignored by default)
+  runs hex's `check_org` against it. The wrong key is refused at the
+  signature check. The right key passes, and hex then stops at `sbx kit
+  inspect`, because sbx refuses a registry outside
+  `kit.allowedSources`. hex's error passes on sbx's `sbx settings set`
+  hint.
+
+**Still to check live:** reading the signed kit (with the test registry
+allowed in sbx), and a sandbox made with it beneath a project kit. The
+second needs sbx's daemon to trust the test registry's certificate.
+
+To make a signed kit for testing, with sbx and Podman only:
+
+```sh
+sbx exec -i sbx-kit-builder -- sh -c 'mkdir -p /tmp/k && cd /tmp/k && tar xf - &&
+  docker buildx --builder sbx-builder build -f tools.yaml --output type=oci,dest=/tmp/kit.tar .' \
+  < <(tar cf - -C docs/examples/sandbox-kit .)
+sbx exec sbx-kit-builder -- base64 -w0 /tmp/kit.tar | base64 -d > kit.tar
+# an HTTPS registry (registry:2 with a throwaway CA), then:
+skopeo copy oci-archive:kit.tar docker://127.0.0.1:5443/acme/devbox:1
+openssl ecparam -name prime256v1 -genkey -noout | openssl pkcs8 -topk8 -nocrypt -out org.key
+openssl ec -in org.key -pubout -out org.pub
+SSL_CERT_FILE=ca.crt sbx kit sign 127.0.0.1:5443/acme/devbox@sha256:… --key org.key
+```
+
+sbx's own kit registry (`127.0.0.1:5411`) won't do: it's plain HTTP,
+which `sign` and `verify` refuse, and it only takes pushes under
+`sbx-kit-src/`.
 
 **Not yet:** org kits in Docker's cloud (Phase 3). Coming back to a
 sandbox that was removed meanwhile makes a new one without the org kit,
