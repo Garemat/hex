@@ -1,0 +1,91 @@
+name: Release (macOS)
+
+# Adds the macOS installer to a published release. Called by release.yml
+# once Linux and Windows are out, and run every six hours to catch up when
+# GitHub had no Mac free (its Apple silicon queue can time out).
+on:
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+  schedule:
+    - cron: "41 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (default: the latest release)"
+        type: string
+        required: false
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: Needs a macOS installer?
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.c.outputs.tag }}
+      build: ${{ steps.c.outputs.build }}
+    steps:
+      - id: c
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          tag=${TAG:-$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName -q .tagName)}
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets -q '.assets[].name' | grep -q '\.dmg$'; then
+            echo "$tag already has its macOS installer."
+            echo "build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  bundle:
+    name: macOS (Apple silicon)
+    needs: check
+    if: needs.check.outputs.build == 'true'
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.check.outputs.tag }}
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - name: Frontend dependencies
+        working-directory: app
+        run: npm ci
+
+      # hexd, hex-hook, hex-git and hex-chat ship inside the app as sidecars.
+      - name: Build sidecars
+        working-directory: app
+        run: npm run sidecars
+
+      # The release exists, so this only uploads the .dmg and .app archive.
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          projectPath: app
+          tauriScript: npm run tauri
+          args: --config src-tauri/tauri.bundle.json
+          tagName: ${{ needs.check.outputs.tag }}
+          releaseName: hex ${{ needs.check.outputs.tag }}
+          releaseDraft: false
+          prerelease: false
