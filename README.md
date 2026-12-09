@@ -48,83 +48,22 @@ opening hex, turn on **Settings → Startup → Start hex sessions at login**.
 When hex is updated while an older `hexd` is still running, the sidebar
 offers **Restart hexd**; your sessions come back after it.
 
-## Layout
+## Building from source
 
-| Path | What |
-|---|---|
-| `crates/hex-protocol` | Wire protocol shared by everything (MessagePack over a local socket) |
-| `crates/hexd` | The daemon: owns PTYs, scrollback, sessions and agent state |
-| `crates/hex-hook` | Tiny bridge that forwards agent hook payloads to `hexd` |
-| `app/` | Tauri 2 + TypeScript + xterm.js desktop client |
-
-## Development
-
-You need Rust (stable) and Node 22+, plus
-[Tauri's system dependencies](https://v2.tauri.app/start/prerequisites/).
-
-On an immutable distro (Bazzite, Silverblue, …), use a distrobox:
-
-```sh
-distrobox create -n hex-dev -i registry.fedoraproject.org/fedora-toolbox:45
-distrobox enter hex-dev
-sudo dnf install webkit2gtk4.1-devel gtk3-devel libsoup3-devel \
-  javascriptcoregtk4.1-devel openssl-devel librsvg2-devel \
-  libappindicator-gtk3-devel libxdo-devel gcc gcc-c++ nodejs npm
-curl -sSf https://sh.rustup.rs | sh
-```
-
-Then:
+You need Rust (stable), Node 22+ and
+[Tauri's system dependencies](https://v2.tauri.app/start/prerequisites/):
 
 ```sh
 cd app && npm install
-npm run tauri dev        # builds hexd + hex-hook, starts the GUI (which starts hexd)
-npm test                 # frontend unit tests (layout logic)
-cargo test --workspace   # from the repo root
+npm run tauri dev        # builds hexd + hex-hook, starts the GUI
+npm run bundle           # installers for this platform, in target/release/bundle/
 ```
 
-> **Distrobox tip:** run `hexd` on the *host* so sessions get your real
-> environment (Homebrew, host tools, podman) rather than the container's.
-> The binary only links libc, and the socket lives in `$XDG_RUNTIME_DIR`,
-> which distrobox shares, so the GUI in the container connects to it:
->
-> ```sh
-> # on the host, from the repo root, after a build
-> setsid -f target/debug/hexd >> ~/.local/share/hex/hexd.log 2>&1 < /dev/null
-> # in the distrobox: never let the GUI start a (container) hexd itself
-> HEX_SPAWN_DAEMON=0 npm run tauri dev
-> ```
-
-The GUI starts `hexd` if it isn't already running, and reconnects (restarting
-it if needed) when the daemon goes away, e.g. after you rebuild and restart
-it. Closing the GUI leaves `hexd` and your sessions running. Reopen it to
-reattach.
-
-At startup `hexd` imports your login shell's environment (`$SHELL -l -i`),
-so spells find tools set up by your profile (Homebrew, `~/.local/bin`, nvm,
-…) even when hexd was started from a desktop launcher. `PATH` comes from the
-shell, and other variables are only added if missing. Set `HEX_LOGIN_ENV=0`
-to turn this off. Daemon logs go to
-`~/.local/share/hex/hexd.log` (platform equivalent elsewhere) and
-`RUST_LOG=hexd=debug` raises verbosity.
-
-
-### Building installers
-
-```sh
-cd app && npm run bundle
-```
-
-builds `hexd`, `hex-hook` and `hex-git` in release mode, bundles them inside
-the app, and writes installers for the current platform to
-`target/release/bundle/`. A merge into `main` that raises the version
-(`Cargo.toml`, `app/package.json` and `tauri.conf.json`, kept equal) does the
-same in GitHub Actions: `.github/workflows/release.yml` builds Linux
-(AppImage, deb, rpm) and Windows (msi, exe), tags the merge `v<version>` and
-publishes the release once both have built; `release-macos.yml` then adds
-the macOS (Apple silicon) installer, retrying every six hours if GitHub had
-no Mac free. The Homebrew tap (Garemat/homebrew-tap) follows each release
-within the hour. Merges that leave the version alone release nothing. The builds
-aren't code-signed yet.
+The repo layout, test commands, distrobox setup and release process are in
+[AGENTS.md](AGENTS.md); the design is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+Daemon logs go to `~/.local/share/hex/hexd.log` (platform equivalent
+elsewhere), and `hexd` imports your login shell's environment at startup so
+spells find tools from your profile (`HEX_LOGIN_ENV=0` turns that off).
 
 ## Tracking agent state
 
