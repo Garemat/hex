@@ -26,8 +26,25 @@ npm test                 # frontend unit tests (layout logic)
 cargo test --workspace   # from the repo root
 ```
 
-Run both test suites before committing. CI also builds and tests on macOS
-and Windows, so don't assume Linux-only paths, separators or shells.
+### Before you commit or push
+
+```sh
+scripts/check.sh          # everything CI runs, in CI's order
+scripts/check.sh rust     # formatting, clippy (-D warnings), Rust tests
+scripts/check.sh web      # frontend typecheck, build, tests (needs `npm ci` in app/)
+```
+
+A change that passes this passes CI. Don't push on a red run, and don't skip
+the checks with `--no-verify`, `-c core.hooksPath=` or `HUSKY=0`. Where hex's
+git workflow is on, hex runs `cargo fmt --check` at commit and clippy at push
+itself, and CI is the check that can't be bypassed.
+
+`app/src-tauri` is outside the Cargo workspace, so the script doesn't cover it;
+build it with `cargo check` in `app/src-tauri` (its GTK/WebKit libraries are in
+the distrobox or sandbox kit, not on an immutable host).
+
+CI also builds and tests on macOS and Windows, so don't assume Linux-only
+paths, separators or shells.
 
 ### Immutable distros (Bazzite, Silverblue, ...)
 
