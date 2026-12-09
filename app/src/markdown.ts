@@ -42,7 +42,7 @@ export function renderMarkdown(text: string, memory: SectionMemory, openLink: (h
   // Nest sections under their headings.
   const stack: { level: number; into: HTMLElement }[] = [{ level: 0, into: root }];
   const seen = new Map<string, number>();
-  for (const node of [...fragment.childNodes]) {
+  for (const node of [...(fragment?.childNodes ?? [])]) {
     const level = node instanceof HTMLElement && /^H[1-6]$/.test(node.tagName) ? Number(node.tagName[1]) : 0;
     if (!level) {
       stack[stack.length - 1].into.append(node);
