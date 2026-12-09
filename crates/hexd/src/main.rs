@@ -79,6 +79,9 @@ fn main() -> anyhow::Result<()> {
     }
     // SAFETY: no other threads exist yet; the tokio runtime starts below.
     unsafe {
+        // Before the login shell is asked for its environment, which would
+        // otherwise inherit an AppImage's library paths.
+        hex_protocol::appimage::clean_process_env();
         login_env::adopt();
         forget_parent_agent();
         hex_protocol::profile::leave_session();

@@ -12,6 +12,38 @@ use tauri_plugin_opener::OpenerExt;
 
 type CmdResult<T> = Result<T, String>;
 
+/// Open `target` (a URL or a path) with the system's handler for it.
+///
+/// From an AppImage the plugin would run `xdg-open` with the AppImage's
+/// library paths, which break the system's own tools (a Flatpak browser's
+/// `flatpak run` dies with a symbol lookup error), so there we run it
+/// ourselves with that environment removed.
+fn open_with_system(app: &AppHandle, target: String, url: bool) -> CmdResult<()> {
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("APPDIR").is_some() {
+        use std::process::{Command, Stdio};
+        let mut cmd = Command::new("xdg-open");
+        hex_protocol::appimage::clean_command(&mut cmd);
+        let mut child = cmd
+            .arg(&target)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("couldn't run xdg-open: {e}"))?;
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+        return Ok(());
+    }
+    if url {
+        app.opener().open_url(target, None::<&str>)
+    } else {
+        app.opener().open_path(target, None::<&str>)
+    }
+    .map_err(|e| e.to_string())
+}
+
 const URL_SCHEMES: &[&str] = &["http://", "https://", "mailto:", "file://"];
 
 #[tauri::command]
@@ -20,17 +52,13 @@ pub fn open_url(app: AppHandle, url: String) -> CmdResult<()> {
     if !URL_SCHEMES.iter().any(|s| lower.starts_with(s)) {
         return Err(format!("not opening {url}: only web, mail and file links"));
     }
-    app.opener()
-        .open_url(url, None::<&str>)
-        .map_err(|e| e.to_string())
+    open_with_system(&app, url, true)
 }
 
 /// Open a file with its default app, or a folder in the file manager.
 #[tauri::command]
 pub fn open_path(app: AppHandle, path: String) -> CmdResult<()> {
-    app.opener()
-        .open_path(path, None::<&str>)
-        .map_err(|e| e.to_string())
+    open_with_system(&app, path, false)
 }
 
 /// Show the file selected in the file manager.
