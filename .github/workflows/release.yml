@@ -129,6 +129,9 @@ jobs:
     uses: ./.github/workflows/release-macos.yml
     with:
       tag: v${{ needs.version.outputs.version }}
+    # A called workflow gets none of the repo's secrets unless they're passed;
+    # without the updater signing key `tauri build` fails on the Mac.
+    secrets: inherit
 
   # Opens the winget-pkgs PR for the new version from the Garemat fork.
   # Needs the WINGET_TOKEN secret (a classic token with public_repo);
