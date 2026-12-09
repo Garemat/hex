@@ -12,6 +12,14 @@ updates:
     schedule: { interval: weekly }
     groups:
       npm: { patterns: ["*"] }
+    # `tauri build` refuses an npm package whose major.minor differs from its
+    # Rust crate (tauri, tauri-plugin-dialog), and PR CI doesn't run it, so a
+    # lone bump here breaks the release. Move these with the crates, by hand.
+    ignore:
+      - dependency-name: "@tauri-apps/api"
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
+      - dependency-name: "@tauri-apps/plugin-dialog"
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
     commit-message: { prefix: chore }
   - package-ecosystem: github-actions
     directory: /
