@@ -142,8 +142,14 @@ mod tests {
     fn removes_variables_left_empty() {
         let got = changes(&[
             ("APPDIR", "/tmp/.mount_hex"),
-            ("LD_LIBRARY_PATH", "/tmp/.mount_hex/usr/lib:/tmp/.mount_hex/lib"),
-            ("GDK_PIXBUF_MODULE_FILE", "/tmp/.mount_hex/usr/lib/loaders.cache"),
+            (
+                "LD_LIBRARY_PATH",
+                "/tmp/.mount_hex/usr/lib:/tmp/.mount_hex/lib",
+            ),
+            (
+                "GDK_PIXBUF_MODULE_FILE",
+                "/tmp/.mount_hex/usr/lib/loaders.cache",
+            ),
         ]);
         assert!(got.contains(&("LD_LIBRARY_PATH".into(), None)));
         assert!(got.contains(&("GDK_PIXBUF_MODULE_FILE".into(), None)));
