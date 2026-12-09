@@ -986,6 +986,8 @@ pub fn spawn_daemon() -> anyhow::Result<()> {
         });
 
     let mut cmd = Command::new(&path);
+    // hexd outlives an AppImage, and so must not inherit its library paths.
+    hex_protocol::appimage::clean_command(&mut cmd);
     cmd.stdin(Stdio::null()).stdout(Stdio::null());
     match log {
         Some(file) => cmd.stderr(file),
