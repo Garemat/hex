@@ -12,11 +12,6 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-# Run from a hex session, hexd's tests would inherit that session's id and
-# socket, and hexd (which forgets them at startup) would then ignore the
-# socket each test gives it. Tests mustn't talk to the hex they run under.
-unset HEX_SESSION_ID HEX_SOCKET
-
 what="${1:-all}"
 case "$what" in
   all | rust | web) ;;
