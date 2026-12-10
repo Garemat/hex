@@ -379,6 +379,10 @@ impl Conversations for Claude {
         live_conversation_in(&claude_dir()?, pid)
     }
 
+    fn live_cwd(&self, pid: u32) -> Option<PathBuf> {
+        live_cwd_in(&claude_dir()?, pid)
+    }
+
     fn transcript(&self, home: Option<&Path>, cwd: &Path, id: &str) -> Option<PathBuf> {
         let root = match home {
             Some(h) => h.join(".claude"),
@@ -438,14 +442,27 @@ fn transcript_in(root: &Path, cwd: &Path, id: &str) -> PathBuf {
         .join(format!("{id}.jsonl"))
 }
 
-/// The conversation a running Claude process is on right now. Claude keeps
-/// `sessions/<pid>.json` up to date, including after `/clear`.
-fn live_conversation_in(root: &Path, pid: u32) -> Option<String> {
+/// What a running Claude process says about itself in `sessions/<pid>.json`,
+/// which it keeps up to date (after `/clear`, or a move to a worktree).
+fn live_state_in(root: &Path, pid: u32) -> Option<serde_json::Value> {
     let text = std::fs::read_to_string(root.join("sessions").join(format!("{pid}.json"))).ok()?;
     let v: serde_json::Value = serde_json::from_str(&text).ok()?;
-    (v["pid"].as_u64() == Some(u64::from(pid)))
-        .then(|| v["sessionId"].as_str().map(str::to_owned))
-        .flatten()
+    (v["pid"].as_u64() == Some(u64::from(pid))).then_some(v)
+}
+
+/// The conversation a running Claude process is on right now.
+fn live_conversation_in(root: &Path, pid: u32) -> Option<String> {
+    live_state_in(root, pid)?["sessionId"]
+        .as_str()
+        .map(str::to_owned)
+}
+
+/// The folder a running Claude process is in right now.
+fn live_cwd_in(root: &Path, pid: u32) -> Option<PathBuf> {
+    live_state_in(root, pid)?["cwd"]
+        .as_str()
+        .filter(|c| !c.is_empty())
+        .map(PathBuf::from)
 }
 
 /// Whether Claude's state trusts `folder` or a folder above it.
@@ -512,6 +529,34 @@ mod tests {
         );
         assert_eq!(live_conversation_in(root.path(), 43), None);
         assert_eq!(live_conversation_in(root.path(), 44), None);
+    }
+
+    #[test]
+    fn reads_the_live_folder_by_pid() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(root.path().join("sessions")).unwrap();
+        std::fs::write(
+            root.path().join("sessions/42.json"),
+            r#"{"pid":42,"sessionId":"abc","cwd":"/work/tree"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.path().join("sessions/43.json"),
+            r#"{"pid":43,"sessionId":"abc"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.path().join("sessions/44.json"),
+            r#"{"pid":7,"sessionId":"stale","cwd":"/old"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            live_cwd_in(root.path(), 42),
+            Some(PathBuf::from("/work/tree"))
+        );
+        assert_eq!(live_cwd_in(root.path(), 43), None, "no folder recorded");
+        assert_eq!(live_cwd_in(root.path(), 44), None, "someone else's file");
+        assert_eq!(live_cwd_in(root.path(), 45), None);
     }
 
     #[test]

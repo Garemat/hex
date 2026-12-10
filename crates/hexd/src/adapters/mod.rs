@@ -110,6 +110,12 @@ pub trait Conversations: Sync {
     /// The conversation a running process is on now (it can change, e.g.
     /// after `/clear`).
     fn live(&self, pid: u32) -> Option<String>;
+    /// The folder a running process is in now. An agent can move (Claude
+    /// Code's worktrees) and takes its transcript to the new folder's
+    /// project, so that's where to look for it, and to resume it from.
+    fn live_cwd(&self, _pid: u32) -> Option<std::path::PathBuf> {
+        None
+    }
     /// For a tool that picks its own conversation ids (and doesn't tie
     /// them to its process): the conversation a session started in `cwd`
     /// at `since_ms` is on, not one of `taken` (other sessions').
