@@ -12,7 +12,7 @@ use hex_protocol::{
 };
 use interprocess::local_socket::tokio::Stream;
 use parking_lot::Mutex;
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{collections::HashMap, path::Path, sync::Arc, time::Duration};
 use tokio::{
     sync::{broadcast, mpsc, watch},
     task::JoinHandle,
@@ -263,12 +263,12 @@ impl Daemon {
                     spell
                         .tool()
                         .and_then(|t| t.conversations())
-                        .zip(s.cwd.as_deref())
-                        .and_then(|(c, cwd)| {
+                        .zip(s.resume_dir())
+                        .and_then(|(c, dir)| {
                             crate::adapters::resumable(
                                 c,
                                 home.as_deref(),
-                                cwd,
+                                dir,
                                 s.conversation.as_deref(),
                                 s.id,
                             )
@@ -279,7 +279,11 @@ impl Daemon {
                 runtime: s.runtime,
                 cloud_size: None,
                 spell: s.spell.clone(),
-                cwd: s.cwd.clone(),
+                // A conversation resumes from the folder it's kept under.
+                cwd: match &resume {
+                    Some(_) => s.resume_dir().map(Path::to_path_buf),
+                    None => s.cwd.clone(),
+                },
                 cols: s.cols,
                 rows: s.rows,
                 model: s.model.clone(),
@@ -322,18 +326,17 @@ impl Daemon {
 
     pub(crate) fn save_manifest(&self) {
         let now = session::now_ms();
-        let mut live: Vec<(SessionInfo, (u16, u16), crate::spells::Options)> = self
+        let mut saved: Vec<Saved> = self
             .sessions
             .lock()
             .values()
-            .map(|s| (s.info(), s.size(), s.options().clone()))
-            .filter(|(info, _, _)| restore::keep(info, now))
+            .filter_map(|s| {
+                let info = s.info();
+                restore::keep(&info, now)
+                    .then(|| Saved::of(&info, s.agent_cwd(), s.size(), s.options()))
+            })
             .collect();
-        live.sort_by_key(|(info, _, _)| info.created_ms);
-        let saved: Vec<Saved> = live
-            .iter()
-            .map(|(info, size, options)| Saved::of(info, *size, options))
-            .collect();
+        saved.sort_by_key(|s| s.created_ms);
         self.manifest.save(&saved);
     }
 

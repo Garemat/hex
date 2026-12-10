@@ -234,6 +234,10 @@ esac
             std::env::var("PATH").unwrap_or_default()
         ),
     );
+    // Run inside a hex session, the test would inherit that session's id,
+    // and hexd (which forgets a session's id and socket at startup) would
+    // then ignore the socket given here and go for the real one.
+    cmd.env_remove(hex_protocol::ENV_SESSION_ID);
     cmd.env("HEX_SOCKET", &addr)
         .env("HEX_PLAN_LIMITS", "0")
         .env("HEX_CONFIG_DIR", dir.path().join("hex"))

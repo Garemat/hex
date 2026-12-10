@@ -25,6 +25,10 @@ pub struct Saved {
     /// The agent's own conversation id, when known.
     #[serde(default)]
     pub conversation: Option<String>,
+    /// Where the agent had moved to from `cwd` (Claude Code's worktrees):
+    /// its conversation is kept, and resumes, there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_cwd: Option<PathBuf>,
     pub cols: u16,
     pub rows: u16,
     /// Model and effort it was started with.
@@ -49,6 +53,7 @@ pub struct Saved {
 impl Saved {
     pub fn of(
         info: &SessionInfo,
+        agent_cwd: Option<PathBuf>,
         (cols, rows): (u16, u16),
         options: &crate::spells::Options,
     ) -> Self {
@@ -58,6 +63,7 @@ impl Saved {
             cwd: info.cwd.clone(),
             created_ms: info.created_ms,
             conversation: info.agent_session_id.clone(),
+            agent_cwd,
             cols,
             rows,
             model: options.model.clone(),
@@ -68,6 +74,18 @@ impl Saved {
             sandbox: info.sandbox.clone(),
             keep_awake: info.keep_awake,
         }
+    }
+}
+
+impl Saved {
+    /// The folder a restored agent resumes from, and under whose project its
+    /// conversation is kept: where it had moved to, if that is still there,
+    /// else where it started.
+    pub fn resume_dir(&self) -> Option<&Path> {
+        self.agent_cwd
+            .as_deref()
+            .filter(|d| d.is_dir())
+            .or(self.cwd.as_deref())
     }
 }
 
@@ -146,6 +164,7 @@ mod tests {
             cwd: Some(cwd.to_path_buf()),
             created_ms,
             conversation: conversation.map(str::to_owned),
+            agent_cwd: None,
             cols: 80,
             rows: 24,
             model: None,
@@ -156,6 +175,41 @@ mod tests {
             sandbox: None,
             keep_awake: false,
         }
+    }
+
+    #[test]
+    fn resumes_from_where_the_agent_moved_to() {
+        let start = tempfile::tempdir().unwrap();
+        let moved = tempfile::tempdir().unwrap();
+        let mut s = saved(start.path(), 1, Some("c"));
+        assert_eq!(s.resume_dir(), Some(start.path()));
+
+        s.agent_cwd = Some(moved.path().to_path_buf());
+        assert_eq!(s.resume_dir(), Some(moved.path()));
+
+        // Its folder is gone (a removed worktree): back to where it started.
+        let gone = moved.path().to_path_buf();
+        drop(moved);
+        s.agent_cwd = Some(gone);
+        assert_eq!(s.resume_dir(), Some(start.path()));
+    }
+
+    #[test]
+    fn a_manifest_from_before_agent_cwd_still_loads() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sessions.json");
+        let id = SessionId::new();
+        std::fs::write(
+            &path,
+            format!(
+                r#"[{{"id":"{id}","spell":"claude","cwd":"/w","created_ms":1,"conversation":"c","cols":80,"rows":24}}]"#
+            ),
+        )
+        .unwrap();
+        let (_, back) = Manifest::at(Some(path));
+        assert_eq!(back.len(), 1);
+        assert_eq!(back[0].agent_cwd, None);
+        assert_eq!(back[0].conversation.as_deref(), Some("c"));
     }
 
     #[test]

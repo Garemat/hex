@@ -50,6 +50,10 @@ pub struct Session {
     usage: Mutex<Option<Box<dyn crate::adapters::Tracker>>>,
     /// The agent's transcript, once found (Claude Code).
     transcript: Mutex<Option<std::path::PathBuf>>,
+    /// The folder the agent is in, when it has moved from the one it was
+    /// started in (Claude Code's worktrees): its transcript is kept under
+    /// that folder's project, and it resumes from there.
+    agent_cwd: Mutex<Option<std::path::PathBuf>>,
     /// Model and effort it was started with (kept for restore; the first
     /// prompt isn't).
     options: crate::spells::Options,
@@ -255,6 +259,7 @@ impl Session {
             tool: spell.tool(),
             usage: Mutex::default(),
             transcript: Mutex::default(),
+            agent_cwd: Mutex::default(),
             output,
             events,
             forgotten: Default::default(),
@@ -385,6 +390,11 @@ impl Session {
     }
 
     /// Model and effort it was started with.
+    /// Where the agent is now, if it isn't where it started (see the field).
+    pub fn agent_cwd(&self) -> Option<std::path::PathBuf> {
+        self.agent_cwd.lock().clone()
+    }
+
     pub fn options(&self) -> &crate::spells::Options {
         &self.options
     }
@@ -780,6 +790,18 @@ impl Session {
         };
         let Some(cwd) = cwd else { return false };
         let home = self.home();
+        // The agent may have moved on from the folder it started in (Claude
+        // Code enters worktrees), taking its transcript with it. Follow it;
+        // keep the last folder if the agent stops saying where it is.
+        if home.is_none()
+            && let Some(dir) = self
+                .pid
+                .and_then(|pid| conversations.live_cwd(pid))
+                .filter(|d| d.is_dir())
+        {
+            *self.agent_cwd.lock() = (dir != cwd).then_some(dir);
+        }
+        let here = self.agent_cwd().unwrap_or_else(|| cwd.clone());
         // A process in a sandbox has another pid: keep the id hex chose.
         let live = match home {
             Some(_) => None,
@@ -791,11 +813,12 @@ impl Session {
         else {
             return false;
         };
-        // The same conversation: its transcript hasn't moved.
+        // The same conversation, and its transcript hasn't moved.
         let cached = (known.as_deref() == Some(&conversation))
             .then(|| self.transcript.lock().clone())
-            .flatten();
-        let Some(path) = cached.or_else(|| conversations.transcript(home, &cwd, &conversation))
+            .flatten()
+            .filter(|p| p.is_file());
+        let Some(path) = cached.or_else(|| conversations.transcript(home, &here, &conversation))
         else {
             return false;
         };
