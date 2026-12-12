@@ -201,11 +201,8 @@ jobs:
       contents: write
     with:
       tag: v${{ needs.version.outputs.version }}
-    # A called workflow gets none of the repo's secrets unless they're passed.
-    # Only the two it needs to sign the update file, not `inherit`.
-    secrets:
-      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+    # No secrets are passed down: its `sign` job takes the signing key from
+    # the release-signing environment itself.
 
   # Opens the winget-pkgs PR for the new version from the Garemat fork.
   # Needs the WINGET_TOKEN secret (a classic token with public_repo);

@@ -12,11 +12,6 @@ on:
       tag:
         type: string
         required: true
-    secrets:
-      TAURI_SIGNING_PRIVATE_KEY:
-        required: false
-      TAURI_SIGNING_PRIVATE_KEY_PASSWORD:
-        required: false
   schedule:
     - cron: "41 */6 * * *"
   workflow_dispatch:
