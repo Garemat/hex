@@ -31,8 +31,8 @@ and CodeQL.
 
 Dependabot opens grouped weekly PRs for cargo, npm and Actions, holding back
 any release younger than 48 hours (`cooldown`; security updates skip it).
-`dependabot-automerge.yml` turns on auto-merge for the non-major ones, so
-they merge once the required checks pass.
+Some of them merge themselves once the required checks pass, and the rest
+wait for a person: see [Dependencies](#dependencies) below.
 
 ### 2. The release PR (`release-please.yml`)
 
@@ -124,6 +124,47 @@ a throwaway key made on the runner and publishes nothing. It checks that:
 It is not a required check, because it only runs for some PRs. It does not
 cover macOS, the real key or the publish step.
 
+## Dependencies
+
+Three things keep the dependency graph in check, and one decides which
+updates merge themselves.
+
+**`deny.toml` and `Dependency policy`.** `cargo deny` checks, on every PR
+and as a required check: licences (permissive ones and MPL-2.0 only; no GPL,
+LGPL or AGPL), banned crates and wildcard requirements, and sources
+(crates.io only, no git dependencies). It also runs the tests for the
+auto-merge policy below.
+
+**`Advisories`.** Not a required check, so a vulnerability published today
+doesn't stop every unrelated merge, including the update that fixes it. It
+runs on PRs, on `main` and every day, so a failure is visible. It runs
+`cargo deny check advisories` (known vulnerabilities, unsound code *anywhere*
+in the graph, and yanked releases; set to deny) and `npm audit` for what
+ships in the app. An advisory we accept is an entry in `deny.toml` with its
+reason. Today that is RUSTSEC-2024-0429 (`glib` 0.18, which Tauri's GTK3
+stack pins; the affected `VariantStrIter` isn't called by anything in the
+graph). Dependabot's alert for it was dismissed as *vulnerable code not
+used* with the same reasoning; revisit when Tauri moves to GTK4.
+
+**Which Dependabot PRs merge themselves** (`dependabot-automerge.yml`, the
+rules in `.github/scripts/automerge-policy.sh`, tested in CI):
+
+| Update | Merges itself |
+|---|---|
+| GitHub Action, any size | never: an Action runs in the release pipeline, where the signing key is |
+| Any major bump | never |
+| cargo | patch only: every crate ships in the app and runs a build script in CI |
+| npm | patch; minor too for development (build-time) dependencies only |
+| Security update (labelled `security`), not major, not an Action | yes, whatever the size |
+
+The rest wait for a person. The policy is read from the base branch, not from
+the PR it judges. A security update's title is rewritten to `fix(deps): ...`
+so it counts as a fix and release-please opens a release PR for it; routine
+updates are `chore:` and release nothing. Merging that release PR is still
+yours. If Dependabot doesn't label a security update `security`, it is
+treated as a routine one (held if it's more than a patch), so the failure is
+to hold, not to merge.
+
 ## What is protected where
 
 | Secret | Lives in | Used by |
@@ -135,7 +176,7 @@ cover macOS, the real key or the publish step.
 - Build jobs have `contents: read` and no secrets. Workflow permissions
   default to read-only; `sign`, `publish` and the macOS call ask for write.
 - Every action is pinned to a commit SHA, with the version in a comment.
-  Dependabot updates the pins.
+  Dependabot updates the pins, and never merges them itself.
 - A fine-grained token can't open a PR in `microsoft/winget-pkgs`, which is
   why winget uses a classic one.
 - The split protects the *key*. A compromised dependency could still make
