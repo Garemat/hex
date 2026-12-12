@@ -85,6 +85,42 @@ pub fn anthropic_base(url: &str) -> String {
     }
 }
 
+/// The host of an `http://` (not `https://`) URL that isn't this machine or
+/// a private network, else `None`. A key sent to it travels in the clear.
+///
+/// Local means: `localhost`, an address in a loopback, private or
+/// link-local range (192.168/16 and friends, `fc00::/7`), a name ending
+/// `.local`, `.lan`, `.internal` or `.home.arpa`, or a name with no dot at
+/// all (what a LAN host or a container is called). A name can't be checked
+/// further without looking it up, which a URL check mustn't do.
+pub fn remote_plain_http_host(url: &str) -> Option<String> {
+    let url = url.trim();
+    let (scheme, rest) = url.split_once("://")?;
+    if !scheme.eq_ignore_ascii_case("http") {
+        return None;
+    }
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let authority = authority.rsplit('@').next()?;
+    let host = match authority.strip_prefix('[') {
+        Some(v6) => v6.split_once(']').map_or(v6, |(h, _)| h),
+        None => authority.rsplit_once(':').map_or(authority, |(h, _)| h),
+    };
+    let lower = host.to_ascii_lowercase();
+    let local = match lower.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(ip)) => ip.is_loopback() || ip.is_private() || ip.is_link_local(),
+        Ok(std::net::IpAddr::V6(ip)) => {
+            ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local()
+        }
+        Err(_) => {
+            !lower.contains('.')
+                || [".localhost", ".local", ".lan", ".internal", ".home.arpa"]
+                    .iter()
+                    .any(|s| lower.ends_with(s))
+        }
+    };
+    (!local).then(|| host.to_owned())
+}
+
 impl Client {
     /// A client for `api` at `base` (see [`openai_base`], [`anthropic_base`]).
     pub fn new(api: Api, base: String, model: &str, key: Option<String>) -> Result<Self, String> {
@@ -93,6 +129,13 @@ impl Client {
         }
         if api == Api::Anthropic && key.is_none() {
             return Err("The Claude API needs an API key.".into());
+        }
+        if key.is_some()
+            && let Some(host) = remote_plain_http_host(&base)
+        {
+            return Err(format!(
+                "Not sending an API key over plain HTTP to {host}: anyone on the way could read it. Use an https:// address, or a server on this machine or your local network."
+            ));
         }
         let provider = api;
         // reqwest is built without a TLS backend of its own; use ring's.
@@ -705,5 +748,110 @@ mod wire {
         assert_eq!(body["system"][0]["cache_control"]["type"], "ephemeral");
         assert!(body.get("tools").is_none());
         assert!(body.get("temperature").is_none());
+    }
+}
+
+#[cfg(test)]
+mod plain_http {
+    use super::*;
+
+    #[test]
+    fn plain_http_is_fine_on_this_machine_and_the_local_network() {
+        for url in [
+            "http://localhost:11434/v1",
+            "http://LOCALHOST/v1",
+            "http://127.0.0.1:1234/v1",
+            "http://[::1]:8080/v1",
+            "http://192.168.1.20:8000/v1",
+            "http://10.0.0.5/v1",
+            "http://172.16.4.2:9000",
+            "http://169.254.1.1/v1",
+            "http://[fd12:3456::1]:80/v1",
+            "http://[fe80::1]/v1",
+            "http://ollama:11434/v1",
+            "http://gpu-box.lan/v1",
+            "http://llm.local:8080/v1",
+            "http://models.internal/v1",
+            "http://router.home.arpa/v1",
+            "http://app.localhost:3000/v1",
+            "http://user:pass@192.168.0.9/v1",
+        ] {
+            assert_eq!(remote_plain_http_host(url), None, "{url}");
+        }
+    }
+
+    #[test]
+    fn plain_http_to_anywhere_else_is_named() {
+        let host = |url: &str| remote_plain_http_host(url);
+        assert_eq!(
+            host("http://api.example.com/v1").as_deref(),
+            Some("api.example.com")
+        );
+        assert_eq!(host("http://8.8.8.8:8080/v1").as_deref(), Some("8.8.8.8"));
+        assert_eq!(host("http://172.32.0.1/v1").as_deref(), Some("172.32.0.1"));
+        assert_eq!(
+            host("http://[2606:4700::1111]/v1").as_deref(),
+            Some("2606:4700::1111")
+        );
+        // A local-looking name in the user part or the path isn't the host.
+        assert_eq!(
+            host("http://localhost@evil.example/v1").as_deref(),
+            Some("evil.example")
+        );
+        assert_eq!(
+            host("http://evil.example/localhost").as_deref(),
+            Some("evil.example")
+        );
+        // A name that only ends like a local one.
+        assert_eq!(
+            host("http://notlocal.example.com/v1").as_deref(),
+            Some("notlocal.example.com")
+        );
+        assert_eq!(
+            host("HTTP://API.EXAMPLE.COM/v1").as_deref(),
+            Some("API.EXAMPLE.COM")
+        );
+    }
+
+    #[test]
+    fn https_and_other_schemes_are_not_this_check() {
+        assert_eq!(remote_plain_http_host("https://api.openai.com/v1"), None);
+        assert_eq!(remote_plain_http_host("https://api.example.com"), None);
+        assert_eq!(remote_plain_http_host("not a url"), None);
+    }
+
+    #[test]
+    fn a_key_is_not_sent_over_plain_http_to_a_remote_host() {
+        let remote = "http://api.example.com/v1".to_string();
+        let err = Client::new(Api::Openai, remote.clone(), "m", Some("sk-x".into()))
+            .err()
+            .expect("it should refuse");
+        assert!(
+            err.contains("api.example.com") && err.contains("plain HTTP"),
+            "{err}"
+        );
+        // The same for the Claude API.
+        assert!(Client::new(Api::Anthropic, remote.clone(), "m", Some("k".into())).is_err());
+        // No key, nothing to leak: a keyless server is fine.
+        assert!(Client::new(Api::Openai, remote, "m", None).is_ok());
+        // With a key, https and a local server are fine.
+        assert!(
+            Client::new(
+                Api::Openai,
+                "https://api.example.com/v1".into(),
+                "m",
+                Some("k".into())
+            )
+            .is_ok()
+        );
+        assert!(
+            Client::new(
+                Api::Openai,
+                "http://localhost:11434/v1".into(),
+                "m",
+                Some("k".into())
+            )
+            .is_ok()
+        );
     }
 }

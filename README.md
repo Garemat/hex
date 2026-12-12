@@ -500,7 +500,10 @@ Pick its model once under **Settings → Assistant**:
 
 Haiku is quick, cheap, and enough for most questions. API keys are kept in
 the system keychain, never in `settings.toml`; `ANTHROPIC_API_KEY` /
-`OPENAI_API_KEY` work too. The first time you open it,
+`OPENAI_API_KEY` work too, for the provider's own server (a custom server URL
+only ever gets a key you saved for it, and a key is never sent over plain
+`http://` to a host outside your machine or local network). The first time
+you open it,
 hex reminds you that the assistant reads every session's terminal and Claude
 conversation and sends what it reads to that model.
 
