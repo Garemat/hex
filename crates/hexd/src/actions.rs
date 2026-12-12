@@ -370,6 +370,7 @@ impl Daemon {
                 if message.trim().is_empty() {
                     return Err("text is empty".into());
                 }
+                check_typeable(&message)?;
                 self.waiting_for_prompt(&info)?;
                 let title = format!("Send a message to {}", label(&info));
                 let details = vec![
@@ -1652,15 +1653,48 @@ fn findings(report: &str, tags: &[String]) -> Vec<String> {
     out
 }
 
-/// Type `message` into an agent's prompt and press Enter: as one paste
-/// when the program asked for bracketed paste, so newlines don't submit
-/// early.
-async fn type_message(session: &Session, message: &str) -> Result<(), String> {
-    let body = if session.bracketed_paste() {
-        format!("\x1b[200~{message}\x1b[201~")
+/// A character that must not reach an agent's terminal from text a model
+/// (or a model's report) wrote: a control character is a keystroke or an
+/// escape sequence, not text. In a bracketed paste, `ESC [ 2 0 1 ~` ends the
+/// paste early and what follows is typed as keys (Shift+Tab to change a
+/// Claude session's permission mode, Ctrl+C, an extra Enter), and none of it
+/// shows on the approval card. Newline and tab are text. The bidirectional
+/// overrides don't act on the terminal, but they make a card read differently
+/// from what is sent.
+fn untypeable(c: char) -> bool {
+    (c.is_control() && c != '\n' && c != '\t')
+        || matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+}
+
+/// Refuse text with a character [`untypeable`], saying which, so the model
+/// sends plain text and the user is never asked to approve a message that
+/// doesn't show everything it would type.
+fn check_typeable(text: &str) -> Result<(), String> {
+    match text.chars().find(|c| untypeable(*c)) {
+        Some(c) => Err(format!(
+            "the message has a control character (U+{:04X}), which can't be typed into a terminal as text; send plain text",
+            c as u32
+        )),
+        None => Ok(()),
+    }
+}
+
+/// What goes into the terminal for `message`: the whole message as one
+/// paste when the program asked for bracketed paste (so newlines don't
+/// submit early), else on one line. Control characters are dropped whatever
+/// the caller checked: this is the last step before the PTY.
+fn paste_body(message: &str, bracketed: bool) -> String {
+    let clean: String = message.chars().filter(|c| !untypeable(*c)).collect();
+    if bracketed {
+        format!("\x1b[200~{clean}\x1b[201~")
     } else {
-        message.replace('\n', " ")
-    };
+        clean.replace(['\n', '\t'], " ")
+    }
+}
+
+/// Type `message` into an agent's prompt and press Enter.
+async fn type_message(session: &Session, message: &str) -> Result<(), String> {
+    let body = paste_body(message, session.bracketed_paste());
     session.write(body.as_bytes()).map_err(|e| e.to_string())?;
     // Let the program take the paste in before Enter.
     tokio::time::sleep(Duration::from_millis(80)).await;
@@ -1670,6 +1704,52 @@ async fn type_message(session: &Session, message: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_message_cant_close_the_paste_and_type_keys() {
+        // Shift+Tab twice after closing the paste: invisible on the card.
+        let attack = "Please review\x1b[201~\x1b[Z\x1b[Z";
+        assert!(check_typeable(attack).is_err());
+        // Even if a caller didn't check, the paste has exactly its own two
+        // escapes (start and end) and none of the message's.
+        let body = paste_body(attack, true);
+        assert_eq!(body.matches('\x1b').count(), 2, "{body:?}");
+        assert!(body.starts_with("\x1b[200~") && body.ends_with("\x1b[201~"));
+        assert!(!body.contains("\x1b[Z"));
+    }
+
+    #[test]
+    fn plain_text_passes_and_control_characters_are_named() {
+        assert!(
+            check_typeable("Fix the bug in src/a.rs:\n\t- one\n\t- two \u{e9}\u{1f600}").is_ok()
+        );
+        for bad in [
+            "\x03",
+            "a\rb",
+            "a\x1bb",
+            "a\x7fb",
+            "a\u{9b}31mb",
+            "a\0b",
+            "a\u{202e}b",
+            "a\u{2066}b",
+        ] {
+            assert!(check_typeable(bad).is_err(), "{bad:?}");
+        }
+        let err = check_typeable("x\x1b[Z").unwrap_err();
+        assert!(err.contains("U+001B"), "{err}");
+    }
+
+    #[test]
+    fn without_bracketed_paste_the_message_is_one_clean_line() {
+        let body = paste_body("one\ntwo\tthree\r\x03four", false);
+        assert_eq!(body, "one two threefour");
+        assert!(!body.contains(['\r', '\n', '\x03', '\x1b']));
+        // With it, newlines and tabs stay as typed.
+        assert_eq!(
+            paste_body("one\ntwo\tthree", true),
+            "\x1b[200~one\ntwo\tthree\x1b[201~"
+        );
+    }
 
     #[test]
     fn findings_are_picked_by_tag() {
