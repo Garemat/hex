@@ -464,7 +464,11 @@ mod tests {
         assert_eq!(launch.effort.as_deref(), Some("high"));
         let args = &launch.args;
         let at = |flag: &str| args.iter().position(|a| a == flag).unwrap();
-        assert_eq!(args[at("--disallowedTools") + 1], "Edit,Write,NotebookEdit");
+        // A planner reads and plans: no editing tools, and no shell to edit with.
+        assert_eq!(
+            args[at("--disallowedTools") + 1],
+            "Edit,Write,NotebookEdit,Bash"
+        );
         assert_eq!(
             args[args.len() - 2],
             "--append-system-prompt",

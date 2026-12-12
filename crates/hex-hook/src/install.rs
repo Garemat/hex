@@ -18,6 +18,24 @@ pub const EVENTS: &[&str] = &[
 
 const MARKER: &str = "hex-hook";
 
+/// `path` as Claude Code will run it: it runs a hook's command through a
+/// shell, so a path with a space in it (`C:\Users\Jane Doe\...`) or another
+/// character a shell reads would break. Left as it is when it needs no
+/// quoting, so the usual path stays the same.
+fn command_for(path: &Path) -> String {
+    let p = path.to_string_lossy();
+    let plain = p
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || "/\\:._-+@%=,~".contains(c));
+    if plain {
+        p.into_owned()
+    } else if cfg!(windows) {
+        format!("\"{p}\"")
+    } else {
+        format!("'{}'", p.replace('\'', "'\\''"))
+    }
+}
+
 fn is_ours(hook: &Value) -> bool {
     hook.get("command")
         .and_then(Value::as_str)
@@ -163,7 +181,7 @@ pub fn install() -> anyhow::Result<()> {
 
     let path = settings_path()?;
     let mut settings = read(&path)?;
-    let command = target.to_string_lossy().into_owned();
+    let command = command_for(&target);
     let changed = add_hooks(&mut settings, &command)?;
     if changed == 0 {
         println!("Claude Code hooks already point at {command}; nothing to do.");
@@ -227,6 +245,47 @@ mod tests {
         // A moved binary gets repointed rather than duplicated.
         assert_eq!(add_hooks(&mut s, "/other/hex-hook").unwrap(), EVENTS.len());
         assert_eq!(s["hooks"]["Stop"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn the_command_is_quoted_only_when_a_shell_would_misread_the_path() {
+        // The usual paths are left exactly as they are.
+        assert_eq!(
+            command_for(Path::new("/home/jane/.local/bin/hex-hook")),
+            "/home/jane/.local/bin/hex-hook"
+        );
+        assert_eq!(
+            command_for(Path::new(
+                "C:\\Users\\jane\\AppData\\Local\\hex\\bin\\hex-hook.exe"
+            )),
+            "C:\\Users\\jane\\AppData\\Local\\hex\\bin\\hex-hook.exe"
+        );
+        // A space (or anything else a shell reads) is quoted.
+        let spaced = command_for(Path::new("/home/jane doe/bin/hex-hook"));
+        let quote = if cfg!(windows) { '"' } else { '\'' };
+        assert_eq!(spaced, format!("{quote}/home/jane doe/bin/hex-hook{quote}"));
+        if !cfg!(windows) {
+            assert_eq!(
+                command_for(Path::new("/h/it's $HOME/hex-hook")),
+                "'/h/it'\\''s $HOME/hex-hook'"
+            );
+        }
+    }
+
+    #[test]
+    fn a_quoted_command_is_still_ours_and_replaces_an_unquoted_one() {
+        let mut s = existing();
+        add_hooks(&mut s, "/home/jane doe/bin/hex-hook").unwrap();
+        // The old, unquoted registration is repointed, not duplicated.
+        let quoted = command_for(Path::new("/home/jane doe/bin/hex-hook"));
+        assert_eq!(add_hooks(&mut s, &quoted).unwrap(), EVENTS.len());
+        assert_eq!(s["hooks"]["Stop"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            s["hooks"]["Stop"][0]["hooks"][0]["command"],
+            quoted.as_str()
+        );
+        // And uninstall still finds it.
+        assert_eq!(remove_hooks(&mut s), EVENTS.len());
     }
 
     #[test]

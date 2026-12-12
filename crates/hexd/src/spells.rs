@@ -242,7 +242,18 @@ impl Spell {
                 .option_template(name)
                 .ok_or_else(|| format!("the {} spell can't be started with a {name}", self.name))?;
             let key = format!("{{{name}}}");
-            args.extend(template.iter().map(|a| a.replace(&key, value)));
+            // The prompt is one argument, usually the last, and a CLI reads
+            // one that starts with `-` as an option: `--dangerously-skip-
+            // permissions` or `--settings ...` from a model's cast_session
+            // would be flags to claude or codex. A leading space makes it
+            // text for every CLI (a prompt that starts with a space reads the
+            // same).
+            let value = if name == "prompt" && value.starts_with('-') {
+                format!(" {value}")
+            } else {
+                value.clone()
+            };
+            args.extend(template.iter().map(|a| a.replace(&key, &value)));
         }
         Ok(args)
     }
@@ -900,6 +911,33 @@ mod tests {
                 .command(Launch::New { id: "u1" }, &full)
                 .is_err()
         );
+    }
+
+    // The wrapper is `/bin/sh`, which Windows has no copy of.
+    #[cfg(unix)]
+    #[test]
+    fn a_prompt_that_starts_with_a_dash_is_text_not_a_flag() {
+        let file: SpellsFile =
+            toml::from_str("[spells.my-claude]\ncmd = \"/bin/sh\"\ntool = \"claude\"\n").unwrap();
+        let spells = merge(defaults(), file);
+        let spell = spells.get("my-claude").unwrap();
+        let args = |prompt: &str| {
+            spell
+                .option_args(&Options {
+                    prompt: Some(prompt.into()),
+                    ..Options::default()
+                })
+                .unwrap()
+        };
+        // A model's cast_session could otherwise pick claude's or codex's flags.
+        assert_eq!(
+            args("--dangerously-skip-permissions"),
+            [" --dangerously-skip-permissions"]
+        );
+        assert_eq!(args("--settings {\"x\":1}"), [" --settings {\"x\":1}"]);
+        assert_eq!(args("- fix the bug"), [" - fix the bug"]);
+        // Anything else is untouched.
+        assert_eq!(args("fix the bug"), ["fix the bug"]);
     }
 
     // The wrapper is `/bin/sh`, which Windows has no copy of.

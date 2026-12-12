@@ -140,7 +140,9 @@ separate `tools.toml` was considered and dropped for now (see the review).
 
 1. **"Read-only" is three controls, not one.** Codex has a sandbox, an
    approval policy and MCP tool approvals; Claude's Edit/Write denylist
-   still leaves Bash; and hex's own MCP tools write outside any sandbox.
+   alone leaves Bash (a shell writes files too), so a Claude reviewer or
+   read-only lead also has Bash disallowed; and hex's own MCP tools write
+   outside any sandbox.
    → Adapters take a **role** (`Lead`, `Builder`, `Reviewer`, `Verifier`)
    and map it to their own controls. hexd enforces MCP scope server-side
    by the calling session's role: `save_review` only from a reviewer or

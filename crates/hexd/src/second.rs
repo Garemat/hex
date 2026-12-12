@@ -426,7 +426,7 @@ mod tests {
                 "--allowedTools",
                 "mcp__hex,Read,Grep,Glob",
                 "--disallowedTools",
-                "Edit,Write,NotebookEdit"
+                "Edit,Write,NotebookEdit,Bash"
             ]
         );
         assert_eq!(claude.extra[6], "--append-system-prompt");

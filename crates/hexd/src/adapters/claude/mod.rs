@@ -267,13 +267,17 @@ impl Agents for Claude {
             }
             .to_owned(),
         ];
-        // Read-only roles can't edit; a verifier keeps Bash (to run tests),
-        // which asks first, in the pane being watched.
+        // Read-only roles can't edit, and a shell can (`> file`, `sed -i`), so
+        // they don't get one either: a reviewer or a read-only lead reads and
+        // reports. A verifier keeps Bash (to run tests), which asks first, in
+        // the pane being watched.
         if checker || role == (Role::Lead { read_only: true }) {
-            args.extend([
-                "--disallowedTools".to_owned(),
-                "Edit,Write,NotebookEdit".to_owned(),
-            ]);
+            let denied = if role == Role::Verifier {
+                "Edit,Write,NotebookEdit"
+            } else {
+                "Edit,Write,NotebookEdit,Bash"
+            };
+            args.extend(["--disallowedTools".to_owned(), denied.to_owned()]);
         }
         // Last, and taking exactly one value, so a trailing prompt argument
         // isn't swallowed by the list-taking flags above.
@@ -475,6 +479,36 @@ fn trusted_in(state: &Value, folder: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hex_protocol::SessionId;
+
+    fn disallowed(role: Role) -> Option<String> {
+        let mcp = Mcp {
+            hexd: Path::new("/bin/hexd"),
+            socket: "/run/hex.sock",
+            session: SessionId::new(),
+            review: true,
+            approve: &[],
+            gateway: None,
+        };
+        let args = Claude.session_args(role, &mcp, "instructions");
+        let at = args.iter().position(|a| a == "--disallowedTools")?;
+        args.get(at + 1).cloned()
+    }
+
+    /// "Read-only" means it can't write through a shell either, except for a
+    /// verifier, who runs the tests.
+    #[test]
+    fn read_only_roles_have_no_shell_but_a_verifier_does() {
+        let tools = |role| disallowed(role).unwrap_or_default();
+        assert_eq!(tools(Role::Reviewer), "Edit,Write,NotebookEdit,Bash");
+        assert_eq!(
+            tools(Role::Lead { read_only: true }),
+            "Edit,Write,NotebookEdit,Bash"
+        );
+        assert_eq!(tools(Role::Verifier), "Edit,Write,NotebookEdit");
+        // A builder lead can do anything its settings allow.
+        assert_eq!(disallowed(Role::Lead { read_only: false }), None);
+    }
 
     #[test]
     fn claude_trust_is_recorded_and_everything_else_kept() {

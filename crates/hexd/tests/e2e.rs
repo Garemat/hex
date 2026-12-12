@@ -1173,7 +1173,7 @@ async fn teams_launch_and_save_plans() {
         "[--mcp-config]",
         "[--model][opus]",
         "[--effort][high]",
-        "[--disallowedTools][Edit,Write,NotebookEdit]",
+        "[--disallowedTools][Edit,Write,NotebookEdit,Bash]",
         "[plan the SCM choice]",
     ] {
         assert!(text.contains(want), "missing {want} in {text}");

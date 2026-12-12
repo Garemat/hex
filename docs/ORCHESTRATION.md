@@ -44,7 +44,7 @@ changing defaults.
 
 The second pass has two runners, `codex` and `claude`, both run by hexd on
 the user's own login as an interactive, read-only session (Codex: `-s
-read-only -a never`; Claude Code: Edit/Write disallowed) with hex's MCP
+read-only -a never`; Claude Code: Edit, Write and Bash disallowed) with hex's MCP
 server in `--review` scope. The reviewer hands its answer back with
 `save_review`, and hexd ends the session then. (The first version ran
 `codex exec` / `claude -p`, whose raw log read badly beside the planner.)
