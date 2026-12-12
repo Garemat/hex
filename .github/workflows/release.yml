@@ -33,7 +33,7 @@ jobs:
       version: ${{ steps.v.outputs.version }}
       release: ${{ steps.v.outputs.release }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - id: v
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -66,7 +66,7 @@ jobs:
           - { name: Linux (AppImage, deb, rpm), os: ubuntu-22.04, id: linux }
           - { name: Windows (msi, exe), os: windows-latest, id: windows }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Linux build dependencies
         if: runner.os == 'Linux'
@@ -77,13 +77,13 @@ jobs:
             libjavascriptcoregtk-4.1-dev librsvg2-dev \
             libayatana-appindicator3-dev libxdo-dev rpm
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: release
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: npm
@@ -117,7 +117,7 @@ jobs:
           ls -l dist
           [ -n "$(ls dist)" ]
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: installers-${{ matrix.id }}
           path: dist/*
@@ -134,9 +134,9 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
 
@@ -144,7 +144,7 @@ jobs:
         working-directory: app
         run: npm ci --ignore-scripts --no-audit --no-fund
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: installers-*
           path: dist
@@ -181,7 +181,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       # Goes live only if the update manifest is complete: a bad one would
       # break updating for everyone.
@@ -205,17 +205,21 @@ jobs:
     # the release-signing environment itself.
 
   # Opens the winget-pkgs PR for the new version from the Garemat fork.
-  # Needs the WINGET_TOKEN secret (a classic token with public_repo);
-  # without it this does nothing. The first version was submitted by hand.
+  # Needs the WINGET_TOKEN secret (a classic token with public_repo, as a
+  # fine-grained one can't open a PR in microsoft/winget-pkgs); without it
+  # this does nothing. It lives in the winget environment, main only.
+  # The first version was submitted by hand.
   winget:
     name: winget
     needs: [version, publish]
     runs-on: ubuntu-latest
+    environment: winget
+    permissions: {}
     env:
       WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
     steps:
       - if: env.WINGET_TOKEN != ''
-        uses: vedantmgoyal9/winget-releaser@v2
+        uses: vedantmgoyal9/winget-releaser@b7370d4d152efdce803a26cc6ca9eee58cb2ad54 # v2
         with:
           identifier: Garemat.hex
           version: ${{ needs.version.outputs.version }}
