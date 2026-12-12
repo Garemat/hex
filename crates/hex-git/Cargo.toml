@@ -2,6 +2,7 @@
 name = "hex-git"
 description = "hex's git workflow: hooks, checks, accounts, pushing and pull requests"
 version.workspace = true
+publish.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true

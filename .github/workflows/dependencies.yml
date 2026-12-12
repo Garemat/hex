@@ -1,0 +1,61 @@
+name: Dependencies
+
+# What may be in the dependency graph. `Dependency policy` is a required
+# check (the "Main" ruleset), so it runs on every pull request and is quick:
+# licences, banned and unknown sources (deny.toml), and the tests for the
+# Dependabot auto-merge policy. `Advisories` is not required: a vulnerability
+# published today shouldn't stop every unrelated merge, including the update
+# that fixes it. It runs on pull requests, on main and every day, where a
+# failure is visible.
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "23 6 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: dependencies-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  policy:
+    name: Dependency policy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Auto-merge policy tests
+        run: .github/scripts/test-automerge-policy.sh
+
+      - name: Licences, bans and sources
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          command: check licenses bans sources
+
+  advisories:
+    name: Advisories
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      # Known vulnerabilities, unsound code and yanked releases in any Rust
+      # dependency. Each accepted exception is in deny.toml with its reason.
+      - name: Rust advisories
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          command: check advisories
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+
+      # What ships in the app: the lockfile alone is enough, nothing is
+      # installed or run.
+      - name: npm advisories (shipped dependencies)
+        working-directory: app
+        run: npm audit --package-lock-only --omit=dev --audit-level=moderate
