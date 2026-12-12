@@ -88,18 +88,33 @@ HEX_SPAWN_DAEMON=0 npm run tauri dev
 release mode, bundles them inside the app, and writes installers for the
 current platform to `target/release/bundle/`.
 
-A merge into `main` that raises the version releases it. The version lives
-in `Cargo.toml` and `app/package.json`, and **both must stay equal**
-(`tauri.conf.json` reads its version from `package.json`). Merges that leave the version alone release nothing.
+Releases are cut by release-please. Don't bump versions by hand: a standing
+"release PR" (`chore(main): release X.Y.Z`) bumps the version in `Cargo.toml`
+(and `Cargo.lock`) and `app/package.json` (and its lockfile), and writes
+`CHANGELOG.md`, from the Conventional Commits on `main`. Merging it is the
+release: `release.yml` builds and publishes it. The full flow, what is
+protected where, and what to do when a step fails are in
+[docs/RELEASING.md](docs/RELEASING.md).
 
-- `.github/workflows/release.yml` builds Linux (AppImage, deb, rpm) and
-  Windows (msi, exe), tags the merge `v<version>`, and publishes the
-  release once both have built.
-- `release-macos.yml` then adds the macOS (Apple silicon) installer,
-  retrying every six hours if GitHub had no Mac free.
+- Only `feat`, `fix` and `deps` commits make a release; `chore`, `ci`,
+  `docs` and the rest don't, so pick the type for what the change does for
+  users. Before 1.0 a `feat` or `fix` bumps the patch.
+- The version lives in `Cargo.toml` and `app/package.json`, which must stay
+  equal (`tauri.conf.json` reads its version from `package.json`). The
+  `# x-release-please-version` comment on the `Cargo.toml` version line is
+  how release-please finds it: keep it.
+- `release.yml` builds Linux (AppImage, deb, rpm) and Windows (msi, exe)
+  without secrets; a separate `sign` job, the only one with the updater key,
+  signs and drafts the release; `publish` checks the update manifest before
+  it goes live. `release-macos.yml` then adds the macOS (Apple silicon)
+  installer, retrying every six hours if GitHub had no Mac free.
+- PRs that touch versions, lockfiles, `app/src-tauri/` or the release
+  workflows also run `release-rehearsal.yml`, which does the build, sign and
+  manifest steps with a throwaway key.
 - The Homebrew tap (Garemat/homebrew-tap) follows each release within the
   hour; winget is updated by CI too.
-- Builds aren't code-signed yet.
+- The installers aren't OS code-signed yet (no Authenticode or notarization);
+  the update files are signed with the updater key.
 
 ## Conventions
 
