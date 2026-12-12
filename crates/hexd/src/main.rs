@@ -111,8 +111,17 @@ async fn run() -> anyhow::Result<()> {
         waited += 1;
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
-    let listener = ListenerOptions::new()
-        .name(transport::socket_name(&addr)?)
+    let options = ListenerOptions::new().name(transport::socket_name(&addr)?);
+    // Windows: the default security descriptor lets any user read the pipe.
+    #[cfg(windows)]
+    let options = {
+        use interprocess::os::windows::local_socket::ListenerOptionsExt;
+        options.security_descriptor(
+            hex_protocol::winsec::owner_only_security_descriptor()
+                .context("making the pipe owner-only")?,
+        )
+    };
+    let listener = options
         .create_tokio()
         .with_context(|| format!("binding {addr}"))?;
     tracing::info!(%addr, pid = std::process::id(), "hexd listening");
@@ -122,6 +131,14 @@ async fn run() -> anyhow::Result<()> {
     loop {
         match listener.accept().await {
             Ok(stream) => {
+                // Not another user's, whatever the pipe's access says.
+                match transport::peer_is_current_user(&stream) {
+                    Ok(true) => {}
+                    other => {
+                        tracing::warn!(?other, "refusing a connection from another user");
+                        continue;
+                    }
+                }
                 let daemon = daemon.clone();
                 tokio::spawn(async move {
                     if let Err(e) = daemon.serve(stream).await {

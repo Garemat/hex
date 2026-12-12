@@ -93,5 +93,33 @@ pub async fn connect() -> io::Result<(Reader, Writer)> {
 
 pub async fn connect_to(addr: &str) -> io::Result<(Reader, Writer)> {
     let stream = Stream::connect(socket_name(addr)?).await?;
+    // The pipe's name is predictable, so another user could have made it
+    // first: send nothing to a program that isn't running as this user.
+    if !peer_is_current_user(&stream)? {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "the program at the other end of hex's pipe isn't running as you",
+        ));
+    }
     Ok(split(stream))
+}
+
+/// Whether the process at the other end of `stream` runs as the user running
+/// this one: refused by hexd for a client and by every client for hexd.
+///
+/// Only checked on Windows, where the pipe could otherwise be reached by
+/// another user logged in to the machine (see [`crate::winsec`]). On unix the
+/// socket is in an owner-only folder (0700), which keeps other users out.
+#[cfg(windows)]
+pub fn peer_is_current_user(stream: &Stream) -> io::Result<bool> {
+    let pid = stream
+        .peer_creds()?
+        .pid()
+        .ok_or_else(|| io::Error::other("couldn't tell which process is at the other end"))?;
+    crate::winsec::process_is_current_user(pid)
+}
+
+#[cfg(unix)]
+pub fn peer_is_current_user(_: &Stream) -> io::Result<bool> {
+    Ok(true)
 }
