@@ -1,15 +1,19 @@
 # Weekly dependency updates, grouped so each ecosystem is one PR.
+# `cooldown` holds back any release younger than 2 days, so a compromised
+# version that is yanked quickly never reaches us. Security updates ignore it.
 version: 2
 updates:
   - package-ecosystem: cargo
     directory: /
     schedule: { interval: weekly }
+    cooldown: { default-days: 2 }
     groups:
       cargo: { patterns: ["*"] }
     commit-message: { prefix: chore }
   - package-ecosystem: npm
     directory: /app
     schedule: { interval: weekly }
+    cooldown: { default-days: 2 }
     groups:
       npm: { patterns: ["*"] }
     # `tauri build` refuses an npm package whose major.minor differs from its
@@ -24,6 +28,7 @@ updates:
   - package-ecosystem: github-actions
     directory: /
     schedule: { interval: weekly }
+    cooldown: { default-days: 2 }
     groups:
       actions: { patterns: ["*"] }
     commit-message: { prefix: ci }
