@@ -983,6 +983,20 @@ async fn actions_wait_for_approval() {
     let (out, failed) = tool_output(&mut r, 4).await;
     assert!(failed && out.contains("doesn't report"), "{out}");
 
+    // A message with an escape sequence (here: close a paste, then Shift+Tab)
+    // is refused before anything is asked or typed.
+    send(
+        &mut w,
+        run(
+            5,
+            "send_prompt",
+            serde_json::json!({"session": &id[..8], "text": "review\u{1b}[201~\u{1b}[Z"}),
+        ),
+    )
+    .await;
+    let (out, failed) = tool_output(&mut r, 5).await;
+    assert!(failed && out.contains("control character"), "{out}");
+
     send(&mut w, ClientMsg::ListSessions).await;
     let count = expect(&mut r, |m| match m {
         DaemonMsg::Sessions { sessions } => Some(sessions.len()),

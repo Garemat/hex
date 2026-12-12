@@ -206,7 +206,7 @@ pub fn specs() -> Vec<ToolSpec> {
                 "type": "object",
                 "properties": {
                     "session": {"type": "string", "description": "Session id."},
-                    "text": {"type": "string", "description": "The message to send."},
+                    "text": {"type": "string", "description": "The message to send: plain text. Newlines and tabs are fine; other control characters (escape sequences, carriage returns) are refused."},
                 },
                 "required": ["session", "text"],
             }),
