@@ -1,0 +1,32 @@
+name: Dependabot auto-merge
+
+# Turns on auto-merge for Dependabot PRs. GitHub then merges each one only
+# once the required checks (see the "Main" ruleset) pass; a failing PR stays
+# open. Updates containing a semver-major bump are left for a human.
+
+on: pull_request
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  automerge:
+    if: github.event.pull_request.user.login == 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    steps:
+      - id: meta
+        uses: dependabot/fetch-metadata@v2
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Enable auto-merge unless a major bump is included
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR: ${{ github.event.pull_request.html_url }}
+          DEPS: ${{ steps.meta.outputs.updated-dependencies-json }}
+        run: |
+          if printf '%s' "$DEPS" | jq -e 'any(.[]; ."update-type" == "version-update:semver-major")' >/dev/null; then
+            echo "Major bump included; leaving for manual review."
+            exit 0
+          fi
+          gh pr merge --auto --squash "$PR"

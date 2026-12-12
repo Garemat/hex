@@ -96,6 +96,8 @@ impl Client {
         }
         let provider = api;
         // reqwest is built without a TLS backend of its own; use ring's.
+        // rustls deprecates this in favour of aws-lc-rs; we stay on ring.
+        #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
         let http = reqwest::Client::builder()
             .connect_timeout(std::time::Duration::from_secs(10))
