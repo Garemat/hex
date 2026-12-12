@@ -147,16 +147,21 @@ jobs:
             gh pr edit "$pr" --repo "$GITHUB_REPOSITORY" --remove-label 'autorelease: pending' --add-label 'autorelease: tagged'
           done
 
+  # Starts the macOS build as its own run, not as a called workflow: a called
+  # workflow's jobs don't get an environment's secrets, and its `sign` job
+  # needs the signing key from release-signing. (Starting a run this way is
+  # allowed with GITHUB_TOKEN.)
   macos:
     name: macOS
     needs: [version, publish]
-    uses: ./.github/workflows/release-macos.yml
+    runs-on: ubuntu-latest
     permissions:
-      contents: write
-    with:
-      tag: v${{ needs.version.outputs.version }}
-    # No secrets are passed down: its `sign` job takes the signing key from
-    # the release-signing environment itself.
+      actions: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: v${{ needs.version.outputs.version }}
+        run: gh workflow run release-macos.yml --repo "$GITHUB_REPOSITORY" --ref main -f tag="$TAG"
 
   # Opens the winget-pkgs PR for the new version from the Garemat fork.
   # Needs the WINGET_TOKEN secret (a classic token with public_repo, as a
