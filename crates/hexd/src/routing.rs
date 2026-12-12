@@ -302,7 +302,7 @@ fn clock(ms: u64) -> String {
     let Ok(at) = jiff::Timestamp::from_millisecond(ms as i64) else {
         return String::new();
     };
-    let at = at.to_zoned(jiff::tz::TimeZone::system());
+    let at = at.to_zoned_datetime(jiff::tz::TimeZone::system());
     if ms.saturating_sub(now_ms()) < 20 * 3_600_000 {
         at.strftime("%H:%M").to_string()
     } else {

@@ -116,10 +116,10 @@ impl Store {
 /// "Nov 29, 11:50pm (Europe/London)", "Mon 12:00am". The next such moment
 /// (a minute's slack) in the zone given, else this computer's.
 pub fn reset_ms(text: &str) -> Option<u64> {
-    reset_at(text, &jiff::Zoned::now())
+    reset_at(text, &jiff::ZonedDateTime::now())
 }
 
-fn reset_at(text: &str, now: &jiff::Zoned) -> Option<u64> {
+fn reset_at(text: &str, now: &jiff::ZonedDateTime) -> Option<u64> {
     use jiff::{ToSpan, civil};
     let (body, zone) = match text.split_once(" (") {
         Some((b, z)) => (b, z.trim_end_matches(')').trim()),
@@ -189,7 +189,10 @@ fn reset_at(text: &str, now: &jiff::Zoned) -> Option<u64> {
 
     let slack = now.timestamp().as_millisecond() - 60_000;
     let ms = |date: civil::Date| -> Option<i64> {
-        let z = date.at(hour, minute, 0, 0).to_zoned(tz.clone()).ok()?;
+        let z = date
+            .at(hour, minute, 0, 0)
+            .to_zoned_datetime(tz.clone())
+            .ok()?;
         Some(z.timestamp().as_millisecond())
     };
     let today = now.date();
@@ -315,12 +318,12 @@ mod tests {
     #[test]
     fn reads_reset_times() {
         // Sat 2026-11-28 14:00 in London.
-        let now: jiff::Zoned = "2026-11-28T14:00[Europe/London]".parse().unwrap();
+        let now: jiff::ZonedDateTime = "2026-11-28T14:00[Europe/London]".parse().unwrap();
         let at = |s: &str| {
             let ms = reset_at(s, &now).unwrap_or_else(|| panic!("{s}"));
             jiff::Timestamp::from_millisecond(ms as i64)
                 .unwrap()
-                .to_zoned(jiff::tz::TimeZone::get("Europe/London").unwrap())
+                .to_zoned_datetime(jiff::tz::TimeZone::get("Europe/London").unwrap())
                 .strftime("%a %Y-%m-%d %H:%M")
                 .to_string()
         };
