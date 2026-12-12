@@ -88,28 +88,110 @@ pub fn split(stream: Stream) -> (Reader, Writer) {
 
 /// Connect to the daemon at [`socket_address`].
 pub async fn connect() -> io::Result<(Reader, Writer)> {
+    // The default address, not one somebody pointed `HEX_SOCKET` at (which
+    // can be anywhere, a sandbox's mount included): its folder must be ours.
+    #[cfg(unix)]
+    if std::env::var_os(crate::ENV_SOCKET).is_none_or(|v| v.is_empty())
+        && let Some(dir) = std::path::Path::new(&default_socket_address()).parent()
+        && dir.exists()
+    {
+        check_socket_dir(dir)?;
+    }
     connect_to(&socket_address()).await
 }
 
 pub async fn connect_to(addr: &str) -> io::Result<(Reader, Writer)> {
     let stream = Stream::connect(socket_name(addr)?).await?;
-    // The pipe's name is predictable, so another user could have made it
-    // first: send nothing to a program that isn't running as this user.
-    if !peer_is_current_user(&stream)? {
+    // The socket or pipe is at a predictable address, so another user could
+    // have made it first: send nothing to a program that isn't running as
+    // this user.
+    if !server_is_current_user(&stream)? {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "the program at the other end of hex's pipe isn't running as you",
+            "the program at the other end of hexd's socket isn't running as you",
         ));
     }
     Ok(split(stream))
 }
 
+/// Whether hexd, at the other end of `stream`, runs as the user running this
+/// client. A client that connected to someone else's socket would hand them
+/// hook payloads and tool calls, and trust whatever they answered.
+#[cfg(unix)]
+fn server_is_current_user(stream: &Stream) -> io::Result<bool> {
+    // SAFETY: geteuid has no preconditions.
+    let ours = unsafe { libc::geteuid() };
+    // None where the platform can't say; the folder check still applies.
+    Ok(stream.peer_creds()?.euid().is_none_or(|uid| uid == ours))
+}
+
+#[cfg(windows)]
+fn server_is_current_user(stream: &Stream) -> io::Result<bool> {
+    peer_is_current_user(stream)
+}
+
+/// A real folder (not a link) that belongs to this user.
+#[cfg(unix)]
+fn own_real_folder(dir: &std::path::Path) -> io::Result<std::fs::Metadata> {
+    use std::os::unix::fs::MetadataExt;
+    let refuse = |why: &str| {
+        Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("not using {} for hex's socket: {why}", dir.display()),
+        ))
+    };
+    let meta = std::fs::symlink_metadata(dir)?;
+    if !meta.is_dir() {
+        return refuse("it isn't a real folder (a link?)");
+    }
+    // SAFETY: geteuid has no preconditions.
+    if meta.uid() != unsafe { libc::geteuid() } {
+        return refuse("it belongs to someone else");
+    }
+    Ok(meta)
+}
+
+/// Whether the folder holding the socket is a real folder of this user's that
+/// nobody else can write to. With no `XDG_RUNTIME_DIR` the socket goes in
+/// `/tmp/hex-<user>`, where another user can create the folder first, or make
+/// it a link, and be the one hex talks to.
+#[cfg(unix)]
+pub fn check_socket_dir(dir: &std::path::Path) -> io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = own_real_folder(dir)?;
+    if meta.mode() & 0o022 != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "not using {} for hex's socket: other users can write to it",
+                dir.display()
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// Make the socket's folder (if it isn't there) and owner-only: only once it
+/// is known to be ours and not a link, so an existing folder or link made by
+/// someone else is refused, not trusted and not changed. The mode is set
+/// after that check, so a folder made under a group-writable umask is fine.
+#[cfg(unix)]
+pub fn claim_socket_dir(dir: &std::path::Path) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir_all(dir)?;
+    own_real_folder(dir)?;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    check_socket_dir(dir)
+}
+
 /// Whether the process at the other end of `stream` runs as the user running
-/// this one: refused by hexd for a client and by every client for hexd.
+/// this one (see [`crate::winsec`]); hexd asks it of each client.
 ///
-/// Only checked on Windows, where the pipe could otherwise be reached by
-/// another user logged in to the machine (see [`crate::winsec`]). On unix the
-/// socket is in an owner-only folder (0700), which keeps other users out.
+/// Checked on Windows, where the pipe could otherwise be reached by another
+/// user logged in to the machine. Not on unix: the socket is in an owner-only
+/// folder (0700), which keeps other users out ([`claim_socket_dir`]), and a
+/// client in a Docker sandbox reaches the socket through a mount, where its
+/// credentials mean something else.
 #[cfg(windows)]
 pub fn peer_is_current_user(stream: &Stream) -> io::Result<bool> {
     let pid = stream
@@ -122,4 +204,71 @@ pub fn peer_is_current_user(stream: &Stream) -> io::Result<bool> {
 #[cfg(unix)]
 pub fn peer_is_current_user(_: &Stream) -> io::Result<bool> {
     Ok(true)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    fn mode(p: &std::path::Path) -> u32 {
+        std::fs::metadata(p).unwrap().permissions().mode() & 0o777
+    }
+
+    #[test]
+    fn a_new_folder_is_made_owner_only_even_under_a_group_writable_umask() {
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path().join("hex");
+        std::fs::create_dir(&dir).unwrap();
+        // As a umask of 002 would have made it.
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o775)).unwrap();
+        claim_socket_dir(&dir).unwrap();
+        assert_eq!(mode(&dir), 0o700);
+        // And one that isn't there yet.
+        let fresh = t.path().join("a/b/hex");
+        claim_socket_dir(&fresh).unwrap();
+        assert_eq!(mode(&fresh), 0o700);
+        check_socket_dir(&fresh).unwrap();
+    }
+
+    #[test]
+    fn a_link_or_a_file_is_not_a_socket_folder() {
+        let t = tempfile::tempdir().unwrap();
+        let real = t.path().join("real");
+        std::fs::create_dir(&real).unwrap();
+        let link = t.path().join("link");
+        symlink(&real, &link).unwrap();
+        // A link to a folder that is ours is still someone's choice of
+        // where hex's socket goes: refused, and its target left alone.
+        let err = claim_socket_dir(&link).unwrap_err();
+        assert!(err.to_string().contains("link"), "{err}");
+        assert!(check_socket_dir(&link).is_err());
+        let file = t.path().join("file");
+        std::fs::write(&file, "").unwrap();
+        assert!(check_socket_dir(&file).is_err());
+    }
+
+    #[test]
+    fn a_folder_other_users_can_write_to_is_refused() {
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path().join("hex");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o770)).unwrap();
+        let err = check_socket_dir(&dir).unwrap_err();
+        assert!(err.to_string().contains("other users can write"), "{err}");
+    }
+
+    #[test]
+    fn someone_elses_folder_is_refused_and_not_changed() {
+        // Root's folders: `/` and, in the `/tmp` fallback, the place another
+        // user would make theirs. (Skipped as root, who owns them.)
+        // SAFETY: geteuid has no preconditions.
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let before = mode(std::path::Path::new("/"));
+        let err = claim_socket_dir(std::path::Path::new("/")).unwrap_err();
+        assert!(err.to_string().contains("belongs to someone else"), "{err}");
+        assert_eq!(mode(std::path::Path::new("/")), before);
+    }
 }
