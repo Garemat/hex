@@ -14,7 +14,7 @@ use interprocess::local_socket::tokio::Stream;
 use parking_lot::Mutex;
 use std::{collections::HashMap, path::Path, sync::Arc, time::Duration};
 use tokio::{
-    sync::{broadcast, mpsc, watch},
+    sync::{broadcast, watch},
     task::JoinHandle,
 };
 
@@ -54,7 +54,7 @@ pub struct Daemon {
     net_asked: Mutex<std::collections::HashSet<String>>,
 }
 
-type Outbox = mpsc::UnboundedSender<DaemonMsg>;
+use crate::outbox::{self, Outbox};
 
 /// How many folders below home to look for git projects.
 const PROJECT_SCAN_DEPTH: usize = 3;
@@ -927,7 +927,7 @@ impl Daemon {
     /// Serve one client connection until it disconnects.
     pub async fn serve(self: Arc<Self>, stream: Stream) -> anyhow::Result<()> {
         let (mut reader, mut writer) = transport::split(stream);
-        let (tx, mut rx) = mpsc::unbounded_channel::<DaemonMsg>();
+        let (tx, mut rx, overflow) = outbox::channel(outbox::MAX_QUEUED_BYTES);
 
         let write_task = tokio::spawn(async move {
             while let Some(msg) = rx.recv().await {
@@ -975,7 +975,17 @@ impl Daemon {
         let mut window = false;
 
         let mut attachments: HashMap<SessionId, JoinHandle<()>> = HashMap::new();
-        while let Some(frame) = reader.next().await {
+        loop {
+            let frame = tokio::select! {
+                frame = reader.next() => frame,
+                // It stopped reading and what is queued for it passed the
+                // limit (outbox.rs): drop it; it can reconnect.
+                () = overflow.notified() => {
+                    tracing::warn!("a client stopped reading; disconnecting it");
+                    break;
+                }
+            };
+            let Some(frame) = frame else { break };
             let Ok(frame) = frame else { break };
             match transport::decode::<ClientMsg>(&frame) {
                 Ok(msg) => {

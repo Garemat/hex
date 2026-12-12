@@ -11,7 +11,7 @@ use std::{path::PathBuf, process::Stdio, sync::Arc, time::Duration};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
     process::{Child, ChildStdin, ChildStdout, Command},
-    sync::{Mutex, Notify, mpsc},
+    sync::{Mutex, Notify},
 };
 
 const TEST_TIMEOUT: Duration = Duration::from_secs(90);
@@ -152,7 +152,7 @@ impl Assistant {
         &self,
         q: Question<'_>,
         sessions: impl Fn() -> Vec<SessionInfo>,
-        tx: &mpsc::UnboundedSender<DaemonMsg>,
+        tx: &crate::outbox::Outbox,
     ) -> Result<String, String> {
         let tool = q.tool;
         let runs = tool

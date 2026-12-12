@@ -19,6 +19,7 @@ mod limits;
 mod login_env;
 mod mcp;
 mod osc;
+mod outbox;
 mod plans;
 
 mod kit;
@@ -128,6 +129,11 @@ async fn run() -> anyhow::Result<()> {
     write_pid();
 
     let daemon = daemon::Daemon::new(spells::load()?, addr);
+    // Each connection is a task, a queue and a terminal's worth of buffers:
+    // a program that opens connections without end must not take the
+    // machine with it. A hook, the GUI and each MCP server count; this is
+    // far more than any of them need.
+    let slots = std::sync::Arc::new(tokio::sync::Semaphore::new(MAX_CLIENTS));
     loop {
         match listener.accept().await {
             Ok(stream) => {
@@ -139,8 +145,13 @@ async fn run() -> anyhow::Result<()> {
                         continue;
                     }
                 }
+                let Ok(slot) = slots.clone().try_acquire_owned() else {
+                    tracing::warn!("too many clients connected; refusing one");
+                    continue;
+                };
                 let daemon = daemon.clone();
                 tokio::spawn(async move {
+                    let _slot = slot;
                     if let Err(e) = daemon.serve(stream).await {
                         tracing::debug!("client disconnected: {e:#}");
                     }
@@ -176,6 +187,9 @@ unsafe fn forget_parent_agent() {
         unsafe { std::env::remove_var(name) };
     }
 }
+
+/// The most clients (GUI windows, hooks, MCP servers) connected at once.
+const MAX_CLIENTS: usize = 256;
 
 /// Marks a hexd started by another to take its place (`ClientMsg::Restart`).
 const REPLACE_FLAG: &str = "--replace";
@@ -226,11 +240,11 @@ fn write_pid() {
 /// Make sure the socket directory exists (owner-only) and clear a stale socket.
 #[cfg(unix)]
 async fn prepare_address(addr: &str) -> anyhow::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
     let path = std::path::Path::new(addr);
     if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+        // Ours and a real folder before it is trusted with anything: in the
+        // `/tmp` fallback another user can have made it first.
+        transport::claim_socket_dir(dir)?;
     }
     if path.exists() {
         if transport::connect().await.is_ok() {
