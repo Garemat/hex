@@ -89,7 +89,8 @@ starts `release.yml`. Check its changelog first: it is what users will read.
    new release PR while one is still pending, and tagging is done here, not
    by release-please, so this step is what tells it the release happened.
 5. **winget.** Opens a PR to `microsoft/winget-pkgs` from the Garemat fork,
-   in the `winget` environment.
+   in the `winget` environment. Skipped until `WINGET_PUBLISHED` is `true`
+   (see below).
 
 ### 5. `release-macos.yml`
 
@@ -150,9 +151,13 @@ cover macOS, the real key or the publish step.
   assets replaced. Nothing is live until `publish` succeeds.
 - **`publish` refused the manifest.** Read its log: it says which platform,
   signature or asset is missing. The draft stays a draft.
-- **winget fails with "does not exist in winget-pkgs".** The package hasn't
-  been accepted into winget's catalogue yet; the first version has to be
-  submitted by hand. It doesn't affect the release.
+- **winget is skipped.** It only runs when the repo variable
+  `WINGET_PUBLISHED` is `true`. The package isn't in winget's catalogue
+  yet, and the first version has to be submitted to `microsoft/winget-pkgs`
+  by hand; until it's accepted the action fails with "does not exist in
+  winget-pkgs". Once it is, set the variable
+  (`gh variable set WINGET_PUBLISHED --body true`) and later releases open
+  their own winget PRs.
 - **No macOS installer after a while.** Run `release-macos.yml` by hand
   (`workflow_dispatch`, optionally with the tag). It checks whether the
   release already has a `.dmg` and does nothing if so.
