@@ -714,6 +714,15 @@ resolve against the session's folder) are underlined on hover. `Ctrl+click`
 default app, folders in the file manager. Right-click a link for *Reveal in
 file manager* and *Copy*.
 
+Terminal output is anyone's text, so hex is careful about what a link opens.
+The hover hint shows where the link really goes. A hyperlink whose text
+doesn't say where it goes asks first ("Open anyway"). Only web, mail and
+local file links are opened: a link to a file on another computer
+(`file://host/share/…`, `//host/share/…`) or any other scheme is refused.
+Programs (`.exe`, `.sh`, `.bat`, `.desktop`, a file with the executable
+permission, and so on) aren't opened, because that would run them; use *Reveal
+in file manager* for those.
+
 Right-click a terminal for Copy, Paste, Select all and Clear scrollback.
 
 ## Settings and themes
