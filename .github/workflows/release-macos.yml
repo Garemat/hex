@@ -1,17 +1,12 @@
 name: Release (macOS)
 
-# Adds the macOS installer to a published release. Called by release.yml
+# Adds the macOS installer to a published release. Started by release.yml
 # once Linux and Windows are out, and run every six hours to catch up when
 # GitHub had no Mac free (its Apple silicon queue can time out).
 #
 # Like release.yml, the build has no secrets or write access; the `sign` job
 # signs the update file, adds it to latest.json and uploads.
 on:
-  workflow_call:
-    inputs:
-      tag:
-        type: string
-        required: true
   schedule:
     - cron: "41 */6 * * *"
   workflow_dispatch:
