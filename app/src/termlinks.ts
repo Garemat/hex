@@ -4,8 +4,8 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { WebLinksAddon } from "@xterm/addon-web-links";
-import type { IBufferLine, ILink, ILinkProvider, Terminal } from "@xterm/xterm";
-import { fileUrlPath, pathCandidates } from "./links";
+import type { IBufferLine, IBufferRange, ILink, ILinkProvider, Terminal } from "@xterm/xterm";
+import { classifyLink, pathCandidates, shownMatchesTarget } from "./links";
 import { h, toast } from "./ui";
 
 export interface LinkTarget {
@@ -21,11 +21,13 @@ let requireModifier = true;
 /** Settings → "Hold Ctrl to open links". */
 export const setLinksRequireModifier = (on: boolean) => (requireModifier = on);
 
-/** Normalise: local file URLs become paths so they open with the right app. */
-function target(url: string): LinkTarget {
-  const path = fileUrlPath(url);
-  return path ? { kind: "path", target: path } : { kind: "url", target: url };
+/** Normalise: local file URLs become paths so they open with the right app.
+ * Null for a link hex won't open, with why. */
+function target(url: string): LinkTarget | { blocked: string } {
+  const l = classifyLink(url);
+  return l.kind === "blocked" ? { blocked: l.reason } : l;
 }
+const isBlocked = (t: LinkTarget | { blocked: string }): t is { blocked: string } => "blocked" in t;
 
 /** Opens markdown files in a pane in hex (set by main.ts). */
 let docOpener: ((path: string, session: string | null) => void) | null = null;
@@ -50,11 +52,17 @@ export function revealTarget(t: LinkTarget) {
 
 /* ---------- hover hint ---------- */
 
+/** A long target, cut in the middle so both its start (the host) and end show. */
+const shorten = (s: string, max = 90) => (s.length <= max ? s : `${s.slice(0, 55)}…${s.slice(-30)}`);
+
 let hint: HTMLElement | null = null;
-function showHint(e: MouseEvent, t: LinkTarget) {
+function showHint(e: MouseEvent, t: LinkTarget | { blocked: string }) {
   hint ??= document.body.appendChild(h("div.link-hint", { role: "tooltip" }));
   const how = requireModifier ? `${MOD_LABEL}+click` : "Click";
-  hint.textContent = `${how} to open ${t.kind === "url" ? "link" : "file"} · right-click for more`;
+  // Say where it goes: a hyperlink's text and its target are independent.
+  hint.textContent = isBlocked(t)
+    ? `Won't open ${t.blocked}`
+    : `${how} to open ${shorten(t.target)} · right-click for more`;
   hint.style.transform = `translate(${e.clientX + 12}px, ${e.clientY + 16}px)`;
   hint.hidden = false;
 }
@@ -106,12 +114,34 @@ export interface LinkHooks {
   session: string;
 }
 
+/** The text on screen in `range` (1-based cells, as xterm gives it). */
+function textIn(term: Terminal, range: IBufferRange): string {
+  let out = "";
+  for (let y = range.start.y; y <= range.end.y; y++) {
+    const line = term.buffer.active.getLine(y - 1);
+    if (!line) continue;
+    const from = y === range.start.y ? range.start.x - 1 : 0;
+    const to = y === range.end.y ? range.end.x - 1 : line.length;
+    out += line.translateToString(true, from, to);
+  }
+  return out;
+}
+
 export function installLinks(term: Terminal, hooks: LinkHooks) {
-  const activate = (e: MouseEvent, t: LinkTarget) => {
-    if (!requireModifier || modHeld(e)) openTarget(t, hooks.session);
+  const activate = (e: MouseEvent, t: LinkTarget | { blocked: string }, shown?: string) => {
+    if (requireModifier && !modHeld(e)) return;
+    if (isBlocked(t)) return toast(`Not opening ${t.blocked}.`);
+    // A hyperlink that says one thing and goes somewhere else: say where.
+    if (shown !== undefined && !shownMatchesTarget(shown, t.target)) {
+      return toast(`This link says “${shorten(shown.trim(), 40)}” but goes to ${shorten(t.target)}`, {
+        label: "Open anyway",
+        run: () => openTarget(t, hooks.session),
+      });
+    }
+    openTarget(t, hooks.session);
   };
-  const hover = (e: MouseEvent, t: LinkTarget) => {
-    hooks.hovered(t);
+  const hover = (e: MouseEvent, t: LinkTarget | { blocked: string }) => {
+    hooks.hovered(isBlocked(t) ? null : t);
     showHint(e, t);
   };
   const leave = () => {
@@ -121,8 +151,10 @@ export function installLinks(term: Terminal, hooks: LinkHooks) {
 
   // OSC 8 hyperlinks.
   term.options.linkHandler = {
+    // Needed for file:// links (Claude Code prints them); anything but a
+    // web, mail or local file link is then refused by `target`.
     allowNonHttpProtocols: true,
-    activate: (e, uri) => activate(e, target(uri)),
+    activate: (e, uri, range) => activate(e, target(uri), textIn(term, range)),
     hover: (e, uri) => hover(e, target(uri)),
     leave,
   };
