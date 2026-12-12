@@ -20,7 +20,7 @@ release.yml               version -> build -> sign -> publish
         |                                              |
         |                                              +--> winget PR
         v
-release-macos.yml         builds, signs and adds the Mac installer
+release-macos.yml         started by release.yml; builds, signs, adds the Mac installer
 ```
 
 ### 1. Commits on `main`
@@ -93,8 +93,11 @@ starts `release.yml`. Check its changelog first: it is what users will read.
 
 ### 5. `release-macos.yml`
 
-Runs after publish, and every six hours until it succeeds, because GitHub's
-Apple silicon queue can time out. It builds unsigned, tars the `.app` as
+`release.yml` starts it after publish as its own run (`gh workflow run`), not
+as a called workflow: a called workflow's jobs don't get an environment's
+secrets, and its `sign` job needs the signing key from `release-signing`. It
+also runs every six hours until it succeeds, because GitHub's Apple silicon
+queue can time out. It builds unsigned, tars the `.app` as
 Tauri's updater expects, and its `sign` job signs it and adds the macOS
 entries to the release's `latest.json`. It refuses to touch a missing or
 incomplete `latest.json`, which would drop Linux and Windows from updates.
@@ -147,6 +150,9 @@ cover macOS, the real key or the publish step.
   assets replaced. Nothing is live until `publish` succeeds.
 - **`publish` refused the manifest.** Read its log: it says which platform,
   signature or asset is missing. The draft stays a draft.
+- **winget fails with "does not exist in winget-pkgs".** The package hasn't
+  been accepted into winget's catalogue yet; the first version has to be
+  submitted by hand. It doesn't affect the release.
 - **No macOS installer after a while.** Run `release-macos.yml` by hand
   (`workflow_dispatch`, optionally with the tag). It checks whether the
   release already has a `.dmg` and does nothing if so.
