@@ -12,6 +12,8 @@ pub mod appimage;
 pub mod assistant;
 pub mod profile;
 pub mod transport;
+#[cfg(windows)]
+pub mod winsec;
 
 /// Bumped on breaking protocol changes.
 pub const PROTOCOL_VERSION: u32 = 1;
