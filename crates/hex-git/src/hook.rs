@@ -439,6 +439,16 @@ fn pre_push(ctx: &Ctx, remote: &str) -> i32 {
 }
 
 pub fn run_push_checks(ctx: &Ctx, files: &[PathBuf]) -> checks::Report {
+    run_push_checks_trusting(ctx, files, true)
+}
+
+/// [`run_push_checks`], without the checks that would run the checkout's
+/// own code when `trust_checkout` is false (a sandbox wrote it).
+pub fn run_push_checks_trusting(
+    ctx: &Ctx,
+    files: &[PathBuf],
+    trust_checkout: bool,
+) -> checks::Report {
     let mut jobs = checks::builtin(&ctx.settings, &ctx.root, files, Phase::Push);
     jobs.extend(checks::configured(
         &ctx.settings,
@@ -447,7 +457,7 @@ pub fn run_push_checks(ctx: &Ctx, files: &[PathBuf]) -> checks::Report {
         files,
         Phase::Push,
     ));
-    checks::run(&jobs, &ctx.root, Phase::Push)
+    checks::run_trusting(&jobs, &ctx.root, Phase::Push, trust_checkout)
 }
 
 /// The context for a checkout from outside a hook (publishing).

@@ -42,6 +42,12 @@ pub struct Job {
     pub args: Vec<String>,
     /// Run through the shell (a configured check).
     pub shell: bool,
+    /// Runs code from the checkout itself: a build script, a plugin, the
+    /// repo's own `node_modules/.bin`, a command the check names. Where a
+    /// Docker sandbox could have written the checkout, that is the
+    /// sandbox's code running on this machine, so such a check doesn't run
+    /// there (see [`run_trusting`]).
+    pub runs_repo_code: bool,
 }
 
 #[derive(Debug)]
@@ -55,6 +61,9 @@ pub struct Failed {
 pub struct Report {
     pub ran: usize,
     pub failed: Vec<Failed>,
+    /// Checks that weren't run because they'd run the checkout's own code
+    /// and a sandbox wrote the checkout.
+    pub skipped: Vec<String>,
 }
 
 impl Report {
@@ -62,13 +71,30 @@ impl Report {
         self.failed.is_empty()
     }
 
+    /// The checks that weren't run, in one sentence ("" if none).
+    pub fn skipped_note(&self) -> String {
+        if self.skipped.is_empty() {
+            return String::new();
+        }
+        format!(
+            "not run on this machine, because a Docker sandbox wrote this checkout and they'd run its code here: {} (CI runs them)",
+            self.skipped.join(", ")
+        )
+    }
+
     /// What the agent (or person) sees: one line when it passed.
     pub fn render(&self) -> String {
+        let skipped = self.skipped_note();
         if self.ok() {
-            return match self.ran {
+            let line = match self.ran {
                 0 => String::new(),
                 1 => "hex: 1 check passed".into(),
                 n => format!("hex: {n} checks passed"),
+            };
+            return match (line.is_empty(), skipped.is_empty()) {
+                (_, true) => line,
+                (true, false) => format!("hex: {skipped}"),
+                (false, false) => format!("{line}; {skipped}"),
             };
         }
         let mut out = format!("hex: {} of {} checks failed\n", self.failed.len(), self.ran);
@@ -80,6 +106,9 @@ impl Report {
             if let Some(log) = &f.log {
                 out.push_str(&format!("  full log: {}\n", tilde(log)));
             }
+        }
+        if !skipped.is_empty() {
+            out.push_str(&format!("{skipped}\n"));
         }
         out.trim_end().to_owned()
     }
@@ -175,6 +204,15 @@ fn job(name: impl Into<String>, dir: &Path, program: &str, args: &[&str]) -> Job
         program: program.into(),
         args: args.iter().map(|a| (*a).to_owned()).collect(),
         shell: false,
+        runs_repo_code: false,
+    }
+}
+
+/// A [`job`] that runs code from the checkout itself.
+fn code_job(name: impl Into<String>, dir: &Path, program: &str, args: &[&str]) -> Job {
+    Job {
+        runs_repo_code: true,
+        ..job(name, dir, program, args)
     }
 }
 
@@ -234,7 +272,7 @@ pub fn builtin<'a>(
                     &["fmt", "-check", "-no-color"],
                 )),
                 Phase::Push if on("terraform-validate") && dir.join(".terraform").exists() => jobs
-                    .push(job(
+                    .push(code_job(
                         format!("terraform validate ({})", short(&dir)),
                         &dir,
                         "terraform",
@@ -246,7 +284,7 @@ pub fn builtin<'a>(
     }
     if phase == Phase::Push && !tf.is_empty() && on("tflint") && installed("tflint") {
         for (dir, _) in group(&tf, None) {
-            jobs.push(job(
+            jobs.push(code_job(
                 format!("tflint ({})", short(&dir)),
                 &dir,
                 "tflint",
@@ -266,7 +304,7 @@ pub fn builtin<'a>(
                     "cargo",
                     &["fmt", "--check"],
                 )),
-                Phase::Push if on("clippy") => jobs.push(job(
+                Phase::Push if on("clippy") => jobs.push(code_job(
                     format!("clippy ({})", short(&dir)),
                     &dir,
                     "cargo",
@@ -289,7 +327,7 @@ pub fn builtin<'a>(
             {
                 let mut args = vec!["--check"];
                 args.extend(&files);
-                jobs.push(job(
+                jobs.push(code_job(
                     format!("prettier ({})", short(&dir)),
                     &dir,
                     &bin("prettier").to_string_lossy(),
@@ -300,7 +338,7 @@ pub fn builtin<'a>(
                 if on("eslint") && any_exists(&dir, ESLINT) && bin("eslint").exists() {
                     let mut args = vec!["--no-color"];
                     args.extend(&files);
-                    jobs.push(job(
+                    jobs.push(code_job(
                         format!("eslint ({})", short(&dir)),
                         &dir,
                         &bin("eslint").to_string_lossy(),
@@ -308,7 +346,7 @@ pub fn builtin<'a>(
                     ));
                 }
                 if on("tsc") && dir.join("tsconfig.json").exists() && bin("tsc").exists() {
-                    jobs.push(job(
+                    jobs.push(code_job(
                         format!("tsc ({})", short(&dir)),
                         &dir,
                         &bin("tsc").to_string_lossy(),
@@ -392,6 +430,7 @@ pub fn configured(
             program: c.run.clone(),
             args: vec![],
             shell: true,
+            runs_repo_code: true,
         })
         .collect()
 }
@@ -591,8 +630,19 @@ fn run_job(j: &Job, phase: Phase) -> Result<(), String> {
 
 /// Run `jobs`, collecting failures.
 pub fn run(jobs: &[Job], root: &Path, phase: Phase) -> Report {
+    run_trusting(jobs, root, phase, true)
+}
+
+/// [`run`], but with `trust_checkout` false the checks that would run the
+/// checkout's own code are left out and named in [`Report::skipped`]: for a
+/// checkout a Docker sandbox could have written (docs/SANDBOX.md).
+pub fn run_trusting(jobs: &[Job], root: &Path, phase: Phase, trust_checkout: bool) -> Report {
     let mut report = Report::default();
     for j in jobs {
+        if j.runs_repo_code && !trust_checkout {
+            report.skipped.push(j.name.clone());
+            continue;
+        }
         report.ran += 1;
         if let Err(text) = run_job(j, phase) {
             let log = log_path(root, &j.name);
@@ -775,6 +825,7 @@ mod tests {
         let ok = Report {
             ran: 3,
             failed: vec![],
+            skipped: vec![],
         };
         assert_eq!(ok.render(), "hex: 3 checks passed");
         assert_eq!(Report::default().render(), "");
@@ -860,6 +911,7 @@ mod tests {
             program: "! grep -q unstaged a.txt".into(),
             args: vec![],
             shell: true,
+            runs_repo_code: true,
         }];
         let report = run(&jobs, root, Phase::Commit);
         assert!(report.ok(), "{}", report.render());
@@ -925,6 +977,7 @@ mod tests {
                 program: "true".into(),
                 args: vec![],
                 shell: true,
+                runs_repo_code: true,
             },
             Job {
                 name: "bad".into(),
@@ -932,6 +985,7 @@ mod tests {
                 program: "echo 'error: it broke'; exit 3".into(),
                 args: vec![],
                 shell: true,
+                runs_repo_code: true,
             },
         ];
         test_state_dir();
@@ -943,5 +997,158 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("full log:"));
+    }
+
+    fn touch_job(name: &str, dir: &Path, marker: &str, code: bool) -> Job {
+        Job {
+            name: name.into(),
+            dir: dir.to_path_buf(),
+            program: format!("touch {marker}"),
+            args: vec![],
+            shell: true,
+            runs_repo_code: code,
+        }
+    }
+
+    /// A checkout a sandbox wrote must not run its own code on this machine:
+    /// the checks that would are left out, named, and never started.
+    #[test]
+    fn an_untrusted_checkout_does_not_run_its_own_code() {
+        let dir = tempfile::tempdir().unwrap();
+        let jobs = vec![
+            touch_job("fmt", dir.path(), "fmt-ran", false),
+            touch_job("clippy", dir.path(), "clippy-ran", true),
+            touch_job("eslint", dir.path(), "eslint-ran", true),
+        ];
+        let report = run_trusting(&jobs, dir.path(), Phase::Push, false);
+        assert!(report.ok());
+        assert_eq!(report.ran, 1);
+        assert_eq!(report.skipped, ["clippy", "eslint"]);
+        assert!(dir.path().join("fmt-ran").exists());
+        assert!(!dir.path().join("clippy-ran").exists());
+        assert!(!dir.path().join("eslint-ran").exists());
+        let said = report.render();
+        assert!(
+            said.starts_with("hex: 1 check passed; not run on this machine"),
+            "{said}"
+        );
+        assert!(
+            said.contains("clippy, eslint") && said.contains("CI runs them"),
+            "{said}"
+        );
+
+        // Trusted, everything runs and nothing is said about skipping.
+        let all = run(&jobs, dir.path(), Phase::Push);
+        assert_eq!((all.ran, all.skipped.len()), (3, 0));
+        assert!(dir.path().join("clippy-ran").exists());
+        assert_eq!(all.render(), "hex: 3 checks passed");
+    }
+
+    #[test]
+    fn skipped_checks_are_said_even_when_nothing_else_ran() {
+        let report = Report {
+            ran: 0,
+            failed: vec![],
+            skipped: vec!["clippy (.)".into()],
+        };
+        assert!(
+            report.render().starts_with("hex: not run on this machine"),
+            "{}",
+            report.render()
+        );
+        // And on failure they come after the failures.
+        let failed = Report {
+            ran: 1,
+            failed: vec![Failed {
+                name: "cargo fmt".into(),
+                excerpt: "bad".into(),
+                log: None,
+            }],
+            skipped: vec!["eslint (.)".into()],
+        };
+        let text = failed.render();
+        assert!(
+            text.contains("✗ cargo fmt") && text.ends_with("(CI runs them)"),
+            "{text}"
+        );
+    }
+
+    /// Which built-in checks run code from the checkout itself (a build
+    /// script, a plugin, the repo's own `node_modules/.bin`) and so can't
+    /// run for a checkout a sandbox wrote.
+    #[test]
+    fn built_in_checks_that_run_the_checkouts_code_are_marked() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(root.join("Cargo.toml"), "[package]\nname='x'\n").unwrap();
+        std::fs::write(root.join("a.rs"), "").unwrap();
+        std::fs::write(root.join("package.json"), "{}").unwrap();
+        std::fs::write(root.join("a.ts"), "").unwrap();
+        std::fs::write(root.join("tsconfig.json"), "{}").unwrap();
+        std::fs::write(root.join("eslint.config.js"), "").unwrap();
+        std::fs::create_dir_all(root.join("node_modules/.bin")).unwrap();
+        for tool in ["eslint", "tsc", "prettier"] {
+            std::fs::write(root.join("node_modules/.bin").join(tool), "").unwrap();
+        }
+        std::fs::write(root.join(".prettierrc"), "{}").unwrap();
+        std::fs::write(root.join("a.sh"), "").unwrap();
+        std::fs::write(root.join("a.py"), "").unwrap();
+        let files: Vec<PathBuf> = ["a.rs", "a.ts", "a.sh", "a.py"].map(PathBuf::from).into();
+        let settings = Settings::default();
+
+        let push = builtin(&settings, root, &files, Phase::Push);
+        let commit = builtin(&settings, root, &files, Phase::Commit);
+        let named = |jobs: &[Job], what: &str| {
+            jobs.iter()
+                .find(|j| j.name.starts_with(what))
+                .unwrap_or_else(|| {
+                    panic!(
+                        "no {what} job in {:?}",
+                        jobs.iter().map(|j| &j.name).collect::<Vec<_>>()
+                    )
+                })
+                .runs_repo_code
+        };
+        // They run the checkout's code: build.rs and proc macros, plugins and
+        // config, the repo's own binaries.
+        if installed("cargo") {
+            assert!(named(&push, "clippy"));
+        }
+        assert!(named(&push, "eslint"));
+        assert!(named(&push, "tsc"));
+        assert!(named(&commit, "prettier"));
+        // They run an installed tool on files and data-only config.
+        if installed("cargo") {
+            assert!(!named(&commit, "cargo fmt"));
+        }
+        if installed("shellcheck") {
+            assert!(!named(&push, "shellcheck"));
+        }
+        if installed("ruff") {
+            assert!(!named(&push, "ruff"));
+        }
+    }
+
+    /// Checks from git.toml run commands in the checkout.
+    #[test]
+    fn configured_checks_count_as_running_the_checkouts_code() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = Settings {
+            checks: vec![CheckDef {
+                name: "tests".into(),
+                run: "npm test".into(),
+                ..CheckDef::default()
+            }],
+            ..Settings::default()
+        };
+        let jobs = configured(
+            &settings,
+            dir.path(),
+            &[],
+            &[PathBuf::from("a.txt")],
+            Phase::Push,
+        );
+        assert_eq!(jobs.len(), 1);
+        assert!(jobs[0].runs_repo_code);
     }
 }

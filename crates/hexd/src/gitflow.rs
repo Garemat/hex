@@ -293,6 +293,7 @@ impl Daemon {
             context: plan.map(|(_, t)| t).unwrap_or_default(),
             draft: true,
             skip_checks: false,
+            sandboxed: work.sandboxed,
         };
         let result =
             tokio::task::spawn_blocking(move || hex_git::publish::publish(&req, &Settings::load()))

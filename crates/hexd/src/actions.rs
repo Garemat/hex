@@ -1085,6 +1085,8 @@ impl Daemon {
                 w.stage = hex_protocol::Stage::Building;
                 w.verify = verify;
                 w.verified = false;
+                // Sticky: once a sandbox has had the folder, it has.
+                w.sandboxed |= runtime == hex_protocol::Runtime::Sandbox;
             },
         );
         Ok(info)
