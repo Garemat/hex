@@ -1,0 +1,43 @@
+name: Release PR
+
+# Keeps one "release" pull request up to date from the conventional commits
+# on main: it bumps the version (Cargo.toml, Cargo.lock, app/package.json and
+# its lockfile) and writes CHANGELOG.md. Merging it is the release: release.yml
+# sees the new version and builds, signs and publishes it.
+#
+# release-please only opens the PR (skip-github-release); tagging stays in
+# release.yml. The PR is made with a GitHub App token, not GITHUB_TOKEN,
+# because pull requests made with GITHUB_TOKEN don't run the required checks.
+#
+# feat and fix (and deps) commits make a release; chore, ci, docs and the
+# like don't. Config: release-please-config.json.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: release-please
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  release-pr:
+    name: Release PR
+    runs-on: ubuntu-latest
+    environment: release-please
+    steps:
+      - id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ vars.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - uses: googleapis/release-please-action@668c1de704f17c706ec89857d41bc761a4835d9a # v5.0.2
+        with:
+          token: ${{ steps.app.outputs.token }}
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json

@@ -35,7 +35,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - id: v
         run: |
-          cargo=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          cargo=$(sed -n 's/^version = "\([^"]*\)".*/\1/p' Cargo.toml | head -1)
           npm=$(jq -r .version app/package.json)
           if [ "$cargo" != "$npm" ]; then
             echo "::error::Versions differ: Cargo.toml $cargo, package.json $npm"
