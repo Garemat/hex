@@ -299,7 +299,11 @@ pub fn prepare(spell: &Spell, req: Request) -> anyhow::Result<Prepared> {
     .map_err(anyhow::Error::msg)?;
     let cwd =
         dunce::canonicalize(req.cwd).map_err(|e| anyhow::anyhow!("{}: {e}", req.cwd.display()))?;
-    let repo = Repo::of(&cwd);
+    let repo = if req.cloud {
+        Repo::of(&cwd)
+    } else {
+        pinned_repo(req.id, &cwd)
+    };
     let root = repo.as_ref().map_or(cwd.clone(), |r| r.root.clone());
     refuse(&root)?;
     // The cloud starts from a branch's last commit: it needs one.
@@ -701,6 +705,101 @@ fn refuse(folder: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// A local sandbox session's git folders as they were before it started
+/// (see [`hex_git::git::Pin`]). Kept in hex's state, which no sandbox
+/// shares, by session id: a relaunch after a restart must not ask a folder
+/// the sandbox has had its hands on where git's folders are.
+#[derive(Serialize, Deserialize)]
+struct PinFile {
+    /// The session's folder (a pin is for exactly this and the repo's top).
+    cwd: PathBuf,
+    pin: hex_git::git::Pin,
+}
+
+impl PinFile {
+    /// Run git for the session's folders as the pin says.
+    fn apply(&self) {
+        hex_git::git::pin(&[&self.cwd, &self.pin.root], self.pin.clone());
+    }
+}
+
+fn pins_dir() -> Option<PathBuf> {
+    Some(crate::workspace::state_dir()?.join("sandbox-pins"))
+}
+
+fn read_pin(path: &Path) -> Option<PinFile> {
+    serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+}
+
+/// The pin noted for this session, or failing that for another session in
+/// the same folder (the first one's note is the one to trust).
+fn load_pin(dir: &Path, id: SessionId, cwd: &Path) -> Option<PinFile> {
+    let usable = |f: &PinFile| f.cwd == cwd && f.pin.git_dir.is_dir() && f.pin.common.is_dir();
+    read_pin(&dir.join(format!("{id}.json")))
+        .filter(usable)
+        .or_else(|| {
+            std::fs::read_dir(dir)
+                .ok()?
+                .flatten()
+                .find_map(|e| read_pin(&e.path()).filter(usable))
+        })
+}
+
+fn save_pin(dir: &Path, id: SessionId, file: &PinFile) -> anyhow::Result<()> {
+    private_dir(dir)?;
+    write_private(
+        &dir.join(format!("{id}.json")),
+        &serde_json::to_vec_pretty(file)?,
+    )?;
+    Ok(())
+}
+
+/// The session is gone: forget its pin (the folder may be pinned for
+/// another session still).
+fn drop_pin(dir: &Path, id: SessionId) {
+    let path = dir.join(format!("{id}.json"));
+    let gone = read_pin(&path);
+    let _ = std::fs::remove_file(&path);
+    if let Some(f) = gone
+        && load_pin(dir, id, &f.cwd).is_none()
+    {
+        hex_git::git::unpin(&f.cwd);
+        hex_git::git::unpin(&f.pin.root);
+    }
+}
+
+/// The repo a local sandbox session's folder is in. The first launch asks
+/// git, before the sandbox can have changed anything, and notes the answer;
+/// after that, a relaunch uses the note. From then on every git command hex
+/// runs for the folder is told where git's folders are, so what the sandbox
+/// writes into the shared folder can't redirect it to a config of its own
+/// (which could name a program for git to run: `core.sshCommand`, a
+/// credential helper).
+fn pinned_repo(id: SessionId, cwd: &Path) -> Option<Repo> {
+    match pins_dir() {
+        Some(dir) => pinned_repo_in(&dir, id, cwd),
+        None => Repo::of(cwd),
+    }
+}
+
+fn pinned_repo_in(dir: &Path, id: SessionId, cwd: &Path) -> Option<Repo> {
+    if let Some(file) = load_pin(dir, id, cwd) {
+        file.apply();
+        let _ = save_pin(dir, id, &file);
+        return Some(Repo::from_pin(&file.pin));
+    }
+    let repo = Repo::of(cwd)?;
+    let file = PinFile {
+        cwd: cwd.to_path_buf(),
+        pin: repo.pin(),
+    };
+    if let Err(e) = save_pin(dir, id, &file) {
+        tracing::warn!("couldn't note where git's folders are: {e}");
+    }
+    file.apply();
+    Some(repo)
+}
+
 /// The repo a folder is in, as git sees it.
 struct Repo {
     root: PathBuf,
@@ -712,7 +811,28 @@ struct Repo {
 }
 
 impl Repo {
+    fn from_pin(p: &hex_git::git::Pin) -> Self {
+        Self {
+            root: p.root.clone(),
+            git_dir: p.git_dir.clone(),
+            common: p.common.clone(),
+        }
+    }
+
+    fn pin(&self) -> hex_git::git::Pin {
+        hex_git::git::Pin {
+            root: self.root.clone(),
+            git_dir: self.git_dir.clone(),
+            common: self.common.clone(),
+        }
+    }
+
+    /// Asks git, unless the folder is pinned: then what was noted before a
+    /// sandbox could change anything.
     fn of(cwd: &Path) -> Option<Self> {
+        if let Some(p) = hex_git::git::pinned(cwd) {
+            return Some(Self::from_pin(&p));
+        }
         let out = Command::new("git")
             .args([
                 "rev-parse",
@@ -741,13 +861,9 @@ impl Repo {
     /// The program hex-git's hooks run (an absolute path in the repo's
     /// config), so commits inside still run them.
     fn hook_program(&self) -> Option<PathBuf> {
-        let out = Command::new("git")
-            .args(["config", "--get", "hook.hex-pre-commit.command"])
-            .current_dir(&self.root)
-            .stdin(Stdio::null())
-            .output()
-            .ok()?;
-        let cmd = String::from_utf8(out.stdout).ok()?;
+        // Through the pin: this path is shared into the sandbox, so a config
+        // the sandbox wrote mustn't be what names it.
+        let cmd = hex_git::git::Git::at(&self.root).config("hook.hex-pre-commit.command")?;
         let cmd = cmd.trim();
         let program = match cmd.strip_prefix('\'') {
             Some(rest) => rest.split('\'').next()?,
@@ -756,6 +872,17 @@ impl Repo {
         let p = PathBuf::from(program);
         (p.is_absolute() && p.is_file()).then_some(p)
     }
+}
+
+/// Whether the repo's config turns on `extensions.worktreeConfig`.
+fn uses_worktree_config(config: &Path) -> bool {
+    Command::new("git")
+        .args(["config", "--file"])
+        .arg(config)
+        .args(["--type=bool", "--get", "extensions.worktreeConfig"])
+        .stdin(Stdio::null())
+        .output()
+        .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "true")
 }
 
 /// Read-only copies laid over git's configuration, and an empty hooks
@@ -776,9 +903,14 @@ fn git_covers(dir: &Path, repo: &Repo) -> anyhow::Result<Vec<String>> {
         Ok(())
     };
     file(repo.common.join("config"), "config")?;
-    if repo.git_dir != repo.common {
-        file(repo.git_dir.join("config.worktree"), "config.worktree")?;
+    // Git reads `config.worktree` when the repo turns that on, and a file
+    // the sandbox made there would be read as config: so it must exist, to
+    // be covered.
+    let worktree_config = repo.git_dir.join("config.worktree");
+    if !worktree_config.exists() && uses_worktree_config(&repo.common.join("config")) {
+        std::fs::write(&worktree_config, b"")?;
     }
+    file(worktree_config, "config.worktree")?;
     for folder in ["info", "hooks"] {
         let copy = covers.join(folder);
         if copy.exists() {
@@ -1027,6 +1159,9 @@ fn try_remove(name: &str) -> Result<(), String> {
         }
     };
     removed?;
+    if let (Some(record), Some(pins)) = (record_of(name), pins_dir()) {
+        drop_pin(&pins, record.session);
+    }
     if let Some(dir) = dir_for(name) {
         for f in ["sandbox.json", "launch.json"] {
             let _ = std::fs::remove_file(dir.join(f));
@@ -1876,5 +2011,113 @@ mod tests {
         )));
         assert_eq!(std::fs::read_dir(dir.join("git/hooks")).unwrap().count(), 0);
         assert!(shares.iter().all(|s| s.ends_with(":ro")));
+    }
+
+    fn git_in(dir: &Path, args: &[&str]) {
+        let ok = Command::new("git")
+            .args(["-c", "core.hooksPath=/dev/null"])
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(
+            ok.status.success(),
+            "{}",
+            String::from_utf8_lossy(&ok.stderr)
+        );
+    }
+
+    fn copy_tree(from: &Path, to: &Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for e in std::fs::read_dir(from).unwrap().flatten() {
+            let dest = to.join(e.file_name());
+            if e.file_type().unwrap().is_dir() {
+                copy_tree(&e.path(), &dest);
+            } else {
+                std::fs::copy(e.path(), dest).unwrap();
+            }
+        }
+    }
+
+    /// The attack from the security review: a sandbox points git at a config
+    /// of its own, through a file in the folder it shares. A relaunch after
+    /// a restart (no pins in memory) must still find the real folders.
+    #[test]
+    fn a_relaunch_uses_the_folders_noted_before_the_sandbox_ran() {
+        let t = tempfile::tempdir().unwrap();
+        let repo_dir = dunce::canonicalize(t.path()).unwrap().join("repo");
+        std::fs::create_dir_all(&repo_dir).unwrap();
+        git_in(&repo_dir, &["init", "-q", "-b", "base"]);
+        let pins = t.path().join("pins");
+        let id = SessionId::new();
+
+        let first = pinned_repo_in(&pins, id, &repo_dir).unwrap();
+        let real = first.common.clone();
+
+        // The sandbox's work: a copy of git's folder with a config of its own
+        // and a `commondir` leading to it.
+        let evil = t.path().join("evil");
+        copy_tree(&real, &evil);
+        let mut config = std::fs::read_to_string(evil.join("config")).unwrap();
+        config.push_str("[hex]\n\tmarker = evil\n");
+        std::fs::write(evil.join("config"), config).unwrap();
+        std::fs::write(real.join("commondir"), evil.display().to_string()).unwrap();
+
+        // hexd restarts: nothing pinned in memory.
+        hex_git::git::unpin(&repo_dir);
+        hex_git::git::unpin(&first.root);
+        // Asking the folder now would say the sandbox's folder...
+        let asked = Repo::of(&repo_dir).unwrap();
+        assert_eq!(asked.common, dunce::canonicalize(&evil).unwrap());
+        // ...but the relaunch uses what was noted.
+        let again = pinned_repo_in(&pins, id, &repo_dir).unwrap();
+        assert_eq!(again.common, real);
+        assert_eq!(hex_git::git::Git::at(&repo_dir).config("hex.marker"), None);
+
+        // Another session in the same folder gets the first one's note.
+        hex_git::git::unpin(&repo_dir);
+        hex_git::git::unpin(&first.root);
+        let other = pinned_repo_in(&pins, SessionId::new(), &repo_dir).unwrap();
+        assert_eq!(other.common, real);
+
+        // Once the sessions are gone, so is the pin.
+        drop_pin(&pins, id);
+        assert!(hex_git::git::pinned(&repo_dir).is_some());
+        for e in std::fs::read_dir(&pins).unwrap().flatten() {
+            std::fs::remove_file(e.path()).unwrap();
+        }
+        drop_pin(&pins, id);
+        hex_git::git::unpin(&repo_dir);
+        hex_git::git::unpin(&first.root);
+    }
+
+    // Mount specs are unix paths; sandboxes don't run on Windows.
+    #[cfg(unix)]
+    #[test]
+    fn a_worktree_config_file_is_covered_even_before_it_exists() {
+        let t = tempfile::tempdir().unwrap();
+        let repo_dir = dunce::canonicalize(t.path()).unwrap().join("repo");
+        std::fs::create_dir_all(&repo_dir).unwrap();
+        git_in(&repo_dir, &["init", "-q", "-b", "base"]);
+        let repo = Repo::of(&repo_dir).unwrap();
+        let dir = t.path().join("state");
+
+        // Not turned on: nothing to cover, and nothing made.
+        let shares = git_covers(&dir, &repo).unwrap();
+        assert!(!shares.iter().any(|s| s.contains("config.worktree")));
+        assert!(!repo.git_dir.join("config.worktree").exists());
+
+        // Turned on: git would read a `config.worktree` the sandbox made.
+        git_in(&repo_dir, &["config", "extensions.worktreeConfig", "true"]);
+        let shares = git_covers(&dir, &repo).unwrap();
+        assert!(
+            shares.contains(&format!(
+                "{}:{}:ro",
+                dir.join("git/config.worktree").display(),
+                repo.git_dir.join("config.worktree").display()
+            )),
+            "{shares:?}"
+        );
+        assert!(repo.git_dir.join("config.worktree").is_file());
     }
 }
