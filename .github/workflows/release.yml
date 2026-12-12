@@ -6,6 +6,10 @@ name: Release
 # built. macOS follows in release-macos.yml, so a wait for one of GitHub's
 # Macs never holds a release up. Merges that don't change the version
 # release nothing.
+#
+# Building and signing are separate jobs. `bundle` runs every dependency's
+# build scripts, so it has no secrets and a read-only token. Only `sign` has
+# the updater signing key and a write token, and it runs no project code.
 on:
   push:
     branches: [main]
@@ -16,7 +20,7 @@ concurrency:
   cancel-in-progress: false
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -29,7 +33,7 @@ jobs:
       version: ${{ steps.v.outputs.version }}
       release: ${{ steps.v.outputs.release }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v4
       - id: v
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -59,10 +63,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: Linux (AppImage, deb, rpm), os: ubuntu-22.04 }
-          - { name: Windows (msi, exe), os: windows-latest }
+          - { name: Linux (AppImage, deb, rpm), os: ubuntu-22.04, id: linux }
+          - { name: Windows (msi, exe), os: windows-latest, id: windows }
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v4
 
       - name: Linux build dependencies
         if: runner.os == 'Linux'
@@ -79,7 +83,7 @@ jobs:
         with:
           key: release
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
@@ -94,44 +98,114 @@ jobs:
         working-directory: app
         run: npm run sidecars
 
-      - uses: tauri-apps/tauri-action@v1
+      # The same bundle config minus the update files: signing those needs
+      # the key, which only the `sign` job has.
+      - name: Build installers
+        working-directory: app
+        shell: bash
+        run: |
+          jq '.bundle.createUpdaterArtifacts = false' src-tauri/tauri.bundle.json > src-tauri/tauri.unsigned.json
+          npm run tauri -- build --config src-tauri/tauri.unsigned.json
+
+      - name: Collect installers
+        shell: bash
+        run: |
+          mkdir dist
+          find . -path ./app/node_modules -prune -o -path '*/release/bundle/*' -type f \
+            \( -name '*.AppImage' -o -name '*.deb' -o -name '*.rpm' -o -name '*.msi' -o -name '*-setup.exe' \) \
+            -exec cp {} dist/ \;
+          ls -l dist
+          [ -n "$(ls dist)" ]
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installers-${{ matrix.id }}
+          path: dist/*
+          if-no-files-found: error
+
+  # Signs the update files and creates the draft release. The only job with
+  # the signing key and a write token. The signing tool is installed from the
+  # lockfile with install scripts off, and nothing from the build runs here.
+  sign:
+    name: Sign
+    needs: [version, bundle]
+    runs-on: ubuntu-latest
+    environment: release-signing
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Signing tool
+        working-directory: app
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: installers-*
+          path: dist
+          merge-multiple: true
+
+      - name: Sign update files
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # Signs the update files (and latest.json) hex's updater checks.
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        with:
-          projectPath: app
-          tauriScript: npm run tauri
-          args: --config src-tauri/tauri.bundle.json
-          tagName: v${{ needs.version.outputs.version }}
-          releaseName: hex v${{ needs.version.outputs.version }}
-          releaseCommitish: ${{ github.sha }}
-          releaseBody: |
-            Installers for Linux (AppImage, deb, rpm), macOS (Apple silicon) and Windows.
-            The macOS installer is added when GitHub has a Mac free, usually within the hour.
-            These builds are not code-signed yet, so macOS and Windows will warn before the first launch.
-          releaseDraft: true
-          prerelease: false
+        run: .github/scripts/sign.sh dist
+
+      - name: Draft release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: v${{ needs.version.outputs.version }}
+        run: |
+          .github/scripts/manifest.sh "$TAG" dist > dist/latest.json
+          cat dist/latest.json
+          # A draft left by a failed run is reused.
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            printf '%s\n' \
+              'Installers for Linux (AppImage, deb, rpm), macOS (Apple silicon) and Windows.' \
+              'The macOS installer is added when GitHub has a Mac free, usually within the hour.' \
+              'These builds are not code-signed yet, so macOS and Windows will warn before the first launch.' \
+              > notes.md
+            gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "hex $TAG" --notes-file notes.md
+          fi
+          gh release upload "$TAG" dist/* --clobber
 
   publish:
     name: Publish
-    needs: [version, bundle]
+    needs: [version, sign]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
-      - env:
+      - uses: actions/checkout@v4
+
+      # Goes live only if the update manifest is complete: a bad one would
+      # break updating for everyone.
+      - name: Check the update manifest, then publish
+        env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release edit "v${{ needs.version.outputs.version }}" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+          TAG: v${{ needs.version.outputs.version }}
+        run: |
+          .github/scripts/check-release.sh "$TAG"
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
 
   macos:
     name: macOS
     needs: [version, publish]
     uses: ./.github/workflows/release-macos.yml
+    permissions:
+      contents: write
     with:
       tag: v${{ needs.version.outputs.version }}
-    # A called workflow gets none of the repo's secrets unless they're passed;
-    # without the updater signing key `tauri build` fails on the Mac.
-    secrets: inherit
+    # A called workflow gets none of the repo's secrets unless they're passed.
+    # Only the two it needs to sign the update file, not `inherit`.
+    secrets:
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
 
   # Opens the winget-pkgs PR for the new version from the Garemat fork.
   # Needs the WINGET_TOKEN secret (a classic token with public_repo);

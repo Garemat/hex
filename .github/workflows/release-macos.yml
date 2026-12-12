@@ -3,12 +3,20 @@ name: Release (macOS)
 # Adds the macOS installer to a published release. Called by release.yml
 # once Linux and Windows are out, and run every six hours to catch up when
 # GitHub had no Mac free (its Apple silicon queue can time out).
+#
+# Like release.yml, the build has no secrets or write access; the `sign` job
+# signs the update file, adds it to latest.json and uploads.
 on:
   workflow_call:
     inputs:
       tag:
         type: string
         required: true
+    secrets:
+      TAURI_SIGNING_PRIVATE_KEY:
+        required: false
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD:
+        required: false
   schedule:
     - cron: "41 */6 * * *"
   workflow_dispatch:
@@ -19,7 +27,7 @@ on:
         required: false
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -52,7 +60,7 @@ jobs:
     if: needs.check.outputs.build == 'true'
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v4
         with:
           ref: ${{ needs.check.outputs.tag }}
 
@@ -62,7 +70,7 @@ jobs:
         with:
           key: release
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
@@ -77,18 +85,70 @@ jobs:
         working-directory: app
         run: npm run sidecars
 
-      # The release exists, so this only uploads the .dmg and .app archive.
-      - uses: tauri-apps/tauri-action@v1
+      # The same bundle config minus the update files, which need the key.
+      - name: Build installer
+        working-directory: app
+        run: |
+          jq '.bundle.createUpdaterArtifacts = false' src-tauri/tauri.bundle.json > src-tauri/tauri.unsigned.json
+          npm run tauri -- build --config src-tauri/tauri.unsigned.json
+
+      # Tauri's own update archive is the .app, gzipped, at the top level.
+      - name: Collect installer
+        run: |
+          mkdir dist
+          app=$(find . -path ./app/node_modules -prune -o -path '*/release/bundle/macos/*.app' -type d -print -prune | head -1)
+          [ -n "$app" ] || { echo "::error::no .app was built"; exit 1; }
+          COPYFILE_DISABLE=1 tar -czf dist/hex_aarch64.app.tar.gz -C "$(dirname "$app")" "$(basename "$app")"
+          dmg=$(find . -path ./app/node_modules -prune -o -path '*/release/bundle/dmg/*.dmg' -type f -print | head -1)
+          [ -n "$dmg" ] || { echo "::error::no .dmg was built"; exit 1; }
+          cp "$dmg" dist/
+          ls -l dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installers-macos
+          path: dist/*
+          if-no-files-found: error
+
+  sign:
+    name: Sign
+    needs: [check, bundle]
+    runs-on: ubuntu-latest
+    environment: release-signing
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Signing tool
+        working-directory: app
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: installers-macos
+          path: dist
+
+      - name: Sign update file
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # Signs the update files (and latest.json) hex's updater checks.
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        with:
-          projectPath: app
-          tauriScript: npm run tauri
-          args: --config src-tauri/tauri.bundle.json
-          tagName: ${{ needs.check.outputs.tag }}
-          releaseName: hex ${{ needs.check.outputs.tag }}
-          releaseDraft: false
-          prerelease: false
+        run: .github/scripts/sign.sh dist
+
+      # Adds macOS to the release's latest.json; refuses to replace a
+      # missing one, which would drop Linux and Windows from updates.
+      - name: Upload
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.check.outputs.tag }}
+        run: |
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir old -p latest.json
+          jq -e --arg v "${TAG#v}" '.version == $v and (.platforms | has("linux-x86_64") and has("windows-x86_64"))' old/latest.json >/dev/null ||
+            { echo "::error::$TAG's latest.json is missing or incomplete; not adding macOS to it"; exit 1; }
+          .github/scripts/manifest.sh "$TAG" dist old/latest.json > dist/latest.json
+          cat dist/latest.json
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" dist/* --clobber
