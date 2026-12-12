@@ -1,10 +1,17 @@
 name: Dependabot auto-merge
 
-# Turns on auto-merge for Dependabot PRs. GitHub then merges each one only
-# once the required checks (see the "Main" ruleset) pass; a failing PR stays
-# open. Updates containing a semver-major bump are left for a human.
+# Sets a Dependabot PR to merge itself once the required checks pass (the
+# "Main" ruleset), if .github/scripts/automerge-policy.sh says it may: only
+# patch updates, never an Action, never a major bump; a security update
+# merges past the minor-version rule. Everything else waits for a person.
+#
+# A security update's title becomes `fix(deps): ...`, so it counts as a
+# fix and release-please opens a release PR for it, where the routine
+# `chore:` updates release nothing.
 
-on: pull_request
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, labeled]
 
 permissions: {}
 
@@ -16,18 +23,40 @@ jobs:
       contents: write
       pull-requests: write
     steps:
+      # The policy comes from the base branch, not from the PR it judges.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+
       - id: meta
         uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
-      - name: Enable auto-merge unless a major bump is included
+
+      - id: policy
+        env:
+          DEPS: ${{ steps.meta.outputs.updated-dependencies-json }}
+          SECURITY: ${{ contains(github.event.pull_request.labels.*.name, 'security') }}
+        run: |
+          decision=$(printf '%s' "$DEPS" | .github/scripts/automerge-policy.sh)
+          echo "$decision"
+          echo "decision=$decision" >> "$GITHUB_OUTPUT"
+
+      - name: Retitle a security update as a fix
+        if: contains(github.event.pull_request.labels.*.name, 'security')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR: ${{ github.event.pull_request.html_url }}
-          DEPS: ${{ steps.meta.outputs.updated-dependencies-json }}
+          TITLE: ${{ github.event.pull_request.title }}
         run: |
-          if printf '%s' "$DEPS" | jq -e 'any(.[]; ."update-type" == "version-update:semver-major")' >/dev/null; then
-            echo "Major bump included; leaving for manual review."
-            exit 0
+          new=$(printf '%s' "$TITLE" | sed -E 's/^(chore|ci|build)(\([^)]*\))?: /fix(deps): /')
+          if [ "$new" != "$TITLE" ]; then
+            gh pr edit "$PR" --title "$new"
           fi
-          gh pr merge --auto --squash "$PR"
+
+      - name: Enable auto-merge
+        if: steps.policy.outputs.decision == 'merge'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR: ${{ github.event.pull_request.html_url }}
+        run: gh pr merge --auto --squash "$PR"

@@ -2,6 +2,7 @@
 name = "hex-chat"
 description = "A terminal client for a hosted agent behind an OpenAI-compatible endpoint, with local tools"
 version.workspace = true
+publish.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
