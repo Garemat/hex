@@ -7,7 +7,7 @@ use anyhow::{Context, bail};
 use hex_protocol::{BranchInfo, ProjectInfo, RepoDetails, RepoInfo};
 use std::{
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Stdio,
 };
 
 /// `None` when `dir` isn't inside a git checkout (or git isn't installed).
@@ -266,10 +266,10 @@ pub fn init(dir: &Path) -> anyhow::Result<()> {
 }
 
 fn run_git(dir: &Path, args: &[&str]) -> anyhow::Result<String> {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
+    // Through hex-git's `Git`, which runs git for a folder a sandbox shares
+    // as pinned (docs/SANDBOX.md).
+    let out = hex_git::git::Git::at(dir)
+        .cmd(args)
         .stdin(Stdio::null())
         .output()
         .context("running git (is it installed?)")?;
@@ -281,10 +281,8 @@ fn run_git(dir: &Path, args: &[&str]) -> anyhow::Result<String> {
 }
 
 pub(crate) fn git(dir: &Path, args: &[&str]) -> Option<String> {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
+    let out = hex_git::git::Git::at(dir)
+        .cmd(args)
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()
@@ -300,6 +298,7 @@ pub(crate) fn git(dir: &Path, args: &[&str]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::Command;
 
     /// A project with no commits yet: a new worktree gets a new, empty
     /// branch rather than "invalid reference: HEAD".
