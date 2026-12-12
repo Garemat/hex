@@ -130,7 +130,9 @@ change how git behaves on the host.
   next time hex runs `git status`. So hex shares these over the
   `.git` share, as read-only copies made at creation:
   - `.git/config`;
-  - `.git/worktrees/<wt>/config.worktree`, when present;
+  - the checkout's `config.worktree`. Git reads that file when the repo
+    turns on `extensions.worktreeConfig`, so hex creates it empty first
+    if it's missing (the agent could otherwise make one);
   - `.git/info`.
 
   It also shares an empty `.git/hooks`.
@@ -139,6 +141,22 @@ change how git behaves on the host.
   - The user's own `.git/hooks` (for example from `~/.git-templates`)
     don't run inside. They would fail there anyway, with no credentials.
   - Commits, refs, the index and objects stay writable.
+- **Git on the host is told where git's folders are.** Covering files
+  isn't enough: the agent can still write the files git uses to *find*
+  its folders, `.git/commondir` or a worktree's `.git` file, and point
+  git at a copy of `.git` with a config of its own. Git on the host
+  would follow it and run what that config names (`core.sshCommand` or a
+  credential helper, when hex pushes). So when a session's sandbox is
+  first made, before the agent has run, hex notes the checkout's top
+  folder, git dir and common dir in its own state (`sandbox-pins/`, which
+  no sandbox shares). From then on, every git command hex runs for that
+  session's folder and the checkout's top sets `GIT_DIR`,
+  `GIT_COMMON_DIR` and `GIT_WORK_TREE` from the note, which git prefers
+  to those files, and `core.fsmonitor=false`. A relaunch after a restart
+  uses the note, not the folder. The note is for exactly those two
+  folders: a repo inside the checkout isn't pinned. This is
+  `hex_git::git::pin`, and the tests in `git.rs` and `sandbox.rs` write
+  the redirecting files and check git ignores them.
 - **No git credentials inside.** hex blocks sbx's `GH_TOKEN` placeholder
   rule for its sandboxes, and passes no git account variables (see
   Starting a session).
@@ -159,9 +177,13 @@ change how git behaves on the host.
 - **What's still exposed.** Through the shared objects and refs, the
   agent could:
   - read other worktrees' committed content in the same repo;
-  - move other branches' refs.
+  - move other branches' refs;
+  - add a repo inside the checkout (a submodule's own `.git/config`, or
+    a nested clone) that a git command run *in that repo* would trust.
+    hex doesn't run git there for the session, but a tool that does, for
+    example the user's shell, would.
 
-  Neither runs code on the host. Moved refs can be recovered from the
+  The first two don't run code on the host. Moved refs can be recovered from the
   reflog, and hex only ever pushes the session's own branch at the commit
   it checked. If that's too much for a project, sbx's clone mode (the
   agent works on its own clone, and hex fetches its commits) is the
