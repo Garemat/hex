@@ -1,7 +1,7 @@
 name: Release
 
-# A merge into main whose version (Cargo.toml, app/package.json,
-# tauri.conf.json) has no release yet builds the Linux and Windows
+# A merge into main whose version (Cargo.toml, app/package.json; Tauri
+# reads it from the latter) has no release yet builds the Linux and Windows
 # installers, tags the merge v<version> and publishes the release once both
 # built. macOS follows in release-macos.yml, so a wait for one of GitHub's
 # Macs never holds a release up. Merges that don't change the version
@@ -40,9 +40,8 @@ jobs:
         run: |
           cargo=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           npm=$(jq -r .version app/package.json)
-          tauri=$(jq -r .version app/src-tauri/tauri.conf.json)
-          if [ "$cargo" != "$npm" ] || [ "$cargo" != "$tauri" ]; then
-            echo "::error::Versions differ: Cargo.toml $cargo, package.json $npm, tauri.conf.json $tauri"
+          if [ "$cargo" != "$npm" ]; then
+            echo "::error::Versions differ: Cargo.toml $cargo, package.json $npm"
             exit 1
           fi
           echo "version=$cargo" >> "$GITHUB_OUTPUT"

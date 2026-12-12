@@ -67,11 +67,15 @@ jobs:
           jq '.bundle.createUpdaterArtifacts = false' src-tauri/tauri.bundle.json > src-tauri/tauri.unsigned.json
           npm run tauri -- build --config src-tauri/tauri.unsigned.json
 
+      # Only hex's own installers: Tauri leaves its build tools (linuxdeploy
+      # AppImages) in the same folder, and they must not be signed or shipped.
       - name: Collect installers
         shell: bash
         run: |
+          version=$(jq -r .version app/package.json)
           mkdir dist
           find . -path ./app/node_modules -prune -o -path '*/release/bundle/*' -type f \
+            -name "hex[_-]*${version}*" \
             \( -name '*.AppImage' -o -name '*.deb' -o -name '*.rpm' -o -name '*.msi' -o -name '*-setup.exe' \) \
             -exec cp {} dist/ \;
           ls -l dist

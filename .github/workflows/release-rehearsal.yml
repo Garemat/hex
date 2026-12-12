@@ -1,7 +1,7 @@
 name: Release rehearsal
 
 # Runs the release pipeline end to end on a pull request that could change
-# it, with a throwaway signing key and nothing published: the three versions
+# it, with a throwaway signing key and nothing published: the versions
 # agree, both installers build, the update files sign, latest.json is built,
 # and the same completeness check that gates a real release passes on it.
 # A change that would break a release should fail here first.
@@ -37,9 +37,8 @@ jobs:
         run: |
           cargo=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           npm=$(jq -r .version app/package.json)
-          tauri=$(jq -r .version app/src-tauri/tauri.conf.json)
-          if [ "$cargo" != "$npm" ] || [ "$cargo" != "$tauri" ]; then
-            echo "::error::Versions differ: Cargo.toml $cargo, package.json $npm, tauri.conf.json $tauri"
+          if [ "$cargo" != "$npm" ]; then
+            echo "::error::Versions differ: Cargo.toml $cargo, package.json $npm"
             exit 1
           fi
           echo "version=$cargo" >> "$GITHUB_OUTPUT"
@@ -77,6 +76,19 @@ jobs:
           export TAURI_SIGNING_PRIVATE_KEY="$(cat "$RUNNER_TEMP/key")"
           export TAURI_SIGNING_PRIVATE_KEY_PASSWORD=rehearsal
           .github/scripts/sign.sh dist
+
+      # Tauri names installers after the version it read from package.json;
+      # a path it failed to resolve would show up here.
+      - name: Installers carry the version
+        env:
+          VERSION: ${{ needs.versions.outputs.version }}
+        run: |
+          for f in dist/*; do
+            case "$(basename "$f")" in
+              *"$VERSION"*) ;;
+              *) echo "::error::$(basename "$f") does not carry $VERSION"; exit 1 ;;
+            esac
+          done
 
       - name: Build and check latest.json
         env:

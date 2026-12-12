@@ -89,8 +89,8 @@ release mode, bundles them inside the app, and writes installers for the
 current platform to `target/release/bundle/`.
 
 A merge into `main` that raises the version releases it. The version lives
-in `Cargo.toml`, `app/package.json` and `tauri.conf.json`, and **all three
-must stay equal**. Merges that leave the version alone release nothing.
+in `Cargo.toml` and `app/package.json`, and **both must stay equal**
+(`tauri.conf.json` reads its version from `package.json`). Merges that leave the version alone release nothing.
 
 - `.github/workflows/release.yml` builds Linux (AppImage, deb, rpm) and
   Windows (msi, exe), tags the merge `v<version>`, and publishes the
