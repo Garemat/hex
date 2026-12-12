@@ -1,0 +1,99 @@
+name: Release rehearsal
+
+# Runs the release pipeline end to end on a pull request that could change
+# it, with a throwaway signing key and nothing published: the three versions
+# agree, both installers build, the update files sign, latest.json is built,
+# and the same completeness check that gates a real release passes on it.
+# A change that would break a release should fail here first.
+on:
+  pull_request:
+    paths:
+      - Cargo.toml
+      - Cargo.lock
+      - app/package.json
+      - app/package-lock.json
+      - app/src-tauri/**
+      - .github/workflows/release*.yml
+      - .github/workflows/build-installers.yml
+      - .github/scripts/**
+  workflow_dispatch:
+
+concurrency:
+  group: rehearsal-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  versions:
+    name: Versions agree
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - id: v
+        run: |
+          cargo=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          npm=$(jq -r .version app/package.json)
+          tauri=$(jq -r .version app/src-tauri/tauri.conf.json)
+          if [ "$cargo" != "$npm" ] || [ "$cargo" != "$tauri" ]; then
+            echo "::error::Versions differ: Cargo.toml $cargo, package.json $npm, tauri.conf.json $tauri"
+            exit 1
+          fi
+          echo "version=$cargo" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build
+    uses: ./.github/workflows/build-installers.yml
+
+  sign:
+    name: Sign and check the manifest
+    needs: [versions, build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+
+      - name: Signing tool
+        working-directory: app
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: installers-*
+          path: dist
+          merge-multiple: true
+
+      # The real key never reaches a pull request: this one is made here and
+      # thrown away with the runner.
+      - name: Sign with a throwaway key
+        run: |
+          app/node_modules/.bin/tauri signer generate --ci -p rehearsal -w "$RUNNER_TEMP/key" >/dev/null
+          export TAURI_SIGNING_PRIVATE_KEY="$(cat "$RUNNER_TEMP/key")"
+          export TAURI_SIGNING_PRIVATE_KEY_PASSWORD=rehearsal
+          .github/scripts/sign.sh dist
+
+      - name: Build and check latest.json
+        env:
+          VERSION: ${{ needs.versions.outputs.version }}
+        run: |
+          .github/scripts/manifest.sh "v$VERSION" dist > latest.json
+          cat latest.json
+          ls dist > assets
+          .github/scripts/check-manifest.sh latest.json "$VERSION" assets
+
+      # Proof the check can fail: a manifest missing a platform must be refused.
+      - name: The check refuses an incomplete manifest
+        env:
+          VERSION: ${{ needs.versions.outputs.version }}
+        run: |
+          jq 'del(.platforms["windows-x86_64-nsis"])' latest.json > broken.json
+          if .github/scripts/check-manifest.sh broken.json "$VERSION" assets; then
+            echo "::error::the check passed a manifest with a platform missing"
+            exit 1
+          fi

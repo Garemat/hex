@@ -54,74 +54,13 @@ jobs:
             echo "release=true" >> "$GITHUB_OUTPUT"
           fi
 
+  # Builds the installers (build-installers.yml, shared with the rehearsal).
+  # No secrets, read-only token: it only hands files to `sign`.
   bundle:
-    name: ${{ matrix.name }}
+    name: Build
     needs: version
     if: needs.version.outputs.release == 'true'
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { name: Linux (AppImage, deb, rpm), os: ubuntu-22.04, id: linux }
-          - { name: Windows (msi, exe), os: windows-latest, id: windows }
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-
-      - name: Linux build dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev \
-            libjavascriptcoregtk-4.1-dev librsvg2-dev \
-            libayatana-appindicator3-dev libxdo-dev rpm
-
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
-
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          key: release
-
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: app/package-lock.json
-
-      - name: Frontend dependencies
-        working-directory: app
-        run: npm ci
-
-      # hexd, hex-hook, hex-git and hex-chat ship inside the app as sidecars.
-      - name: Build sidecars
-        working-directory: app
-        run: npm run sidecars
-
-      # The same bundle config minus the update files: signing those needs
-      # the key, which only the `sign` job has.
-      - name: Build installers
-        working-directory: app
-        shell: bash
-        run: |
-          jq '.bundle.createUpdaterArtifacts = false' src-tauri/tauri.bundle.json > src-tauri/tauri.unsigned.json
-          npm run tauri -- build --config src-tauri/tauri.unsigned.json
-
-      - name: Collect installers
-        shell: bash
-        run: |
-          mkdir dist
-          find . -path ./app/node_modules -prune -o -path '*/release/bundle/*' -type f \
-            \( -name '*.AppImage' -o -name '*.deb' -o -name '*.rpm' -o -name '*.msi' -o -name '*-setup.exe' \) \
-            -exec cp {} dist/ \;
-          ls -l dist
-          [ -n "$(ls dist)" ]
-
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: installers-${{ matrix.id }}
-          path: dist/*
-          if-no-files-found: error
+    uses: ./.github/workflows/build-installers.yml
 
   # Signs the update files and creates the draft release. The only job with
   # the signing key and a write token. The signing tool is installed from the
