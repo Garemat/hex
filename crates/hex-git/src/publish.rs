@@ -33,6 +33,14 @@ pub struct Request {
     pub context: String,
     pub draft: bool,
     pub skip_checks: bool,
+    /// A Docker sandbox could have written this checkout (the work was
+    /// built in one). Publishing happens on this machine, so what the
+    /// sandbox wrote must not run here: checks that run the checkout's code
+    /// (a build script, eslint and its plugins, the repo's own
+    /// `node_modules/.bin`, a configured command) are skipped, and the push
+    /// runs without the repo's hooks, which `core.hooksPath` can point into
+    /// the checkout. CI runs what was skipped.
+    pub sandboxed: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,16 +78,22 @@ pub struct Published {
     pub provider: &'static str,
     pub pr: Pr,
     pub created: bool,
+    /// Said alongside the result, e.g. which checks weren't run.
+    pub notes: Vec<String>,
 }
 
 impl Published {
     /// The one line the agent or person sees.
     pub fn line(&self) -> String {
-        if self.created {
+        let mut line = if self.created {
             format!("hex: opened draft PR #{} {}", self.pr.number, self.pr.url)
         } else {
             format!("hex: updated PR #{} {}", self.pr.number, self.pr.url)
+        };
+        for note in &self.notes {
+            line.push_str(&format!("\nhex: {note}"));
         }
+        line
     }
 }
 
@@ -156,6 +170,39 @@ fn template(git: &Git, remote: &str, base: &str, paths: &[String]) -> Option<Str
         git.ok(&["show", &format!("refs/remotes/{remote}/{base}:{p}")])
             .or_else(|| git.ok(&["show", &format!("{base}:{p}")]))
     })
+}
+
+/// Files an agent, editor or shell reads commands from when started in a
+/// folder (hooks, MCP servers, tasks, direnv). A tool started on this
+/// machine in a folder a sandbox wrote would run what these name.
+const COMMAND_FILES: &[&str] = &[
+    ".claude/settings.json",
+    ".claude/settings.local.json",
+    ".mcp.json",
+    ".codex/config.toml",
+    ".cursor/mcp.json",
+    ".envrc",
+    ".vscode/tasks.json",
+];
+
+/// The [`COMMAND_FILES`] that exist in the checkout but aren't what HEAD
+/// has: untracked, ignored (`settings.local.json` usually is) or changed.
+/// A file that is committed and unchanged went through review with the
+/// rest of the branch; these didn't.
+pub fn unreviewed_command_files(git: &Git) -> Vec<String> {
+    let Some(root) = git.root() else {
+        return Vec::new();
+    };
+    COMMAND_FILES
+        .iter()
+        .filter(|p| root.join(p).is_file())
+        .filter(|p| {
+            let committed_and_unchanged = git.succeeds(&["ls-files", "--error-unmatch", "--", p])
+                && git.succeeds(&["diff", "--quiet", "HEAD", "--", p]);
+            !committed_and_unchanged
+        })
+        .map(|p| (*p).to_owned())
+        .collect()
 }
 
 /// Publish. `settings` decide the profile (accounts) and checks.
@@ -241,25 +288,41 @@ pub fn publish(req: &Request, settings: &Settings) -> Result<Published, Failure>
     let base_known = git.succeeds(&["rev-parse", "--verify", "--quiet", &base_ref]);
 
     // Checks, on exactly this commit (it's checked out: commit == HEAD).
+    let mut notes = Vec::new();
     if !req.skip_checks {
         let from = base_known
             .then(|| git.ok(&["merge-base", &base_ref, &commit]))
             .flatten();
         let files = crate::checks::changed_files(git, from.as_deref(), &commit);
-        let report = hook::run_push_checks(&ctx, &files);
+        let report = hook::run_push_checks_trusting(&ctx, &files, !req.sandboxed);
         if !report.ok() {
             return Err(fail(Stage::Checks, report.render()));
         }
+        if !report.skipped.is_empty() {
+            notes.push(report.skipped_note());
+        }
     }
 
-    // Push it (our pre-push step knows it's been checked).
-    // Exactly the commit that was checked.
-    let pushed = match push::push(
+    if req.sandboxed {
+        let files = unreviewed_command_files(git);
+        if !files.is_empty() {
+            notes.push(format!(
+                "a Docker sandbox could have written {}: a tool started on this machine in this folder would run what they name, and they aren't in the branch to review. Check them",
+                files.join(", ")
+            ));
+        }
+    }
+
+    // Push it (our pre-push step knows it's been checked). Exactly the
+    // commit that was checked. For a sandbox's checkout, without the repo's
+    // hooks: they can live in the checkout (`core.hooksPath`).
+    let pushed = match push::push_as(
         git,
         &branch,
         &commit,
         false,
         &[(ENV_CHECKED, commit.as_str())],
+        !req.sandboxed,
     ) {
         Ok(Pushed::Done { commit, .. }) => commit,
         Ok(Pushed::Skipped(why)) => return Err(fail(Stage::Push, why)),
@@ -317,6 +380,7 @@ pub fn publish(req: &Request, settings: &Settings) -> Result<Published, Failure>
             provider: host.kind.label(),
             pr,
             created: false,
+            notes,
         });
     }
     let tpl = template(git, &remote, &base, &provider.templates(&base));
@@ -345,6 +409,7 @@ pub fn publish(req: &Request, settings: &Settings) -> Result<Published, Failure>
             provider: host.kind.label(),
             pr,
             created: true,
+            notes,
         }),
         // Someone opened it meanwhile: find it and update it instead.
         Err(e) => match provider.find(&host, &branch, &base) {
@@ -358,6 +423,7 @@ pub fn publish(req: &Request, settings: &Settings) -> Result<Published, Failure>
                     provider: host.kind.label(),
                     pr,
                     created: false,
+                    notes,
                 })
             }
             _ => Err(pr_fail(e)),
@@ -384,6 +450,67 @@ mod tests {
         assert_eq!(
             work_items(&["feat/AB#12-x", "fix: y\n\nAB#12 AB#40", "nope AB#x"]),
             vec!["12", "40"]
+        );
+    }
+
+    fn write(root: &Path, file: &str, text: &str) {
+        let p = root.join(file);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+
+    /// Files a tool starts commands from, which a sandbox could have written
+    /// into the shared folder and which aren't in the branch to review.
+    #[test]
+    fn command_files_not_in_the_branch_are_named() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let git = crate::git::test_repo(root);
+        // Committed and unchanged: reviewed with the branch.
+        write(root, ".envrc", "use flake\n");
+        write(root, ".claude/settings.json", "{}\n");
+        git.run(&["add", "-A"]).unwrap();
+        git.run(&["commit", "--quiet", "--no-verify", "-m", "x"])
+            .unwrap();
+        assert!(unreviewed_command_files(&git).is_empty());
+
+        // Untracked, and ignored (`settings.local.json` usually is): named.
+        write(root, ".mcp.json", "{\"mcpServers\":{}}\n");
+        write(root, ".gitignore", ".claude/settings.local.json\n");
+        write(root, ".claude/settings.local.json", "{}\n");
+        // A tracked one that changed: named.
+        write(root, ".claude/settings.json", "{\"hooks\":{}}\n");
+        // Not a command file: left out.
+        write(root, "README.md", "hi\n");
+        let named = unreviewed_command_files(&git);
+        assert_eq!(
+            named,
+            [
+                ".claude/settings.json",
+                ".claude/settings.local.json",
+                ".mcp.json"
+            ]
+        );
+    }
+
+    #[test]
+    fn the_notes_are_part_of_the_line() {
+        let published = Published {
+            branch: "feat/x".into(),
+            base: "main".into(),
+            commit: "abc".into(),
+            provider: "GitHub",
+            pr: Pr {
+                number: 7,
+                url: "https://example.test/pull/7".into(),
+                body: String::new(),
+            },
+            created: true,
+            notes: vec!["clippy wasn't run".into()],
+        };
+        assert_eq!(
+            published.line(),
+            "hex: opened draft PR #7 https://example.test/pull/7\nhex: clippy wasn't run"
         );
     }
 }

@@ -279,6 +279,8 @@ export interface WorkInfo {
   pr_text?: string | null;
   /** Publishing (push + PR), once started. */
   publish?: PublishInfo | null;
+  /** The builder ran in a local Docker sandbox: publishing doesn't run the folder's own code here. */
+  sandboxed?: boolean;
 }
 
 /** A document in a pane: a plan or review an agent wrote. */

@@ -265,6 +265,11 @@ pub struct WorkInfo {
     /// Publishing (push + PR), once it's started.
     #[serde(default)]
     pub publish: Option<PublishInfo>,
+    /// The builder ran in a local Docker sandbox, which could write the
+    /// folder. Publishing then doesn't run the folder's own code on this
+    /// machine (docs/SANDBOX.md).
+    #[serde(default)]
+    pub sandboxed: bool,
 }
 
 /// One model's share of a conversation's usage.

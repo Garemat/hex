@@ -169,11 +169,24 @@ change how git behaves on the host.
 - **Publishing is unchanged.** hex already publishes for a PR on the
   host (docs/GIT.md): it pins the commit, runs the push checks, pushes
   and opens the PR.
-- **Checks run in the sandbox.** Commit and push checks run repo-defined
-  commands (tests, `npm run lint` …) that the agent can edit. For a
-  sandboxed session's worktree, hex runs them with `sbx exec` against
-  the pinned commit, and reads the results back. Only the push itself
-  runs on the host.
+- **Publishing a sandbox's work doesn't run its code on the host.** The
+  push checks run on this machine, in the checkout the sandbox wrote, and
+  several run that checkout's own code: clippy (`build.rs`, proc macros),
+  eslint and prettier (plugins, config), tsc and the others that run the
+  repo's `node_modules/.bin`, `terraform validate` and `tflint` (providers,
+  plugins), and the commands in `git.toml`. For work built in a local
+  sandbox (`WorkInfo.sandboxed`, set when the builder starts there and kept
+  once set), hex doesn't run those checks on the host, says which weren't
+  run ("CI runs them"), and runs the ones that use an installed tool on
+  files and data-only config (`cargo fmt`, `terraform fmt`, `ruff`,
+  `shellcheck`, `yamllint`). The push runs without the repo's hooks too,
+  as `core.hooksPath` can point into the checkout (husky). It also names
+  files a tool started on this machine would run commands from
+  (`.claude/settings*.json`, `.mcp.json`, `.codex/config.toml`,
+  `.cursor/mcp.json`, `.envrc`, `.vscode/tasks.json`) that are untracked,
+  ignored or changed, since they aren't in the branch to review. Running
+  the checks inside the sandbox with `sbx exec` against the pinned commit
+  would keep them; it isn't built.
 - **What's still exposed.** Through the shared objects and refs, the
   agent could:
   - read other worktrees' committed content in the same repo;
@@ -479,9 +492,10 @@ What changed from the first draft:
 
 - **Per session, not per worktree.** This gives private transcripts,
   grants for one session, reliable stops and simpler lifecycle.
-- **git's configuration is covered** and checks run in the sandbox. A
-  writable `.git` let the guest run code on the host through config or
-  hooks, and host-side checks ran guest-edited commands.
+- **git's configuration is covered**, and publishing doesn't run the
+  checkout's code on the host. A writable `.git` let the guest run code on
+  the host through config or hooks, and host-side checks ran guest-edited
+  commands.
 - **No hex tools at first.** The existing MCP scopes aren't safe to
   expose.
 - **Environment from an allow-list.** `Spell::command` puts real keys and
@@ -526,9 +540,10 @@ Differences from the design, found while building:
   commit (a template auto-push, which doesn't run inside). Either way
   it's hex-git's push step, run from the host without the repo's hooks.
 - **Publishing** from inside a sandbox (`hex-git pr`) says to publish
-  from the host. Host-side publishing of a sandbox's branch still runs
-  the push checks on the host; running them through `sbx exec` is left
-  for later.
+  from the host. Host-side publishing of a sandbox's branch skips the
+  checks that would run the checkout's own code and the repo's hooks, and
+  says so (see Git above); running them through `sbx exec` is left for
+  later.
 - **The pane menu** has "Shell in the sandbox" (a session of its own
   running `sbx exec … bash`). Stop and remove are the session's own Kill
   and Remove, so they aren't repeated.

@@ -110,6 +110,7 @@ impl Works {
             verify_note: None,
             pr_text: None,
             publish: None,
+            sandboxed: false,
         };
         let mut list = self.list.lock();
         list.push(work.clone());
