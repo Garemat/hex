@@ -38,7 +38,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          cargo=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          cargo=$(sed -n 's/^version = "\([^"]*\)".*/\1/p' Cargo.toml | head -1)
           npm=$(jq -r .version app/package.json)
           if [ "$cargo" != "$npm" ]; then
             echo "::error::Versions differ: Cargo.toml $cargo, package.json $npm"
@@ -103,11 +103,14 @@ jobs:
           cat dist/latest.json
           # A draft left by a failed run is reused.
           if ! gh release view "$TAG" >/dev/null 2>&1; then
-            printf '%s\n' \
+            # This version's section of CHANGELOG.md (written by the release
+            # PR), then the standing notes about the installers.
+            awk -v v="${TAG#v}" 'index($0, "## [" v "]") == 1 {f=1; next} /^## \[/ {f=0} f' CHANGELOG.md > notes.md 2>/dev/null || : > notes.md
+            printf '\n%s\n' \
               'Installers for Linux (AppImage, deb, rpm), macOS (Apple silicon) and Windows.' \
               'The macOS installer is added when GitHub has a Mac free, usually within the hour.' \
               'These builds are not code-signed yet, so macOS and Windows will warn before the first launch.' \
-              > notes.md
+              >> notes.md
             gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "hex $TAG" --notes-file notes.md
           fi
           gh release upload "$TAG" dist/* --clobber
@@ -118,6 +121,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      pull-requests: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
@@ -130,6 +134,18 @@ jobs:
         run: |
           .github/scripts/check-release.sh "$TAG"
           gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+
+      # release-please opens no new release PR while a merged one is still
+      # marked pending, and it only learns of a release by its own tagging,
+      # which is off here. So mark the release PR tagged once it's out.
+      - name: Mark the release PR as released
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh label create 'autorelease: tagged' --color EDEDED --force --repo "$GITHUB_REPOSITORY"
+          for pr in $(gh pr list --repo "$GITHUB_REPOSITORY" --state merged --label 'autorelease: pending' --json number --jq '.[].number'); do
+            gh pr edit "$pr" --repo "$GITHUB_REPOSITORY" --remove-label 'autorelease: pending' --add-label 'autorelease: tagged'
+          done
 
   macos:
     name: macOS
