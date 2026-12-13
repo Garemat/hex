@@ -1,0 +1,32 @@
+name: Improvement or feature
+description: Suggest a change, or track a piece of planned work
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem or goal
+      description: What is awkward or missing today, and for whom.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed change
+      description: What you'd like to happen. Alternatives you considered are welcome.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options: [Not sure, Daemon (hexd), App / UI, Sandbox (sbx), Git workflow, Assistant, Release / CI, Docs]
+  - type: textarea
+    id: done
+    attributes:
+      label: What done looks like
+      description: Checkable criteria, so whoever picks this up (a person or an agent) knows when to stop.
+      placeholder: "- [ ] ...\n- [ ] tests cover ..."
+  - type: textarea
+    id: pointers
+    attributes:
+      label: Where to look
+      description: Files, docs or PRs likely involved (optional, but it speeds up pickup).

@@ -116,6 +116,15 @@ protected where, and what to do when a step fails are in
 - The installers aren't OS code-signed yet (no Authenticode or notarization);
   the update files are signed with the updater key.
 
+## Picking up issues
+
+Bugs and improvements are tracked as GitHub issues (templates in
+`.github/ISSUE_TEMPLATE`). Issues labelled `agent-ready` have a clear scope
+and checkable "what done looks like"; start there. One issue, one branch, one
+PR, with `Fixes #N` in the PR body. If an issue is unclear or bigger than it
+looks, comment on it rather than guessing. Never merge a release PR. Security
+problems are reported privately (SECURITY.md), not as issues.
+
 ## Conventions
 
 - Commits follow [Conventional Commits](https://www.conventionalcommits.org/)
