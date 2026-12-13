@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.2.8](https://github.com/Garemat/hex/compare/v0.2.7...v0.2.8) (2026-12-13)
+
+
+### Bug fixes
+
+* back off when accept fails and raise hexd's descriptor limit ([#81](https://github.com/Garemat/hex/issues/81)) ([e1d0580](https://github.com/Garemat/hex/commit/e1d0580f4154530ec40dd99af4b901ffd25156be))
+* keep sessions that couldn't be restored at start, and retry them ([#88](https://github.com/Garemat/hex/issues/88)) ([8318156](https://github.com/Garemat/hex/commit/8318156835e61bf8667a071d680b4646685651a1))
+* let a hook's connection through when it has already exited ([#89](https://github.com/Garemat/hex/issues/89)) ([34979d1](https://github.com/Garemat/hex/commit/34979d1a451491d9a54d30d94059931d33d376e1))
+* push a sandbox's commits off the shared usage loop ([#87](https://github.com/Garemat/hex/issues/87)) ([6d3339f](https://github.com/Garemat/hex/commit/6d3339fc86fb38846613f7442c77aa00be948ebc))
+* read a command's output while it runs, kill its tree on timeout ([#84](https://github.com/Garemat/hex/issues/84)) ([160ceb0](https://github.com/Garemat/hex/commit/160ceb0b0a1b99426f49adab97e46981828f63ad))
+* send big terminal snapshots in pieces and close dead connections ([#79](https://github.com/Garemat/hex/issues/79)) ([1237d23](https://github.com/Garemat/hex/commit/1237d23fd6217dc153aeb975e7de46753dc421da))
+* stop a check's whole process tree when it times out ([#85](https://github.com/Garemat/hex/issues/85)) ([9389a10](https://github.com/Garemat/hex/commit/9389a104349230a717a7348872c8254805a995c9))
+* time-limit git push, gh, az and the credential manager ([#86](https://github.com/Garemat/hex/issues/86)) ([369d2a9](https://github.com/Garemat/hex/commit/369d2a99bcd5d33786ef517c58871bff3ff2890e))
+* write to a session's terminal from its own thread ([#83](https://github.com/Garemat/hex/issues/83)) ([db99493](https://github.com/Garemat/hex/commit/db99493d8f7d2c4fdea95a514e9d2d645d2d50f2))
+
 ## [0.2.7](https://github.com/Garemat/hex/compare/v0.2.6...v0.2.7) (2026-12-13)
 
 

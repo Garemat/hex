@@ -11,7 +11,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.7" # x-release-please-version
+version = "0.2.8" # x-release-please-version
 publish = false
 edition = "2024"
 license = "MIT OR Apache-2.0"
