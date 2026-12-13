@@ -274,7 +274,9 @@ async fn send(w: &mut transport::Writer, msg: ClientMsg) {
     w.send(transport::encode(&msg).unwrap()).await.unwrap();
 }
 
-/// Read messages until `pred` matches one, or fail after 5s.
+/// Read messages until `pred` matches one, or fail after 30s. A message that
+/// is coming arrives in milliseconds; the limit is long because shared macOS
+/// CI runners sometimes stall for several seconds, and a pass costs nothing.
 #[track_caller]
 fn expect<'a, T: 'a>(
     r: &'a mut transport::Reader,
@@ -284,7 +286,7 @@ fn expect<'a, T: 'a>(
     let caller = std::panic::Location::caller();
     async move {
         let mut seen: Vec<String> = Vec::new();
-        let got = timeout(Duration::from_secs(5), async {
+        let got = timeout(Duration::from_secs(30), async {
             loop {
                 let frame = r.next().await.expect("daemon closed").unwrap();
                 let msg: DaemonMsg = transport::decode(&frame).unwrap();
