@@ -40,7 +40,7 @@ mod workspace;
 use anyhow::Context;
 use hex_protocol::transport;
 use interprocess::local_socket::{ListenerOptions, tokio::prelude::*};
-use std::path::PathBuf;
+use std::{path::PathBuf, time::Duration};
 use tracing_subscriber::EnvFilter;
 
 fn main() -> anyhow::Result<()> {
@@ -87,6 +87,7 @@ fn main() -> anyhow::Result<()> {
         forget_parent_agent();
         hex_protocol::profile::leave_session();
     }
+    raise_fd_limit();
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?
@@ -134,9 +135,12 @@ async fn run() -> anyhow::Result<()> {
     // machine with it. A hook, the GUI and each MCP server count; this is
     // far more than any of them need.
     let slots = std::sync::Arc::new(tokio::sync::Semaphore::new(MAX_CLIENTS));
+    let mut failures = 0u32;
+    let mut last_warned: Option<std::time::Instant> = None;
     loop {
         match listener.accept().await {
             Ok(stream) => {
+                failures = 0;
                 // Not another user's, whatever the pipe's access says.
                 match transport::peer_is_current_user(&stream) {
                     Ok(true) => {}
@@ -157,10 +161,58 @@ async fn run() -> anyhow::Result<()> {
                     }
                 });
             }
-            Err(e) => tracing::warn!("accept failed: {e}"),
+            Err(e) => {
+                // Out of descriptors, say: the connection stays queued and
+                // accept fails again at once. Without a pause this loop
+                // spins and fills the log.
+                failures = failures.saturating_add(1);
+                if last_warned.is_none_or(|t| t.elapsed() >= Duration::from_secs(30)) {
+                    tracing::warn!(failures, "accept failed: {e}");
+                    last_warned = Some(std::time::Instant::now());
+                }
+                tokio::time::sleep(accept_backoff(failures)).await;
+            }
         }
     }
 }
+
+/// How long to wait after the `n`th accept failure in a row: 50 ms, doubling
+/// up to 2 s.
+fn accept_backoff(n: u32) -> Duration {
+    Duration::from_millis(50u64 << n.saturating_sub(1).min(6)).min(Duration::from_secs(2))
+}
+
+/// Lets hexd hold more descriptors than a GUI app's default soft limit (256
+/// on macOS, 1024 on Linux). A session costs about three (the PTY and its
+/// reader and writer) and every client one, so 60-odd sessions could
+/// otherwise stop it accepting. Capped well below "unlimited": programs
+/// started from a session inherit the limit, and some loop over every
+/// descriptor up to it.
+#[cfg(unix)]
+fn raise_fd_limit() {
+    const WANT: libc::rlim_t = 8192;
+    // SAFETY: `rlimit` is a plain struct that getrlimit fills and setrlimit
+    // reads; both are called with a valid pointer to it.
+    unsafe {
+        let mut limit = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        if libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) != 0 {
+            return;
+        }
+        let target = limit.rlim_max.min(WANT);
+        if target > limit.rlim_cur {
+            limit.rlim_cur = target;
+            if libc::setrlimit(libc::RLIMIT_NOFILE, &limit) != 0 {
+                tracing::debug!("couldn't raise the descriptor limit");
+            }
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn raise_fd_limit() {}
 
 /// Markers Claude Code sets on processes it runs. If hexd was started from
 /// inside a Claude session, sessions would inherit them and Claude would
@@ -261,4 +313,19 @@ async fn prepare_address(addr: &str) -> anyhow::Result<()> {
         anyhow::bail!("another hexd is already listening on {addr}");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accept_failures_back_off_to_a_ceiling() {
+        assert_eq!(accept_backoff(1), Duration::from_millis(50));
+        assert_eq!(accept_backoff(2), Duration::from_millis(100));
+        assert_eq!(accept_backoff(5), Duration::from_millis(800));
+        assert_eq!(accept_backoff(7), Duration::from_secs(2));
+        assert_eq!(accept_backoff(u32::MAX), Duration::from_secs(2));
+        assert!(accept_backoff(0) >= Duration::from_millis(50));
+    }
 }
