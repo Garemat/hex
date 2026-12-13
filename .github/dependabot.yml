@@ -25,6 +25,16 @@ updates:
       - dependency-name: "@tauri-apps/plugin-dialog"
         update-types: ["version-update:semver-minor", "version-update:semver-major"]
     commit-message: { prefix: chore }
+  # The sandbox kit's image (.hex/sandbox/hex-dev.dockerfile) pins Rust, Node
+  # and Debian in FROM lines. After a bump, update `provides` in hex-dev.yaml
+  # to match. Docker bumps always wait for a person (automerge-policy.sh).
+  - package-ecosystem: docker
+    directory: /.hex/sandbox
+    schedule: { interval: weekly }
+    cooldown: { default-days: 2 }
+    groups:
+      sandbox-kit: { patterns: ["*"] }
+    commit-message: { prefix: chore }
   - package-ecosystem: github-actions
     directory: /
     schedule: { interval: weekly }
