@@ -582,29 +582,45 @@ fn run_job(j: &Job, phase: Phase) -> Result<(), String> {
         };
         cmd.env("GIT_INDEX_FILE", abs);
     }
+    run_command(cmd, phase.limit())
+}
+
+/// How long to wait for a finished check's output to end. A leftover
+/// background process can hold the pipes open for good.
+const PIPE_GRACE: Duration = Duration::from_secs(2);
+
+/// Run `cmd` (stdout and stderr piped) for at most `limit`: `Ok(())`, or its
+/// cleaned output if it fails or runs out of time. On a timeout the whole
+/// process tree is killed (the check's children are in its own process
+/// group), not just the program, so a hung test run can't outlive the limit.
+fn run_command(mut cmd: Command, limit: Duration) -> Result<(), String> {
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
     let mut child = cmd.spawn().map_err(|e| format!("couldn't start: {e}"))?;
     let mut out = child.stdout.take();
     let mut err = child.stderr.take();
-    let reader = std::thread::spawn(move || {
+    let (otx, orx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
         let mut text = String::new();
         if let Some(o) = out.as_mut() {
             let _ = o.read_to_string(&mut text);
         }
-        text
+        let _ = otx.send(text);
     });
-    let ereader = std::thread::spawn(move || {
+    let (etx, erx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
         let mut text = String::new();
         if let Some(e) = err.as_mut() {
             let _ = e.read_to_string(&mut text);
         }
-        text
+        let _ = etx.send(text);
     });
-    let deadline = Instant::now() + phase.limit();
+    let deadline = Instant::now() + limit;
     let status = loop {
         match child.try_wait() {
             Ok(Some(s)) => break Some(s),
             Ok(None) if Instant::now() > deadline => {
-                let _ = child.kill();
+                kill_tree(&mut child);
                 let _ = child.wait();
                 break None;
             }
@@ -614,18 +630,27 @@ fn run_job(j: &Job, phase: Phase) -> Result<(), String> {
     };
     let text = format!(
         "{}{}",
-        reader.join().unwrap_or_default(),
-        ereader.join().unwrap_or_default()
+        orx.recv_timeout(PIPE_GRACE).unwrap_or_default(),
+        erx.recv_timeout(PIPE_GRACE).unwrap_or_default()
     );
     let text = redact(&ansi().replace_all(&text, ""));
     match status {
         Some(s) if s.success() => Ok(()),
         Some(_) => Err(text),
-        None => Err(format!(
-            "stopped after {}s\n{text}",
-            phase.limit().as_secs()
-        )),
+        None => Err(format!("stopped after {}s\n{text}", limit.as_secs())),
     }
+}
+
+/// Kill `child` and, on unix, everything in its process group.
+fn kill_tree(child: &mut std::process::Child) {
+    #[cfg(unix)]
+    if let Ok(pid) = i32::try_from(child.id()) {
+        // SAFETY: kill(2) on a group id we made with process_group(0).
+        unsafe {
+            libc::kill(-pid, libc::SIGKILL);
+        }
+    }
+    let _ = child.kill();
 }
 
 /// Run `jobs`, collecting failures.
@@ -802,6 +827,38 @@ impl Aside {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_timeout_ends_the_whole_check() {
+        // The shell's own child holds the output pipes open; killing just
+        // the shell used to leave the run waiting on them.
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "sleep 30 & sleep 30"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let started = Instant::now();
+        let err = run_command(cmd, Duration::from_millis(300)).unwrap_err();
+        assert!(err.starts_with("stopped after"), "{err}");
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "waited on the pipes"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_passing_check_with_a_background_job_still_finishes() {
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "sleep 30 & echo ok"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let started = Instant::now();
+        assert!(run_command(cmd, Duration::from_secs(10)).is_ok());
+        assert!(started.elapsed() < Duration::from_secs(6));
+    }
     #[cfg(unix)]
     use crate::git::test_repo;
 
