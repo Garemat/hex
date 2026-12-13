@@ -117,6 +117,8 @@ pub struct Session {
     cloud: bool,
     /// For a sandbox: the commit its checkout was on when last looked at.
     head: Mutex<Option<String>>,
+    /// A push of a sandbox's commits is running (see `push_from_sandbox`).
+    pushing: Arc<std::sync::atomic::AtomicBool>,
     /// When something was last typed into it, or it last printed (Unix
     /// ms), for pausing an idle cloud session.
     last_input_ms: std::sync::atomic::AtomicU64,
@@ -315,6 +317,7 @@ impl Session {
             cloud: cloud && sandbox.is_some(),
             sandbox,
             head: Mutex::default(),
+            pushing: Arc::default(),
             last_input_ms: now.into(),
             last_output_ms: now.into(),
             pausing: Default::default(),
@@ -654,8 +657,8 @@ impl Session {
     }
 
     /// For a session in a sandbox: push a commit it made, from here (it has
-    /// no way to push; docs/SANDBOX.md). Runs git: call it off the async
-    /// runtime.
+    /// no way to push; docs/SANDBOX.md). The push itself runs on its own
+    /// thread; this only looks at the head.
     pub fn push_from_sandbox(&self) {
         // A cloud sandbox's commits come back by sync, not here.
         if self.sandbox.is_none() || self.cloud {
@@ -667,10 +670,47 @@ impl Session {
         let Some(head) = crate::gitflow::head(&cwd) else {
             return;
         };
-        let before = self.head.lock().replace(head.clone());
-        // The first look only notes where it started.
-        if before.is_some_and(|b| b != head) {
-            hex_git::hook::push_for_sandbox(&cwd);
+        let moved = {
+            let mut seen = self.head.lock();
+            match seen.as_ref() {
+                // The first look only notes where it started.
+                None => {
+                    *seen = Some(head);
+                    return;
+                }
+                Some(b) => *b != head,
+            }
+        };
+        if !moved {
+            return;
+        }
+        // The push is a network call that can be slow or stuck, and this runs
+        // in the loop that tracks every session's usage: push on a thread of
+        // its own, one at a time per session. A head that moved while a push
+        // was running isn't noted yet, so the next look pushes it.
+        if self
+            .pushing
+            .compare_exchange(
+                false,
+                true,
+                std::sync::atomic::Ordering::SeqCst,
+                std::sync::atomic::Ordering::SeqCst,
+            )
+            .is_err()
+        {
+            return;
+        }
+        *self.head.lock() = Some(head);
+        let pushing = self.pushing.clone();
+        let spawned = std::thread::Builder::new()
+            .name("sandbox-push".into())
+            .spawn(move || {
+                hex_git::hook::push_for_sandbox(&cwd);
+                pushing.store(false, std::sync::atomic::Ordering::SeqCst);
+            });
+        if spawned.is_err() {
+            self.pushing
+                .store(false, std::sync::atomic::Ordering::SeqCst);
         }
     }
 
