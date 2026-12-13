@@ -27,7 +27,8 @@ updates:
     commit-message: { prefix: chore }
   # The sandbox kit's image (.hex/sandbox/hex-dev.dockerfile) pins Rust, Node
   # and Debian in FROM lines. After a bump, update `provides` in hex-dev.yaml
-  # to match. Docker bumps always wait for a person (automerge-policy.sh).
+  # to match: the Dependency policy check (check-kit.sh) fails until you do.
+  # Docker bumps always wait for a person (automerge-policy.sh).
   - package-ecosystem: docker
     directory: /.hex/sandbox
     schedule: { interval: weekly }
