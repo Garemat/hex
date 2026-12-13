@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.2.7](https://github.com/Garemat/hex/compare/v0.2.6...v0.2.7) (2026-12-13)
+
+
+### Bug fixes
+
+* cap hexd's per-client queue, clients and check the socket folder ([#66](https://github.com/Garemat/hex/issues/66)) ([685b748](https://github.com/Garemat/hex/commit/685b748bc4f500844cf9664a685051f2cde6ff46))
+* **deps:** move off yanked sha2 and pin-project-lite ([#63](https://github.com/Garemat/hex/issues/63)) ([ef427c8](https://github.com/Garemat/hex/commit/ef427c8f28c2bc2b0a04244c14c8317053759921))
+* don't run a sandbox's code on the host when publishing its work ([#61](https://github.com/Garemat/hex/issues/61)) ([cf836bb](https://github.com/Garemat/hex/commit/cf836bb4e4ebf634878543a964f7be1f3368633b))
+* don't send an API key in the clear or to a server it isn't for ([#67](https://github.com/Garemat/hex/issues/67)) ([75bb3b8](https://github.com/Garemat/hex/commit/75bb3b82c5e55f3631cc0ab012c2495102b64e2e))
+* harden agent launch arguments, read-only roles and the hook path ([#65](https://github.com/Garemat/hex/issues/65)) ([eb8df05](https://github.com/Garemat/hex/commit/eb8df056126a9f003966099ce41b4de4758e2981))
+* make hexd's Windows pipe owner-only and check its peer's user ([#64](https://github.com/Garemat/hex/issues/64)) ([672dff5](https://github.com/Garemat/hex/commit/672dff5fa2d1c68717dac8ecb1fc0a7a8a8ff244))
+* refuse control characters in text typed into agent sessions ([#58](https://github.com/Garemat/hex/issues/58)) ([e3146f5](https://github.com/Garemat/hex/commit/e3146f58f931310374c5d6154d1f66b63321642c))
+* stop terminal links reaching other computers and programs ([#59](https://github.com/Garemat/hex/issues/59)) ([2be8877](https://github.com/Garemat/hex/commit/2be8877cb90a6b7604b58ac94d97d941649cf85c))
+
 ## [0.2.6](https://github.com/Garemat/hex/compare/v0.2.5...v0.2.6) (2026-12-12)
 
 
