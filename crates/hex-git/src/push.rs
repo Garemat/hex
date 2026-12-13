@@ -3,7 +3,10 @@
 //! when several wait, and never forced.
 
 use crate::git::{Git, first_line};
-use std::{fs::File, path::PathBuf};
+use std::{fs::File, path::PathBuf, time::Duration};
+
+/// How long a `git push` may take, pre-push hook included.
+const PUSH_LIMIT: Duration = Duration::from_secs(20 * 60);
 
 /// Set by whoever already ran the push checks on a commit (publishing),
 /// so the pre-push hook doesn't run them again.
@@ -117,9 +120,15 @@ pub fn push_as(
     for (k, v) in env {
         cmd.env(k, v);
     }
-    let out = cmd
-        .output()
-        .map_err(|e| format!("couldn't run git push: {e}"))?;
+    // Long enough for a pre-push hook (a full test run), short enough that a
+    // dead connection or a prompt doesn't leave the work "publishing" for good.
+    let out = crate::exec::output_within(&mut cmd, PUSH_LIMIT).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::TimedOut {
+            format!("git push {e}")
+        } else {
+            format!("couldn't run git push: {e}")
+        }
+    })?;
     drop(lock);
     if !out.status.success() {
         // --porcelain puts the rejected line on stdout; hooks write to stderr.

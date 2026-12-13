@@ -9,6 +9,9 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::Command;
 
+/// How long a `gh` or `az` call may take.
+const CLI_LIMIT: std::time::Duration = std::time::Duration::from_secs(120);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     GitHub,
@@ -234,12 +237,10 @@ pub(crate) fn run(
     if let Some(d) = dir {
         cmd.current_dir(d);
     }
-    let out = cmd.output().map_err(|e| {
-        if e.kind() == std::io::ErrorKind::NotFound {
-            format!("{program} isn't installed")
-        } else {
-            format!("couldn't run {program}: {e}")
-        }
+    let out = crate::exec::output_within(&mut cmd, CLI_LIMIT).map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => format!("{program} isn't installed"),
+        std::io::ErrorKind::TimedOut => format!("{program} {e}"),
+        _ => format!("couldn't run {program}: {e}"),
     })?;
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())

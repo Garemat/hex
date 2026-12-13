@@ -9,6 +9,7 @@
 pub mod body;
 pub mod checks;
 pub mod events;
+pub mod exec;
 pub mod git;
 pub mod hook;
 pub mod profile;
