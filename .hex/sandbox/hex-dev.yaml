@@ -3,29 +3,25 @@
 # toolchain, Node 22, and the GTK/WebKit libraries that Tauri's app crate
 # (app/src-tauri) links against. See docs/KITS.md; the same folder works with
 # plain sbx:  sbx create shell --kit ./.hex/sandbox/ .
+#
+# The tools are baked into the kit image (hex-dev.dockerfile), built once and
+# reused, with every version pinned in that file's FROM lines. Dependabot
+# bumps them; when it does, change `provides` below to match.
 schemaVersion: "3"
 kind: mixin
 displayName: hex development
-description: Rust, Node 22 and Tauri's Linux libraries, installed once when the sandbox is made.
-version: "1.0.0"
+description: Rust, Node 22 and Tauri's Linux libraries, built into the kit image.
+version: "2.0.0"
+dockerfile: hex-dev.dockerfile
 
 provides:
   - "rust@1.100.0"
   - "node@22.24.0"
 
 capabilities:
+  # Hosts the sandbox may reach while the agent works.
   - type: com.docker.sandbox/network-policy@1
     config:
-      install:
-        allow:
-          - deb.debian.org:80
-          - deb.debian.org:443
-          - security.debian.org:80
-          - security.debian.org:443
-          - nodejs.org:443
-          - sh.rustup.rs:443
-          - static.rust-lang.org:443
-          - registry.npmjs.org:443
       runtime:
         allow:
           - index.crates.io:443
@@ -38,33 +34,16 @@ capabilities:
   - type: com.docker.sandbox/lifecycle@1
     config:
       install:
-        - command: >-
-            sudo apt-get update &&
-            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends
-            build-essential pkg-config curl ca-certificates xz-utils
-            libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev
-            libjavascriptcoregtk-4.1-dev libssl-dev librsvg2-dev
-            libayatana-appindicator3-dev libxdo-dev
-          description: Tauri's Linux build libraries (apt)
-        - command: >-
-            curl -fsSL https://nodejs.org/dist/v22.24.0/node-v22.24.0-linux-x64.tar.xz
-            | sudo tar -xJ -C /usr/local --strip-components=1
-          description: Node 22
-        - command: >-
-            curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal
-            --default-toolchain 1.100.0 -c clippy -c rustfmt
-          description: The Rust toolchain (rustup 1.100.0, clippy, rustfmt)
-        # The steps above run as root, so hand the agent what they wrote.
-        - command: chown -R agent:agent /home/agent/.cargo /home/agent/.rustup
-          description: Give the agent user its cargo and rustup folders
+        # The libraries were added to the image as files, so register them.
+        - command: ldconfig
+          description: Register the Tauri libraries with the dynamic linker
 
   - type: com.docker.sandbox/agent-context@1
     optional: true
     config:
       content: |
         This sandbox has Rust (cargo, clippy, rustfmt), Node 22 and the Linux
-        libraries Tauri needs, so the whole project builds here. Run
-        `. "$HOME/.cargo/env"` once if cargo isn't on your PATH. Before
+        libraries Tauri needs, so the whole project builds here. Before
         `scripts/check.sh web`, run `npm ci` in app/. Build the desktop crate
         with `cargo check` in app/src-tauri. Keep cargo's output out of the
         repository: set CARGO_TARGET_DIR to a folder outside the project.

@@ -44,8 +44,10 @@ build it with `cargo check` in `app/src-tauri` (its GTK/WebKit libraries are in
 the distrobox or sandbox kit, not on an immutable host).
 
 hex's own sandbox kit is `.hex/sandbox/` (Rust, Node 22 and Tauri's Linux
-libraries, installed once when the sandbox is made), so an agent in a hex
-sandbox can build and test everything, the Tauri crate included. Point
+libraries, built into the kit image once and reused, so a new sandbox starts
+in seconds), so an agent in a hex sandbox can build and test everything, the
+Tauri crate included. The versions are pinned in `hex-dev.dockerfile` and
+bumped by Dependabot (keep `provides` in `hex-dev.yaml` in step). Point
 `CARGO_TARGET_DIR` outside the repo, and run `npm ci` in `app/` before the web
 checks. It can't run the GUI.
 
