@@ -21,6 +21,54 @@ use tokio::sync::broadcast;
 /// How many rows at the bottom of a screen to look at for a limit stop.
 const SCREEN_TAIL: usize = 16;
 
+/// How much input may wait for a program that isn't reading it.
+const MAX_QUEUED_INPUT: usize = 4 * 1024 * 1024;
+
+/// Everything written to a session's terminal goes through here, to a thread
+/// of its own. Writing to a PTY blocks once the program's input is full (it
+/// isn't reading: a long command, a stopped job), and that must not hold up a
+/// client's connection or the thread that reads the program's output, which
+/// would then stop draining it and wedge the program for good.
+struct InputQueue {
+    tx: std::sync::mpsc::Sender<Vec<u8>>,
+    queued: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl InputQueue {
+    fn start(name: String, mut writer: Box<dyn Write + Send>) -> io::Result<Self> {
+        let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+        let queued = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = queued.clone();
+        std::thread::Builder::new().name(name).spawn(move || {
+            while let Ok(data) = rx.recv() {
+                let result = writer.write_all(&data).and_then(|()| writer.flush());
+                counted.fetch_sub(data.len(), Ordering::SeqCst);
+                if let Err(e) = result {
+                    tracing::debug!("writing to a session: {e}");
+                    break;
+                }
+            }
+        })?;
+        Ok(Self { tx, queued })
+    }
+
+    /// Queue `data`. Fails if the program has stopped reading and a lot is
+    /// already waiting, or if it has gone.
+    fn send(&self, data: &[u8]) -> io::Result<()> {
+        if self.queued.fetch_add(data.len(), Ordering::SeqCst) + data.len() > MAX_QUEUED_INPUT {
+            self.queued.fetch_sub(data.len(), Ordering::SeqCst);
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "the program isn't reading its input",
+            ));
+        }
+        self.tx.send(data.to_vec()).map_err(|_| {
+            self.queued.fetch_sub(data.len(), Ordering::SeqCst);
+            io::Error::from(io::ErrorKind::BrokenPipe)
+        })
+    }
+}
+
 pub fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -33,7 +81,7 @@ pub struct Session {
     /// hex's own MCP tools this session was started with (a team's, a
     /// checker's); hexd runs no others for it.
     hex_tools: Mutex<&'static [&'static str]>,
-    writer: Mutex<Box<dyn Write + Send>>,
+    input: InputQueue,
     master: Mutex<Box<dyn MasterPty + Send>>,
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
     /// Guesses state from output, for agents that don't report it.
@@ -203,6 +251,7 @@ impl Session {
         drop(pty.slave);
         let reader = pty.master.try_clone_reader()?;
         let writer = pty.master.take_writer()?;
+        let input = InputQueue::start(format!("pty-write-{id}"), writer)?;
         let killer = child.clone_killer();
         let pid = child.process_id();
 
@@ -248,7 +297,7 @@ impl Session {
             } else {
                 start.hex_tools
             }),
-            writer: Mutex::new(writer),
+            input,
             master: Mutex::new(pty.master),
             killer: Mutex::new(killer),
             screen: Mutex::new(vt::Screen::new(req.cols, req.rows)),
@@ -573,9 +622,7 @@ impl Session {
                 session: self.info(),
             });
         }
-        let mut w = self.writer.lock();
-        w.write_all(data)?;
-        w.flush()
+        self.input.send(data)
     }
 
     pub fn resize(&self, cols: u16, rows: u16) -> anyhow::Result<()> {
@@ -861,5 +908,46 @@ impl Session {
         }
         info.repo = repo;
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    /// A writer that blocks until told to go: a program not reading its input.
+    struct Stuck(std::sync::mpsc::Receiver<()>);
+    impl Write for Stuck {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            let _ = self.0.recv();
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn input_to_a_program_that_isnt_reading_is_queued_then_refused() {
+        let (go, gate) = std::sync::mpsc::channel();
+        let queue = InputQueue::start("test-writer".into(), Box::new(Stuck(gate))).unwrap();
+        let started = std::time::Instant::now();
+        // The first write blocks the writer thread; the caller must not wait.
+        queue.send(&[1; 1024]).unwrap();
+        queue.send(&vec![2; MAX_QUEUED_INPUT - 2048]).unwrap();
+        let full = queue.send(&[3; 4096]).unwrap_err();
+        assert_eq!(full.kind(), io::ErrorKind::WouldBlock);
+        assert!(started.elapsed() < Duration::from_secs(1), "send blocked");
+        // Once the program reads again, room frees up.
+        for _ in 0..4 {
+            let _ = go.send(());
+        }
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while queue.queued.load(Ordering::SeqCst) > 0 {
+            assert!(std::time::Instant::now() < deadline, "never drained");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        queue.send(&[4; 4096]).unwrap();
     }
 }
