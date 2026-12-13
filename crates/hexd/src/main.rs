@@ -142,12 +142,13 @@ async fn run() -> anyhow::Result<()> {
             Ok(stream) => {
                 failures = 0;
                 // Not another user's, whatever the pipe's access says.
-                match transport::peer_is_current_user(&stream) {
-                    Ok(true) => {}
-                    other => {
-                        tracing::warn!(?other, "refusing a connection from another user");
-                        continue;
-                    }
+                let peer = transport::peer_is_current_user(&stream);
+                if !transport::accept_peer(&peer) {
+                    tracing::warn!(?peer, "refusing a connection from another user");
+                    continue;
+                }
+                if let Err(e) = &peer {
+                    tracing::debug!("couldn't check who connected (it may have exited): {e}");
                 }
                 let Ok(slot) = slots.clone().try_acquire_owned() else {
                     tracing::warn!("too many clients connected; refusing one");

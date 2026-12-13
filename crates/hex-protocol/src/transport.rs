@@ -206,6 +206,30 @@ pub fn peer_is_current_user(_: &Stream) -> io::Result<bool> {
     Ok(true)
 }
 
+/// What the server does with the result of [`peer_is_current_user`] on a new
+/// connection: refuse a peer that is someone else, let one through that
+/// couldn't be looked up. On Windows the pipe is already owner-only (its
+/// DACL), so this check is a second layer, and a client like `hex-hook` that
+/// connects, writes one frame and exits can be gone before its process can be
+/// opened; refusing it as unknown dropped its update. (The client's check of
+/// the server stays strict: a server is long-lived and is the one that must
+/// be trusted.)
+pub fn accept_peer(result: &io::Result<bool>) -> bool {
+    !matches!(result, Ok(false))
+}
+
+#[cfg(test)]
+mod peer_tests {
+    use super::*;
+
+    #[test]
+    fn only_a_known_other_user_is_refused() {
+        assert!(accept_peer(&Ok(true)));
+        assert!(!accept_peer(&Ok(false)));
+        assert!(accept_peer(&Err(io::Error::other("it has already exited"))));
+    }
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
