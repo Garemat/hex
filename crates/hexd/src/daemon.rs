@@ -56,6 +56,33 @@ pub struct Daemon {
 
 use crate::outbox::{self, Outbox};
 
+/// A terminal snapshot is sent in pieces this big, so one frame never nears
+/// `transport::MAX_FRAME` (a long, colourful session's snapshot can be tens
+/// of megabytes). The terminal takes the pieces as consecutive writes.
+const SNAPSHOT_CHUNK: usize = 1024 * 1024;
+
+/// Writes what is queued for a client to its socket, until the queue closes
+/// or the socket fails. A message that doesn't fit in one frame is logged and
+/// dropped on its own: the codec refuses it before writing anything, so the
+/// stream is still good for the next one.
+async fn write_loop<W>(mut rx: outbox::Writer, writer: &mut W)
+where
+    W: futures::Sink<bytes::Bytes, Error = std::io::Error> + Unpin,
+{
+    while let Some(msg) = rx.recv().await {
+        match transport::encode(&msg) {
+            Ok(bytes) => match writer.send(bytes).await {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::InvalidInput => {
+                    tracing::warn!("dropped a message too big to send: {e}");
+                }
+                Err(_) => break,
+            },
+            Err(e) => tracing::warn!("encode failed: {e}"),
+        }
+    }
+}
+
 /// How many folders below home to look for git projects.
 const PROJECT_SCAN_DEPTH: usize = 3;
 
@@ -927,18 +954,17 @@ impl Daemon {
     /// Serve one client connection until it disconnects.
     pub async fn serve(self: Arc<Self>, stream: Stream) -> anyhow::Result<()> {
         let (mut reader, mut writer) = transport::split(stream);
-        let (tx, mut rx, overflow) = outbox::channel(outbox::MAX_QUEUED_BYTES);
+        let (tx, rx, overflow) = outbox::channel(outbox::MAX_QUEUED_BYTES);
 
-        let write_task = tokio::spawn(async move {
-            while let Some(msg) = rx.recv().await {
-                match transport::encode(&msg) {
-                    Ok(bytes) => {
-                        if writer.send(bytes).await.is_err() {
-                            break;
-                        }
-                    }
-                    Err(e) => tracing::warn!("encode failed: {e}"),
-                }
+        // Wakes the loop below if the writing task ends, so a connection that
+        // can no longer be written to is closed (the client reconnects)
+        // instead of staying open and silent.
+        let writer_done = Arc::new(tokio::sync::Notify::new());
+        let mut write_task = tokio::spawn({
+            let writer_done = writer_done.clone();
+            async move {
+                write_loop(rx, &mut writer).await;
+                writer_done.notify_one();
             }
         });
 
@@ -984,6 +1010,10 @@ impl Daemon {
                     tracing::warn!("a client stopped reading; disconnecting it");
                     break;
                 }
+                () = writer_done.notified() => {
+                    tracing::warn!("a client can't be written to; disconnecting it");
+                    break;
+                }
             };
             let Some(frame) = frame else { break };
             let Ok(frame) = frame else { break };
@@ -1015,7 +1045,15 @@ impl Daemon {
         }
         events_task.abort();
         drop(tx);
-        let _ = write_task.await;
+        // Let what is queued go out, but not for a client that has stopped
+        // reading: it would hold this connection (and its queue) open until
+        // its process died.
+        if tokio::time::timeout(Duration::from_secs(5), &mut write_task)
+            .await
+            .is_err()
+        {
+            write_task.abort();
+        }
         Ok(())
     }
 
@@ -1234,10 +1272,10 @@ impl Daemon {
                     return reply(missing(id));
                 };
                 let (snapshot, mut output) = session.subscribe();
-                if !snapshot.is_empty() {
+                for piece in snapshot.chunks(SNAPSHOT_CHUNK) {
                     reply(DaemonMsg::Output {
                         session: id,
-                        data: snapshot,
+                        data: piece.to_vec(),
                     });
                 }
                 let tx = tx.clone();
@@ -1742,6 +1780,60 @@ fn kit_title(name: &str, org: bool, own: usize, project: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_snapshot_is_cut_into_frames_that_fit() {
+        // A big snapshot must not become one frame over transport::MAX_FRAME.
+        const _: () = assert!(SNAPSHOT_CHUNK * 2 < transport::MAX_FRAME);
+        let snapshot = vec![7u8; SNAPSHOT_CHUNK * 3 + 5];
+        let pieces: Vec<_> = snapshot.chunks(SNAPSHOT_CHUNK).collect();
+        assert_eq!(pieces.len(), 4);
+        assert_eq!(
+            pieces.iter().map(|p| p.len()).sum::<usize>(),
+            snapshot.len()
+        );
+        assert!(snapshot[..0].chunks(SNAPSHOT_CHUNK).next().is_none());
+    }
+
+    /// A message too big for one frame is dropped on its own; the connection
+    /// keeps working for the messages after it.
+    #[tokio::test]
+    async fn an_oversize_message_does_not_kill_the_writer() {
+        let (tx, rx, _overflow) = outbox::channel(outbox::MAX_QUEUED_BYTES);
+        let (near, far) = tokio::io::duplex(1 << 16);
+        let small_frames = || {
+            tokio_util::codec::LengthDelimitedCodec::builder()
+                .max_frame_length(1000)
+                .new_codec()
+        };
+        let mut writer = tokio_util::codec::FramedWrite::new(near, small_frames());
+        let mut reader = tokio_util::codec::FramedRead::new(far, small_frames());
+        let task = tokio::spawn(async move { write_loop(rx, &mut writer).await });
+
+        let id = SessionId::new();
+        tx.send(DaemonMsg::Output {
+            session: id,
+            data: vec![0; 5000],
+        })
+        .unwrap();
+        tx.send(DaemonMsg::Output {
+            session: id,
+            data: b"after".to_vec(),
+        })
+        .unwrap();
+        drop(tx);
+
+        let frame = reader
+            .next()
+            .await
+            .expect("the small message arrives")
+            .unwrap();
+        match transport::decode::<DaemonMsg>(&frame).unwrap() {
+            DaemonMsg::Output { data, .. } => assert_eq!(data, b"after"),
+            other => panic!("unexpected {other:?}"),
+        }
+        task.await.unwrap();
+    }
 
     #[test]
     fn unknown_requests_fail_fast_with_a_hint() {
