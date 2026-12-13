@@ -1988,6 +1988,7 @@ dependencies = [
  "hex-protocol",
  "interprocess",
  "jiff 1.0.3",
+ "libc",
  "parking_lot 0.13.0",
  "portable-pty",
  "regex",
