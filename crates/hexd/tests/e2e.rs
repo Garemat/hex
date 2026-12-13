@@ -563,6 +563,62 @@ async fn spawn(
     .await
 }
 
+/// A saved session whose folder isn't there at start (an unmounted disk, say)
+/// isn't forgotten: it stays in the manifest and comes back at a later start.
+#[tokio::test]
+async fn a_session_that_cant_come_back_yet_is_kept() {
+    let d = start().await;
+    let root = d.dir.as_ref().unwrap().path().to_path_buf();
+    let work = root.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let (mut r, mut w) = transport::connect_to(&d.addr).await.unwrap();
+    let id = spawn(&mut r, &mut w, 1, "echo", &work).await;
+    let manifest = root.join("state/sessions.json");
+    for _ in 0..50 {
+        if std::fs::read_to_string(&manifest)
+            .unwrap_or_default()
+            .contains(&id.to_string())
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    drop((r, w));
+
+    // Its folder is gone when hexd starts: no session, but it is still saved.
+    let moved = root.join("work-away");
+    std::fs::rename(&work, &moved).unwrap();
+    let d = d.restart().await;
+    let (mut r, mut w) = transport::connect_to(&d.addr).await.unwrap();
+    send(&mut w, ClientMsg::ListSessions).await;
+    let sessions = expect(&mut r, |m| match m {
+        DaemonMsg::Sessions { sessions } => Some(sessions),
+        _ => None,
+    })
+    .await;
+    assert!(sessions.is_empty());
+    assert!(
+        std::fs::read_to_string(&manifest)
+            .unwrap()
+            .contains(&id.to_string()),
+        "the session was dropped from the manifest"
+    );
+
+    // The folder is back at the next start: the session comes back.
+    drop((r, w));
+    std::fs::rename(&moved, &work).unwrap();
+    let d = d.restart().await;
+    let (mut r, mut w) = transport::connect_to(&d.addr).await.unwrap();
+    send(&mut w, ClientMsg::ListSessions).await;
+    let sessions = expect(&mut r, |m| match m {
+        DaemonMsg::Sessions { sessions } => Some(sessions),
+        _ => None,
+    })
+    .await;
+    assert_eq!(sessions.iter().map(|s| s.id).collect::<Vec<_>>(), [id]);
+    drop(d);
+}
+
 #[tokio::test]
 async fn sessions_come_back_after_a_restart() {
     let d = start().await;
