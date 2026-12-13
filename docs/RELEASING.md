@@ -74,16 +74,22 @@ starts `release.yml`. Check its changelog first: it is what users will read.
    unsigned, with no secrets and a read-only token, because this is where
    every dependency's build scripts run. Only files named for hex and the
    version are collected: Tauri leaves its own build tools beside the real
-   installers. They go up as workflow artifacts.
+   installers. They go up as workflow artifacts. The Linux job also writes
+   two SBOMs (`sbom.sh`: every crate in `Cargo.lock`, and the production npm
+   dependencies) from the lockfiles, without running any dependency code.
 3. **Sign.** The only job with the updater signing key, in the
    `release-signing` environment. It installs the Tauri CLI from the
    lockfile with install scripts off, so none of the build's code runs
    next to the key. It signs the update files, refuses any file it doesn't
-   expect, builds `latest.json`, creates a **draft** release with the
-   changelog as its notes, and uploads everything.
+   expect, writes `SHA256SUMS`, attests the build provenance of every file
+   (`actions/attest-build-provenance`, which needs `id-token` and
+   `attestations` write on this job only), builds `latest.json`, creates a
+   **draft** release with the changelog as its notes, and uploads everything,
+   SBOMs included.
 4. **Publish.** `check-release.sh` must pass: the right version, every
    Linux and Windows platform entry the updater looks up, a signature for
-   each, and URLs that name real assets. Only then does the draft go live
+   each, URLs that name real assets, and `SHA256SUMS` plus both SBOMs
+   (`check-extras.sh`). Only then does the draft go live
    as the latest release. The merged release PR's label then changes from
    `autorelease: pending` to `autorelease: tagged`. release-please opens no
    new release PR while one is still pending, and tagging is done here, not
@@ -100,7 +106,8 @@ secrets, and its `sign` job needs the signing key from `release-signing`. It
 also runs every six hours until it succeeds, because GitHub's Apple silicon
 queue can time out. It builds unsigned, tars the `.app` as
 Tauri's updater expects, and its `sign` job signs it and adds the macOS
-entries to the release's `latest.json`. It refuses to touch a missing or
+entries to the release's `latest.json`. It also attests the macOS files and
+uploads `SHA256SUMS-macos`. It refuses to touch a missing or
 incomplete `latest.json`, which would drop Linux and Windows from updates.
 
 ### After a release
@@ -180,8 +187,12 @@ to hold, not to merge.
 - A fine-grained token can't open a PR in `microsoft/winget-pkgs`, which is
   why winget uses a classic one.
 - The split protects the *key*. A compromised dependency could still make
-  one release's installer malicious, and `sign` would sign it. Build
-  provenance or reproducible builds would close that; neither is in place.
+  one release's installer malicious, and `sign` would sign it. Provenance
+  attestations show which workflow and commit built a file, so a file that
+  wasn't built by this pipeline fails `gh attestation verify`, but they don't
+  prove the build was clean. Reproducible builds would; they aren't in place.
+- To check a download: `gh attestation verify <file> --repo Garemat/hex` and
+  `sha256sum -c SHA256SUMS`.
 - "Builds aren't code-signed" means the OS kind (Authenticode, Apple
   notarization). The update files are signed with the updater key.
 

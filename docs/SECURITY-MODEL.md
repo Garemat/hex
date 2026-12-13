@@ -107,8 +107,9 @@ markdown, and reaches the system only through a small set of Rust commands
 - **Installers aren't OS-signed** (no Authenticode, no Apple notarization), so
   Windows and macOS warn before the first launch. The auto-update files are
   signed with hex's own key.
-- **No SBOM, build provenance attestation or published checksums yet**, and no
-  reproducible builds.
+- **No reproducible builds.** Releases do carry SHA-256 checksums, CycloneDX
+  SBOMs (a superset: every locked crate) and GitHub build provenance
+  attestations, which say what built a file, not that the build was clean.
 - **One maintainer**, a young project (first commit November 2026), and most
   commits are AI-assisted; only the latest release is supported. There has been
   no independent review.

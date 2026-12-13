@@ -12,3 +12,4 @@ tmp=$(mktemp -d)
 gh release download "$tag" --repo "$repo" --dir "$tmp" -p latest.json
 gh release view "$tag" --repo "$repo" --json assets -q '.assets[].name' > "$tmp/assets"
 "$here/check-manifest.sh" "$tmp/latest.json" "${tag#v}" "$tmp/assets"
+"$here/check-extras.sh" "$tmp/assets"
