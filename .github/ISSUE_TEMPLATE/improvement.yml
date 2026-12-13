@@ -25,6 +25,19 @@ body:
       label: What done looks like
       description: Checkable criteria, so whoever picks this up (a person or an agent) knows when to stop.
       placeholder: "- [ ] ...\n- [ ] tests cover ..."
+  - type: checkboxes
+    id: readiness
+    attributes:
+      label: Readiness
+      description: Leave unticked if unsure; a maintainer sets `agent-ready` once these are true.
+      options:
+        - label: The design is decided (no open questions that change what gets built)
+        - label: It fits in one PR
+  - type: textarea
+    id: unverifiable
+    attributes:
+      label: Checks that need a person
+      description: Anything whoever picks this up can't verify alone (a real AI tool, the GUI, a Windows or macOS machine, secrets).
   - type: textarea
     id: pointers
     attributes:
