@@ -76,6 +76,7 @@ jobs:
           export TAURI_SIGNING_PRIVATE_KEY="$(cat "$RUNNER_TEMP/key")"
           export TAURI_SIGNING_PRIVATE_KEY_PASSWORD=rehearsal
           .github/scripts/sign.sh dist
+          .github/scripts/checksums.sh dist
 
       # Tauri names installers after the version it read from package.json;
       # a path it failed to resolve would show up here.
@@ -86,6 +87,7 @@ jobs:
           for f in dist/*; do
             case "$(basename "$f")" in
               *"$VERSION"*) ;;
+              SHA256SUMS | hex-*.cdx.json) ;;
               *) echo "::error::$(basename "$f") does not carry $VERSION"; exit 1 ;;
             esac
           done
@@ -98,6 +100,8 @@ jobs:
           cat latest.json
           ls dist > assets
           .github/scripts/check-manifest.sh latest.json "$VERSION" assets
+          .github/scripts/check-extras.sh assets
+          (cd dist && sha256sum -c SHA256SUMS)
 
       # Proof the check can fail: a manifest missing a platform must be refused.
       - name: The check refuses an incomplete manifest

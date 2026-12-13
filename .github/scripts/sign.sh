@@ -27,7 +27,7 @@ done
 # release, so anything else it left in the folder stops the run.
 for f in "$dir"/*; do
   case "$f" in
-    *.sig | *.AppImage | *.deb | *.rpm | *.msi | *-setup.exe | *.app.tar.gz | *.dmg) ;;
+    *.sig | *.cdx.json | *.AppImage | *.deb | *.rpm | *.msi | *-setup.exe | *.app.tar.gz | *.dmg) ;;
     *) echo "::error::unexpected file in $dir: $(basename "$f")"; exit 1 ;;
   esac
 done
