@@ -16,9 +16,12 @@ cmd = "/bin/sh"
 args = ["-c", "read line; echo got-$line; exec cat"]
 
 # Speaks OSC 7501 like Claude Code: probe, wait for the 10-byte answer, report.
+# Waits a moment first: events and the Spawned reply take different paths to
+# the client, so a state update can arrive before Spawned (which `expect`
+# would throw away) if the program reports at once.
 [spells.osc]
 cmd = "/bin/sh"
-args = ["-c", "stty raw -echo; printf '\\033]7501;?\\007'; head -c 10 >/dev/null; printf '\\033]7501;state=blocked:app=t:kind=permission:msg=QmFzaA==\\033\\\\'; exec cat"]
+args = ["-c", "sleep 0.5; stty raw -echo; printf '\\033]7501;?\\007'; head -c 10 >/dev/null; printf '\\033]7501;state=blocked:app=t:kind=permission:msg=QmFzaA==\\033\\\\'; exec cat"]
 
 # An agent with no state reporting: works, then asks and waits.
 # Waits a moment first, so its Working update can't arrive before Spawned.

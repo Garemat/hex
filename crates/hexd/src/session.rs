@@ -282,12 +282,17 @@ impl Session {
             .spawn(move || {
                 let code = child.wait().ok().map(|st| st.exit_code() as i32);
                 tracing::info!(%id, ?code, "session exited");
-                s.set_state(AgentState::Exited { code });
                 let forgotten = s.forgotten.load(std::sync::atomic::Ordering::SeqCst);
-                if !forgotten {
-                    let _ = s
-                        .events
-                        .send(DaemonMsg::SessionUpdated { session: s.info() });
+                {
+                    let mut info = s.info.lock();
+                    let state = AgentState::Exited { code };
+                    if info.state != state {
+                        info.state = state;
+                        info.state_since_ms = now_ms();
+                    }
+                    if !forgotten {
+                        s.announce(&info);
+                    }
                 }
                 // Its sandbox goes with it: stopped (kept for a resume), or
                 // removed with the session.
@@ -344,7 +349,7 @@ impl Session {
         };
         // It reports its own state: stop guessing.
         self.activity.lock().reports_itself = true;
-        let changed = {
+        {
             let mut info = self.info.lock();
             if matches!(info.state, AgentState::Exited { .. }) {
                 return;
@@ -363,12 +368,9 @@ impl Session {
                 info.state = state;
                 info.state_since_ms = now;
             }
-            *info != before
-        };
-        if changed {
-            let _ = self.events.send(DaemonMsg::SessionUpdated {
-                session: self.info(),
-            });
+            if *info != before {
+                self.announce(&info);
+            }
         }
     }
 
@@ -471,22 +473,19 @@ impl Session {
     }
 
     pub fn set_work(&self, tag: Option<hex_protocol::WorkTag>) {
-        let info = {
-            let mut info = self.info.lock();
-            info.work = tag;
-            info.clone()
-        };
-        let _ = self
-            .events
-            .send(DaemonMsg::SessionUpdated { session: info });
+        let mut info = self.info.lock();
+        info.work = tag;
+        self.announce(&info);
     }
 
-    fn set_state(&self, state: AgentState) {
-        let mut info = self.info.lock();
-        if info.state != state {
-            info.state = state;
-            info.state_since_ms = now_ms();
-        }
+    /// Tell every client how the session is now. Call it while still holding
+    /// the `info` lock that made the change: two threads changing the state
+    /// then publish in the order they changed it, so a client's last word is
+    /// the real state (an exited session never shows as working).
+    fn announce(&self, info: &SessionInfo) {
+        let _ = self.events.send(DaemonMsg::SessionUpdated {
+            session: info.clone(),
+        });
     }
 
     /// Output arrived: for guessed sessions, that means working.
@@ -499,20 +498,11 @@ impl Session {
         {
             return;
         }
-        let changed = {
-            let mut info = self.info.lock();
-            if matches!(info.state, AgentState::Working | AgentState::Exited { .. }) {
-                false
-            } else {
-                info.state = AgentState::Working;
-                info.state_since_ms = now_ms();
-                true
-            }
-        };
-        if changed {
-            let _ = self.events.send(DaemonMsg::SessionUpdated {
-                session: self.info(),
-            });
+        let mut info = self.info.lock();
+        if !matches!(info.state, AgentState::Working | AgentState::Exited { .. }) {
+            info.state = AgentState::Working;
+            info.state_since_ms = now_ms();
+            self.announce(&info);
         }
     }
 
@@ -564,14 +554,11 @@ impl Session {
         self.last_input_ms.store(now_ms(), Ordering::Relaxed);
         // Paused: this key starts its sandbox again (`hexd sandbox-run`
         // waits for it).
-        let resumed = {
+        {
             let mut info = self.info.lock();
-            std::mem::replace(&mut info.paused, false)
-        };
-        if resumed {
-            let _ = self.events.send(DaemonMsg::SessionUpdated {
-                session: self.info(),
-            });
+            if std::mem::replace(&mut info.paused, false) {
+                self.announce(&info);
+            }
         }
         let mut w = self.writer.lock();
         w.write_all(data)?;
@@ -699,10 +686,8 @@ impl Session {
                 return false;
             }
             i.paused = true;
+            self.announce(&i);
         }
-        let _ = self.events.send(DaemonMsg::SessionUpdated {
-            session: self.info(),
-        });
         true
     }
 
