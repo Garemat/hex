@@ -156,26 +156,88 @@ fn secret_name(name: &str) -> String {
     format!("hex-key-{}", name.trim_start_matches("hex-"))
 }
 
-/// Run `cmd`, giving up (and killing it) after `limit`.
+/// How long to wait for a command's output to end once it has exited. A
+/// background job it started can hold the pipes open for good.
+const PIPE_GRACE: Duration = Duration::from_secs(1);
+
+/// Run `cmd`, giving up (and killing it, with anything it started) after
+/// `limit`. Its output is read while it runs (a pipe that fills would stop
+/// it), and what a leftover background process keeps open is not waited for.
 pub(crate) fn run_for(cmd: &mut Command, limit: Duration) -> Option<Output> {
-    let mut child = cmd
-        .stdin(Stdio::null())
+    use std::{
+        io::Read,
+        sync::{Arc, atomic::AtomicBool, atomic::Ordering},
+    };
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .ok()?;
+        .stderr(Stdio::piped());
+    // Its own process group, so a timeout can take the whole tree.
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(cmd, 0);
+    let mut child = cmd.spawn().ok()?;
+
+    fn drain(
+        mut pipe: impl Read + Send + 'static,
+    ) -> (Arc<parking_lot::Mutex<Vec<u8>>>, Arc<AtomicBool>) {
+        let buf = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let done = Arc::new(AtomicBool::new(false));
+        let (b, d) = (buf.clone(), done.clone());
+        std::thread::spawn(move || {
+            let mut chunk = [0u8; 8192];
+            while let Ok(n) = pipe.read(&mut chunk) {
+                if n == 0 {
+                    break;
+                }
+                b.lock().extend_from_slice(&chunk[..n]);
+            }
+            d.store(true, Ordering::SeqCst);
+        });
+        (buf, done)
+    }
+    let (out, out_done) = drain(child.stdout.take()?);
+    let (err, err_done) = drain(child.stderr.take()?);
+
     let start = Instant::now();
-    loop {
+    let status = loop {
         match child.try_wait() {
-            Ok(Some(_)) => return child.wait_with_output().ok(),
-            Ok(None) if start.elapsed() < limit => std::thread::sleep(Duration::from_millis(50)),
+            Ok(Some(status)) => break status,
+            Ok(None) if start.elapsed() < limit => std::thread::sleep(Duration::from_millis(20)),
             _ => {
-                let _ = child.kill();
+                kill_tree(&mut child);
                 let _ = child.wait();
                 return None;
             }
         }
+    };
+    let grace = Instant::now() + PIPE_GRACE;
+    while !(out_done.load(Ordering::SeqCst) && err_done.load(Ordering::SeqCst))
+        && Instant::now() < grace
+    {
+        std::thread::sleep(Duration::from_millis(5));
     }
+    let (stdout, stderr) = (
+        std::mem::take(&mut *out.lock()),
+        std::mem::take(&mut *err.lock()),
+    );
+    Some(Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
+/// Kill `child` and, on unix, everything in its process group.
+fn kill_tree(child: &mut std::process::Child) {
+    #[cfg(unix)]
+    {
+        if let Ok(pid) = i32::try_from(child.id()) {
+            // SAFETY: kill(2) with a group id we made (process_group(0)).
+            unsafe {
+                libc::kill(-pid, libc::SIGKILL);
+            }
+        }
+    }
+    let _ = child.kill();
 }
 
 /// `sbx --cloud` with `args`, within `secs`.
@@ -742,5 +804,50 @@ mod tests {
         assert!(is_sha(&"a".repeat(40)));
         assert!(!is_sha("main"));
         assert!(!is_sha(&format!("{}\n", "a".repeat(40))));
+    }
+}
+
+#[cfg(all(test, unix))]
+mod run_for_tests {
+    use super::*;
+
+    fn sh(script: &str) -> Command {
+        let mut c = Command::new("/bin/sh");
+        c.args(["-c", script]);
+        c
+    }
+
+    #[test]
+    fn collects_large_output_without_stalling() {
+        // More than a pipe buffer (64 KiB): used to look like a hang.
+        let out = run_for(
+            &mut sh("head -c 300000 /dev/zero | tr '\\0' x"),
+            Duration::from_secs(10),
+        )
+        .expect("finished");
+        assert!(out.status.success());
+        assert_eq!(out.stdout.len(), 300_000);
+    }
+
+    #[test]
+    fn a_timeout_kills_what_the_command_started() {
+        let started = Instant::now();
+        // The shell's child keeps the pipes open; both must be killed.
+        let out = run_for(&mut sh("sleep 30 & sleep 30"), Duration::from_millis(300));
+        assert!(out.is_none());
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "waited on the pipes"
+        );
+    }
+
+    #[test]
+    fn a_leftover_background_job_does_not_hold_it_up() {
+        let started = Instant::now();
+        let out =
+            run_for(&mut sh("echo hi; sleep 30 &"), Duration::from_secs(10)).expect("finished");
+        assert_eq!(out.stdout, b"hi\n");
+        assert!(started.elapsed() < Duration::from_secs(5));
+        // (the background sleep outlives the test; harmless)
     }
 }

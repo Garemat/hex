@@ -58,39 +58,25 @@ pub unsafe fn adopt() {}
 /// Run `$SHELL -l -i -c` and parse its NUL-separated `env -0` output.
 #[cfg(unix)]
 fn capture() -> Option<Vec<(String, String)>> {
-    use std::{
-        process::{Command, Stdio},
-        time::{Duration, Instant},
-    };
+    use std::{process::Command, time::Duration};
 
     let shell = std::env::var("SHELL").ok().filter(|s| !s.is_empty())?;
     // The marker skips anything profiles print on startup.
     let script = format!("printf '\\0{MARKER}\\0'; env -0");
-    let mut child = Command::new(&shell)
-        .args(["-l", "-i", "-c", &script])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-
-    // Profiles can hang (prompts, network); never block startup for long.
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                eprintln!("hexd: login shell timed out; keeping the inherited environment");
-                return None;
-            }
+    // Profiles can hang (prompts, network) or start background jobs that
+    // keep the output open; never block startup for long. `run_for` reads
+    // the output as it comes, so a profile that prints a lot is fine too.
+    let out = crate::cloud::run_for(
+        Command::new(&shell).args(["-l", "-i", "-c", &script]),
+        Duration::from_secs(5),
+    );
+    match out {
+        Some(out) => Some(parse(&out.stdout)),
+        None => {
+            eprintln!("hexd: login shell timed out; keeping the inherited environment");
+            None
         }
     }
-    let mut out = Vec::new();
-    std::io::Read::read_to_end(&mut child.stdout.take()?, &mut out).ok()?;
-    Some(parse(&out))
 }
 
 #[cfg(unix)]
