@@ -43,6 +43,12 @@ itself, and CI is the check that can't be bypassed.
 build it with `cargo check` in `app/src-tauri` (its GTK/WebKit libraries are in
 the distrobox or sandbox kit, not on an immutable host).
 
+hex's own sandbox kit is `.hex/sandbox/` (Rust, Node 22 and Tauri's Linux
+libraries, installed once when the sandbox is made), so an agent in a hex
+sandbox can build and test everything, the Tauri crate included. Point
+`CARGO_TARGET_DIR` outside the repo, and run `npm ci` in `app/` before the web
+checks. It can't run the GUI.
+
 CI also builds and tests on macOS and Windows, so don't assume Linux-only
 paths, separators or shells.
 
