@@ -97,6 +97,8 @@ pub struct Applied {
 }
 
 const GCM: &str = "git-credential-manager";
+/// Binding a repo to an account is a local config write; a prompt means stuck.
+const GCM_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Write `profile` into the repo's local config, replacing what hex wrote
 /// before for another profile.
@@ -137,11 +139,13 @@ pub fn apply(git: &Git, settings: &Settings, name: &str, profile: &Profile) -> A
         for org in orgs {
             // A binding the repo already had comes back with `clear`.
             keep(git, &format!("credential.azrepos:org/{org}.username"));
-            let ok = std::process::Command::new(GCM)
-                .args(["azure-repos", "bind", "--local", &org, user])
-                .current_dir(git.dir())
-                .stdin(std::process::Stdio::null())
-                .output();
+            let ok = crate::exec::output_within(
+                std::process::Command::new(GCM)
+                    .args(["azure-repos", "bind", "--local", &org, user])
+                    .current_dir(git.dir())
+                    .stdin(std::process::Stdio::null()),
+                GCM_LIMIT,
+            );
             match ok {
                 Ok(o) if o.status.success() => {
                     let _ = git.add_local("hex.bound", &org);
@@ -185,11 +189,13 @@ pub fn clear(git: &Git) {
     }
     git.unset_local("hex.wrote");
     for org in git.local_all("hex.bound") {
-        let _ = std::process::Command::new(GCM)
-            .args(["azure-repos", "unbind", "--local", &org])
-            .current_dir(git.dir())
-            .stdin(std::process::Stdio::null())
-            .output();
+        let _ = crate::exec::output_within(
+            std::process::Command::new(GCM)
+                .args(["azure-repos", "unbind", "--local", &org])
+                .current_dir(git.dir())
+                .stdin(std::process::Stdio::null()),
+            GCM_LIMIT,
+        );
     }
     git.unset_local("hex.bound");
     // What the repo had before, bindings included.

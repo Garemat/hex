@@ -1921,6 +1921,7 @@ dependencies = [
  "anyhow",
  "dirs",
  "dunce",
+ "libc",
  "regex",
  "serde",
  "serde_json",
