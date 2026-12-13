@@ -52,6 +52,11 @@ pub struct Daemon {
     assistant_used: Mutex<HashMap<&'static str, u64>>,
     /// sbx network approvals shown as cards (docs/SANDBOX.md).
     net_asked: Mutex<std::collections::HashSet<String>>,
+    /// Saved sessions that couldn't be brought back yet (its folder isn't
+    /// mounted, sbx isn't up, a spell was renamed). Kept in the manifest and
+    /// their sandboxes left alone, and tried again now and then.
+    unrestored: Mutex<Vec<Saved>>,
+    last_retry: Mutex<Option<std::time::Instant>>,
 }
 
 use crate::outbox::{self, Outbox};
@@ -172,11 +177,16 @@ impl Daemon {
             read_limits: tokio::sync::Notify::new(),
             assistant_used: Mutex::default(),
             net_asked: Mutex::default(),
+            unrestored: Mutex::default(),
+            last_retry: Mutex::default(),
         });
-        daemon.restore(&saved);
+        let failed = daemon.restore(&saved);
+        *daemon.unrestored.lock() = failed;
         daemon.save_manifest();
-        // Sandboxes left by sessions that are gone (runs sbx: a thread).
-        let live: Vec<SessionId> = daemon.sessions.lock().keys().copied().collect();
+        // Sandboxes left by sessions that are gone (runs sbx: a thread). One
+        // that failed to restore isn't gone, so its sandbox stays.
+        let mut live: Vec<SessionId> = daemon.sessions.lock().keys().copied().collect();
+        live.extend(daemon.unrestored.lock().iter().map(|s| s.id));
         std::thread::spawn(move || crate::sandbox::reconcile(&live));
         tokio::spawn(daemon.clone().keep_manifest());
         tokio::spawn(daemon.clone().track_usage());
@@ -270,16 +280,20 @@ impl Daemon {
         Ok(())
     }
 
-    /// Respawn saved sessions under their old ids.
-    fn restore(&self, saved: &[Saved]) {
+    /// Respawn saved sessions under their old ids. Returns the ones that
+    /// couldn't come back this time, for [`Daemon::retry_unrestored`].
+    fn restore(&self, saved: &[Saved]) -> Vec<Saved> {
+        let mut failed = Vec::new();
         for s in saved {
             let spells = self.spells();
             let Some(spell) = spells.get(&s.spell) else {
                 tracing::warn!(id = %s.id, spell = %s.spell, "not restoring: spell is gone");
+                failed.push(s.clone());
                 continue;
             };
             if s.cwd.as_deref().is_some_and(|cwd| !cwd.is_dir()) {
                 tracing::info!(id = %s.id, "not restoring: its folder is gone");
+                failed.push(s.clone());
                 continue;
             }
             let resume = match spell.resume() {
@@ -346,9 +360,39 @@ impl Daemon {
                     session.set_keep_awake(s.keep_awake);
                     self.sessions.lock().insert(s.id, session);
                 }
-                Err(e) => tracing::warn!(id = %s.id, "restore failed: {e:#}"),
+                Err(e) => {
+                    tracing::warn!(id = %s.id, "restore failed: {e:#}");
+                    failed.push(s.clone());
+                }
             }
         }
+        failed
+    }
+
+    /// Try again to bring back sessions that couldn't be at start (at most
+    /// every 30 s), and publish the ones that come back. Blocks (it may run
+    /// sbx): call it off the async runtime.
+    fn retry_unrestored(&self) {
+        {
+            let mut last = self.last_retry.lock();
+            if last.is_some_and(|t| t.elapsed() < Duration::from_secs(30)) {
+                return;
+            }
+            *last = Some(std::time::Instant::now());
+        }
+        let pending = self.unrestored.lock().clone();
+        if pending.is_empty() {
+            return;
+        }
+        let failed = self.restore(&pending);
+        for s in &pending {
+            if let Some(session) = self.session(&s.id) {
+                self.publish(DaemonMsg::SessionUpdated {
+                    session: session.info(),
+                });
+            }
+        }
+        *self.unrestored.lock() = failed;
     }
 
     pub(crate) fn save_manifest(&self) {
@@ -363,6 +407,22 @@ impl Daemon {
                     .then(|| Saved::of(&info, s.agent_cwd(), s.size(), s.options()))
             })
             .collect();
+        // Sessions that haven't come back yet stay on the list for a while,
+        // so a folder that isn't mounted or an sbx that isn't up yet at login
+        // doesn't lose them for good.
+        const KEEP_MS: u64 = 14 * 24 * 60 * 60 * 1000;
+        {
+            let sessions = self.sessions.lock();
+            saved.extend(
+                self.unrestored
+                    .lock()
+                    .iter()
+                    .filter(|s| {
+                        !sessions.contains_key(&s.id) && now.saturating_sub(s.created_ms) < KEEP_MS
+                    })
+                    .cloned(),
+            );
+        }
         saved.sort_by_key(|s| s.created_ms);
         self.manifest.save(&saved);
     }
@@ -705,7 +765,11 @@ impl Daemon {
                 tokio::time::sleep(Duration::from_millis(250)).await;
             }
             let daemon = self.clone();
-            let _ = tokio::task::spawn_blocking(move || daemon.save_manifest()).await;
+            let _ = tokio::task::spawn_blocking(move || {
+                daemon.retry_unrestored();
+                daemon.save_manifest();
+            })
+            .await;
         }
     }
 
