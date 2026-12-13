@@ -116,6 +116,26 @@ protected where, and what to do when a step fails are in
 - The installers aren't OS code-signed yet (no Authenticode or notarization);
   the update files are signed with the updater key.
 
+## Picking up issues
+
+Bugs and improvements are tracked as GitHub issues (templates in
+`.github/ISSUE_TEMPLATE`). Issues labelled `agent-ready` have a clear scope
+and checkable "what done looks like"; start there. One issue, one branch, one
+PR, with `Fixes #N` in the PR body.
+
+- An issue whose criteria say a design is "agreed before code" is a design
+  task: open a docs-only PR that answers its questions, then stop. Don't
+  start the code until a person has agreed the design.
+- If something is unclear, too big for one PR, or needs a check you can't do
+  (the GUI, a real AI tool, a Windows or macOS machine, a secret), comment on
+  the issue with the exact question and stop. Don't guess and don't skip the
+  check silently.
+- Before `scripts/check.sh web`, run `npm ci` in `app/`. The Tauri crate
+  needs the `hex-dev` distrobox (see "Immutable distros"); if it isn't there,
+  say so in the PR instead of leaving the UI unchecked.
+- Never merge a release PR. Security problems are reported privately
+  (SECURITY.md), not as issues.
+
 ## Conventions
 
 - Commits follow [Conventional Commits](https://www.conventionalcommits.org/)

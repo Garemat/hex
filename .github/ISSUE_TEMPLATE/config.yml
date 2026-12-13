@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/Garemat/hex/security/advisories/new
+    about: Privately, please. Don't open a public issue.
