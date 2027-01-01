@@ -9,12 +9,12 @@
 # the image is built, so bumping the Debian digest also refreshes them.
 
 # Rust, with the components CI uses. Matches the version in hex-dev.yaml.
-FROM rust:1.100.0-slim-trixie AS rust
+FROM rust:1.101.0-slim-trixie AS rust
 RUN rustup component add clippy rustfmt
 
-FROM node:22.24.0-trixie-slim AS node
+FROM node:26.15.1-trixie-slim AS node
 
-FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS build
+FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS build
 ENV DEBIAN_FRONTEND=noninteractive LC_ALL=C
 # What the Debian image has before and after installing, so only the new
 # files go into the overlay (the sandbox's own base files stay as they are).
